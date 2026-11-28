@@ -571,12 +571,22 @@ def run_upsert(conn: pymysql.Connection,
     updated_at in (ts_from, ts_to].
 
     For every row in the window (regardless of DELETE_SIGN):
-      1. DELETE the existing Iceberg row by snap_id  — removes stale version
-         (prevents duplicate rows on UPDATE; also removes rows on DELETE)
-      2. INSERT the live version if DELETE_SIGN = 0  — skips hard-deleted rows
+      1. Pre-delete existing Iceberg rows by snap_id — but ONLY for rows
+         that are UPDATEs or DELETEs (created_at < ts_from), not brand-new
+         INSERTs.  Brand-new rows have never been in Iceberg so pre-deleting
+         them wastes a round-trip per 1000-row chunk against the REST catalog.
+      2. INSERT the live version if DELETE_SIGN = 0 — skips hard-deleted rows.
 
-    This two-step approach makes Iceberg behave like an UPSERT+DELETE store
-    without requiring MERGE INTO (not supported) or tombstone tables.
+    Performance fixes vs original:
+      • Bug 1 fixed: pre-delete only targets rows with created_at < ts_from
+        (UPDATE/DELETE candidates). Pure INSERTs (created_at >= ts_from) are
+        skipped — they cannot already exist in Iceberg so deleting them is a
+        no-op that costs one Iceberg REST round-trip per 1000-row chunk.
+      • Bug 2 fixed: stats (COUNT, MAX created_at, MAX updated_at) are derived
+        from the already-fetched snap_rows list instead of a redundant full
+        re-scan of the source window after the INSERT.
+      • Bug 3 fixed: del_count folded into the same single-pass snap_rows
+        fetch — eliminates a third full scan of the same window.
 
     Uses updated_at as the watermark (not snap_id) because Doris
     AUTO_INCREMENT snap_id is allocated per-BE and is NOT globally
@@ -596,43 +606,77 @@ def run_upsert(conn: pymysql.Connection,
     col_list = ", ".join(f"`{c['name']}`" for c in columns)
 
     # WHERE clause covering ALL rows in window (both live and deleted)
-    # used to collect snap_ids for pre-delete step
     if ts_from is None:
         where_all  = f"updated_at <= '{ts_to}'"
         where_live = f"updated_at <= '{ts_to}' AND __DORIS_DELETE_SIGN__ = 0"
+        # INITIAL load: every row is a pure INSERT — nothing to pre-delete
+        where_updates = None
     else:
-        where_all  = f"updated_at > '{ts_from}' AND updated_at <= '{ts_to}'"
-        where_live = f"updated_at > '{ts_from}' AND updated_at <= '{ts_to}' AND __DORIS_DELETE_SIGN__ = 0"
+        where_all     = f"updated_at > '{ts_from}' AND updated_at <= '{ts_to}'"
+        where_live    = f"updated_at > '{ts_from}' AND updated_at <= '{ts_to}' AND __DORIS_DELETE_SIGN__ = 0"
+        # Bug 1 fix: only pre-delete rows whose created_at is before ts_from —
+        # those are UPDATEs or DELETEs that already exist in Iceberg.
+        # Brand-new INSERTs (created_at >= ts_from) have never been synced, so
+        # issuing DELETE…WHERE snap_id IN (…) for them wastes Iceberg REST
+        # round-trips with zero effect (no matching rows to delete).
+        where_updates = (f"updated_at > '{ts_from}' AND updated_at <= '{ts_to}'"
+                         f" AND created_at < '{ts_from}'")
 
     hidden_conn = None
     try:
         hidden_conn = connect_hidden()
 
-        # ── Step 1: collect snap_ids of ALL rows in window (live + deleted) ──
-        # These are the rows whose current state changed — delete any existing
-        # Iceberg version of them first (prevents duplicates on UPDATE,
-        # propagates hard DELETEs to Iceberg without tombstone tables).
+        # ── Step 1: collect full window rows for stats + pre-delete targeting ─
+        # Bug 2+3 fix: fetch snap_id, created_at, updated_at and DELETE_SIGN in
+        # one query — derive row_count, max_created, max_updated, del_count
+        # directly from this result set, eliminating the two redundant re-scans
+        # that previously ran after the INSERT.
         snap_rows = query(hidden_conn, f"""
-            SELECT snap_id
+            SELECT snap_id, created_at, updated_at, __DORIS_DELETE_SIGN__ AS dsign
             FROM `{app_db}`.`{tbl}`
             WHERE {where_all}
         """)
-        snap_ids = [r["snap_id"] for r in snap_rows]
 
-        if snap_ids:
-            # Chunk deletions to avoid oversized IN lists (max 1000 per chunk)
+        # Derive stats in Python — no extra DB round-trip needed
+        live_rows   = [r for r in snap_rows if not r["dsign"]]
+        del_rows    = [r for r in snap_rows if r["dsign"]]
+        row_count   = len(live_rows)
+        del_count   = len(del_rows)
+        max_created = max((r["created_at"] for r in live_rows), default=None)
+        max_updated = max((r["updated_at"] for r in live_rows), default=None)
+
+        # Bug 1 fix: only pre-delete snap_ids for rows that could already be in
+        # Iceberg (created_at < ts_from = prior-synced rows that changed state).
+        # For INITIAL load where_updates is None → skip pre-delete entirely.
+        if where_updates:
+            upd_rows = query(hidden_conn, f"""
+                SELECT snap_id
+                FROM `{app_db}`.`{tbl}`
+                WHERE {where_updates}
+            """)
+            update_snap_ids = [r["snap_id"] for r in upd_rows]
+        else:
+            update_snap_ids = []
+
+        if update_snap_ids:
             chunk_size = 1000
             del_total  = 0
-            for i in range(0, len(snap_ids), chunk_size):
-                chunk = snap_ids[i:i + chunk_size]
+            for i in range(0, len(update_snap_ids), chunk_size):
+                chunk   = update_snap_ids[i:i + chunk_size]
                 id_list = ", ".join(str(s) for s in chunk)
                 affected = execute(conn, f"""
                     DELETE FROM `{catalog}`.`{ice_db}`.`{tbl}`
                     WHERE snap_id IN ({id_list})
                 """)
                 del_total += max(affected, 0)
-            log.info("[%s] %s batch %d — pre-deleted %d stale/deleted Iceberg rows",
-                     tbl, batch_type, batch_id, del_total)
+            log.info("[%s] %s batch %d — pre-deleted %d stale/deleted Iceberg rows "
+                     "(%d UPDATE/DELETE candidates, skipped %d pure INSERTs)",
+                     tbl, batch_type, batch_id, del_total,
+                     len(update_snap_ids), len(snap_rows) - len(update_snap_ids))
+        else:
+            log.info("[%s] %s batch %d — pre-delete skipped "
+                     "(%d rows are all pure INSERTs, never in Iceberg)",
+                     tbl, batch_type, batch_id, len(snap_rows))
 
         # ── Step 2: INSERT only live rows (DELETE_SIGN = 0) ─────────────────
         execute(hidden_conn, f"""
@@ -643,25 +687,6 @@ def run_upsert(conn: pymysql.Connection,
             WHERE {where_live}
         """)
 
-        # Stats: count live rows written and advance watermark
-        stats = query(hidden_conn, f"""
-            SELECT COUNT(*) AS cnt,
-                   MAX(created_at) AS max_c,
-                   MAX(updated_at) AS max_u
-            FROM `{app_db}`.`{tbl}`
-            WHERE {where_live}
-        """)
-        row_count   = int(stats[0]["cnt"])
-        max_created = stats[0]["max_c"]
-        max_updated = stats[0]["max_u"]
-
-        # Count how many rows in window were hard-deleted (DELETE_SIGN=1)
-        del_stats = query(hidden_conn, f"""
-            SELECT COUNT(*) AS del_cnt
-            FROM `{app_db}`.`{tbl}`
-            WHERE {where_all} AND __DORIS_DELETE_SIGN__ = 1
-        """)
-        del_count = int(del_stats[0]["del_cnt"])
         if del_count:
             log.info("[%s] %s batch %d — %d hard-deleted rows removed from Iceberg",
                      tbl, batch_type, batch_id, del_count)
