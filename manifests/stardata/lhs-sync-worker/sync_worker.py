@@ -515,30 +515,29 @@ def insert_control_row(conn: pymysql.Connection, tbl: str, batch_id: int,
 
 def mark_success(conn: pymysql.Connection, tbl: str, batch_id: int,
                  status: str, row_count: int,
-                 max_created: str | None, max_updated: str | None) -> None:
+                 max_created: str | None, max_updated: str | None,
+                 ts_to: str | None = None) -> None:
     """
     Update control row to completed status.
-    max_created_at is only overwritten when the stats value is non-NULL —
-    preserving the ts_to ceiling written by insert_control_row() when
-    0 rows were processed (so the watermark keeps advancing even on idle ticks).
+
+    When max_created is non-NULL (live rows were written) it is used directly
+    as max_created_at.
+
+    When max_created is NULL (delete-only or zero-row batch) we always write
+    ts_to as max_created_at so the watermark ceiling advances past this window.
+    Previously the else-branch left max_created_at untouched, which caused
+    delete-only batches to replay the same window forever because
+    get_updated_from() kept returning the stale prior ceiling.
     """
-    if max_created is not None:
-        execute(conn, f"""
-            UPDATE cache_system.`{tbl}`
-            SET status = %s, row_count = %s,
-                max_created_at = %s, max_updated_at = %s,
-                finished_at = NOW()
-            WHERE batch_id = %s
-        """, (status, row_count, max_created, max_updated, batch_id))
-    else:
-        # Preserve existing max_created_at (the ts_to ceiling) — only update max_updated_at
-        execute(conn, f"""
-            UPDATE cache_system.`{tbl}`
-            SET status = %s, row_count = %s,
-                max_updated_at = %s,
-                finished_at = NOW()
-            WHERE batch_id = %s
-        """, (status, row_count, max_updated, batch_id))
+    ceiling = max_created if max_created is not None else ts_to
+    execute(conn, f"""
+        UPDATE cache_system.`{tbl}`
+        SET status = %s, row_count = %s,
+            max_created_at = COALESCE(%s, max_created_at),
+            max_updated_at = %s,
+            finished_at = NOW()
+        WHERE batch_id = %s
+    """, (status, row_count, ceiling, max_updated, batch_id))
 
 
 def mark_failed(conn: pymysql.Connection, tbl: str, batch_id: int,
@@ -668,7 +667,7 @@ def run_upsert(conn: pymysql.Connection,
                      tbl, batch_type, batch_id, del_count)
 
         mark_success(conn, tbl, batch_id, "completed upsert",
-                     row_count, max_created, max_updated)
+                     row_count, max_created, max_updated, ts_to=ts_to)
         log.info("[%s] %s batch %d complete — %d upserted, %d deleted  max_updated_at=%s",
                  tbl, batch_type, batch_id, row_count, del_count, max_updated)
 
