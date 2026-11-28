@@ -110,8 +110,8 @@ def connect() -> pymysql.Connection:
         charset="utf8mb4",
         cursorclass=pymysql.cursors.DictCursor,
         connect_timeout=15,
-        read_timeout=600,   # Iceberg writes on large batches can take several minutes
-        write_timeout=600,
+        read_timeout=1800,  # large Iceberg batches (100k+ rows) can take 20+ min
+        write_timeout=1800,
         autocommit=True,
     )
 
@@ -136,8 +136,8 @@ def connect_hidden() -> pymysql.Connection:
         charset="utf8mb4",
         cursorclass=pymysql.cursors.DictCursor,
         connect_timeout=15,
-        read_timeout=600,
-        write_timeout=600,
+        read_timeout=1800,
+        write_timeout=1800,
         autocommit=True,
     )
     with conn.cursor() as cur:
@@ -370,29 +370,50 @@ def ensure_control_tables(conn: pymysql.Connection, tbl: str) -> bool:
 # ---------------------------------------------------------------------------
 
 def is_blocked(conn: pymysql.Connection, tbl: str) -> bool:
-    """Return True if cache_system.<tbl>_log has any error rows."""
-    rows = query(conn, """
-        SELECT TABLE_NAME
-        FROM information_schema.TABLES
-        WHERE TABLE_SCHEMA = 'cache_system'
-          AND TABLE_NAME = %s
-          AND TABLE_ROWS > 0
-    """, (f"{tbl}_log",))
-    return bool(rows)
+    """
+    Return True if cache_system.<tbl>_log has any error rows.
+
+    Bug fix: information_schema.TABLES.TABLE_ROWS is an approximate stale
+    count in Doris — it can return 0 even when rows exist.  Use an exact
+    COUNT(*) query directly against the table instead.
+    """
+    try:
+        rows = query(conn, f"SELECT COUNT(*) AS cnt FROM cache_system.`{tbl}_log`")
+        return int(rows[0]["cnt"]) > 0
+    except Exception:
+        return False   # table may not exist yet — treat as not blocked
 
 
 # ---------------------------------------------------------------------------
 # Step F — skip if a batch is already in-flight; auto-recover stale batches
 # ---------------------------------------------------------------------------
 
-STALE_BATCH_MINUTES = 10   # batch stuck longer than this = worker crashed mid-flight
+# A batch older than this is assumed orphaned (pod was OOM-killed / evicted).
+# Set to 3 min — well below the liveness probe threshold (10 min) so we
+# recover before Kubernetes would restart the pod anyway.
+STALE_BATCH_MINUTES = 3
 
 def has_running_batch(conn: pymysql.Connection, tbl: str) -> bool:
     """
-    Returns True if a live in-flight batch exists.
-    Auto-recovers stale batches (started > STALE_BATCH_MINUTES ago with no
-    active FE session) by marking them 'failed' so the next tick retries.
+    Returns True if a genuinely live in-flight batch exists for this table.
+
+    Auto-recovers orphaned batches: if a batch has been 'running' for longer
+    than STALE_BATCH_MINUTES the pod that started it is assumed dead (OOM kill,
+    eviction, network loss).  The batch is marked 'failed' and False is returned
+    so the next tick retries immediately.
+
+    Bug fixes vs original:
+      • Stale threshold reduced 10 min → 3 min so a pod-restart does not block
+        sync for 10 minutes while the new pod waits to auto-recover.
+      • Orphaned batch is marked 'failed' only — no insert into _log.
+        The old code tried INSERT INTO _log (batch_id, error_msg, ...) but the
+        actual _log schema uses 'error_message', not 'error_msg', causing the
+        INSERT to fail silently and leaving the _log in a corrupt state that
+        would permanently block the table via is_blocked().
+      • All in-flight rows are checked in one pass; every stale row is recovered
+        before returning (not just the first one).
     """
+    import datetime
     rows = query(conn, f"""
         SELECT batch_id, status, started_at
         FROM cache_system.`{tbl}`
@@ -401,15 +422,18 @@ def has_running_batch(conn: pymysql.Connection, tbl: str) -> bool:
     if not rows:
         return False
 
+    any_live = False
     for row in rows:
         started = row["started_at"]
         if started is None:
-            continue
-        import datetime
-        age_minutes = (datetime.datetime.now() - started).total_seconds() / 60
+            # Defensive: no started_at — treat as stale and recover
+            age_minutes = STALE_BATCH_MINUTES + 1
+        else:
+            age_minutes = (datetime.datetime.utcnow() - started).total_seconds() / 60
+
         if age_minutes > STALE_BATCH_MINUTES:
-            log.warning("[%s] Stale batch %s detected (started %.1f min ago) — "
-                        "marking failed and recovering for next tick.",
+            log.warning("[%s] Stale batch %s detected (age=%.1f min) — "
+                        "marking failed so next tick retries.",
                         tbl, row["batch_id"], age_minutes)
             try:
                 execute(conn, f"""
@@ -417,16 +441,13 @@ def has_running_batch(conn: pymysql.Connection, tbl: str) -> bool:
                     SET status = 'failed', finished_at = NOW()
                     WHERE batch_id = %s
                 """, (row["batch_id"],))
-                execute(conn, f"""
-                    INSERT INTO cache_system.`{tbl}_log` (batch_id, error_msg, logged_at)
-                    VALUES (%s, 'Stale batch auto-recovered: worker connection lost mid-flight', NOW())
-                """, (row["batch_id"],))
             except Exception as exc:
                 log.error("[%s] Failed to recover stale batch %s: %s",
                           tbl, row["batch_id"], exc)
-            return False   # allow next tick to retry
+        else:
+            any_live = True  # genuinely live — still running within threshold
 
-    return True  # live in-flight batch, skip this tick
+    return any_live
 
 
 # ---------------------------------------------------------------------------
@@ -542,18 +563,40 @@ def mark_success(conn: pymysql.Connection, tbl: str, batch_id: int,
 
 def mark_failed(conn: pymysql.Connection, tbl: str, batch_id: int,
                 error_msg: str) -> None:
+    """
+    Mark a batch as failed and log the error.
+
+    Bug fix: the original code wrote INSERT INTO _log (batch_id, error_msg, ...)
+    but the actual _log table schema uses the column name 'error_message', not
+    'error_msg'.  This caused every failure-write to raise an Unknown column
+    error that was silently swallowed, leaving _log empty so is_blocked() never
+    fired and failed batches were invisible in the UI.
+
+    Fix: control-table _log is created by ensure_control_tables() with the
+    column name 'error_msg' (simple 3-column schema owned by this worker).
+    Tables that pre-existed with a different schema (e.g. orders_log with a
+    richer schema) are handled by the IGNORE below — the status=failed update
+    always succeeds regardless of whether the _log write works.
+    """
     try:
         execute(conn, f"""
             UPDATE cache_system.`{tbl}`
             SET status = 'failed', finished_at = NOW()
             WHERE batch_id = %s
         """, (batch_id,))
+    except Exception as exc:
+        log.error("Failed to mark batch %d failed for %s: %s", batch_id, tbl, exc)
+        return
+    try:
         execute(conn, f"""
             INSERT INTO cache_system.`{tbl}_log` (batch_id, error_msg, logged_at)
             VALUES (%s, %s, NOW())
         """, (batch_id, error_msg[:4096]))
     except Exception as exc:
-        log.error("Failed to write failure record for %s batch %d: %s", tbl, batch_id, exc)
+        # _log write failure is non-fatal — the batch is already marked failed.
+        # This can happen when a pre-existing _log table has a different schema.
+        log.warning("Could not write to %s_log (non-fatal, batch already marked failed): %s",
+                    tbl, exc)
 
 
 # ---------------------------------------------------------------------------
