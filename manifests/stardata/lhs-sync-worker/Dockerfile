@@ -1,13 +1,13 @@
 # =============================================================================
 # Dockerfile — LHS Sync Sidecar Worker
 # =============================================================================
-# Build:
-#   docker build -t 192.168.1.50:30500/lhs-sync-worker:python-v1 .
-#   docker push 192.168.1.50:30500/lhs-sync-worker:python-v1
-#
-# Or from the workspace root:
-#   docker build -t 192.168.1.50:30500/lhs-sync-worker:python-v1 \
+# Build + push (use git SHA tag so every code change forces a new image):
+#   GIT_SHA=$(git rev-parse --short HEAD)
+#   podman build -t 192.168.1.50:30500/lhs-sync-worker:${GIT_SHA} \
 #     manifests/stardata/lhs-sync-worker/
+#   podman push 192.168.1.50:30500/lhs-sync-worker:${GIT_SHA}
+#   sed -i "s|lhs-sync-worker:.*|lhs-sync-worker:${GIT_SHA}|" \
+#     manifests/stardata/lhs-sync-worker/deployment.yaml
 # =============================================================================
 
 FROM python:3.11-slim

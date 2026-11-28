@@ -68,7 +68,7 @@ spec:
 
       containers:
         - name: sync-worker
-          image: 192.168.1.50:30500/lhs-sync-worker:python-v1
+          image: 192.168.1.50:30500/lhs-sync-worker:5c98a8f
           imagePullPolicy: Always
 
           env:
@@ -93,24 +93,28 @@ spec:
           resources:
             requests:
               cpu: 100m
-              memory: 128Mi
+              memory: 256Mi
             limits:
               cpu: 500m
-              memory: 256Mi
+              # 512Mi: enough headroom for large in-memory snap_rows lists
+              # (100k rows × ~200 bytes each ≈ 20MB; 256Mi was OOM-killing pods)
+              memory: 512Mi
 
-          # ── Liveness: the process must not hang for more than 10 minutes ──
-          # If sync_worker.py gets stuck (e.g. a SQL query never returns),
-          # Kubernetes will restart it after failureThreshold × periodSeconds.
+          # ── Liveness: restart only if the worker is truly hung ────────────
+          # read_timeout/write_timeout on DB connections is 1800s (30 min).
+          # The heartbeat is written at the top of every tick (every 60s when
+          # idle, up to 30 min during a large Iceberg batch).
+          # Allow 35 minutes before declaring the pod dead so a legitimate
+          # large-batch write is not killed mid-flight, leaving a stale
+          # 'running' control row that blocks sync for STALE_BATCH_MINUTES.
           livenessProbe:
             exec:
-              # The worker writes a heartbeat file at the top of each tick.
-              # If the file is older than 10 minutes the pod is restarted.
               command:
                 - /bin/sh
                 - -c
                 - |
                   test -f /tmp/lhs_heartbeat && \
-                  test $(( $(date +%s) - $(date +%s -r /tmp/lhs_heartbeat) )) -lt 600
+                  test $(( $(date +%s) - $(date +%s -r /tmp/lhs_heartbeat) )) -lt 2100
             initialDelaySeconds: 90
             periodSeconds: 60
             failureThreshold: 3
