@@ -823,34 +823,41 @@ def run_delete_sweep(conn: pymysql.Connection,
 # Step J — REFRESH TABLE
 # ---------------------------------------------------------------------------
 
-def run_orphan_sweep(conn: pymysql.Connection,
-                     catalog: str, app_db: str, tbl: str) -> None:
+def run_missed_delete_reconciliation(conn: pymysql.Connection,
+                                     catalog: str, app_db: str, tbl: str) -> None:
     """
-    Step K — orphan sweep: remove any Iceberg rows whose snap_id no longer
-    exists as a live row in the source table.
+    Step K — missed-delete reconciliation.
+
+    Removes Iceberg rows that correspond to rows soft-deleted in the source
+    (DELETE_SIGN=1) but whose deletion was not caught by the updated_at
+    watermark window.
 
     WHY THIS IS NEEDED:
-      The updated_at watermark only catches rows whose updated_at > ts_from.
-      When Doris marks a deleted row it updates updated_at to NOW().  But if
-      the watermark has already advanced past that timestamp (e.g. the delete
-      happened between two ticks and the watermark was written at the end of
-      the previous tick), the deletion is permanently invisible to the
-      watermark window and the row stays in Iceberg forever.
+      Every DELETE in Doris sets __DORIS_DELETE_SIGN__=1 and updated_at=NOW()
+      on the affected rows.  The watermark sync window only processes rows
+      whose updated_at > ts_from.  If the watermark has already advanced past
+      the delete timestamp (the delete happened between two ticks while the
+      previous tick was writing ts_to), those soft-deleted rows are invisible
+      to every future window — the Iceberg row stays stale indefinitely.
+
+      The rows are NOT orphans — they still exist in the source with
+      DELETE_SIGN=1.  This reconciliation simply ensures Iceberg reflects
+      the same live-row set as the source: any Iceberg snap_id whose source
+      counterpart is now soft-deleted gets removed from Iceberg.
 
     HOW IT WORKS:
-      DELETE FROM iceberg WHERE snap_id NOT IN (
-          SELECT snap_id FROM source WHERE __DORIS_DELETE_SIGN__ = 0
-      )
-      This is a pure server-side subquery — no Python memory, any table size.
-      It runs every tick but is a no-op (zero rows matched) unless a stale
-      delete is found, so it has negligible cost on idle ticks.
+      1. Count: SELECT COUNT(*) FROM iceberg WHERE snap_id NOT IN
+                (SELECT snap_id FROM source WHERE DELETE_SIGN=0)
+         → returns 0 on idle ticks, skips the DELETE entirely (no-op cost).
+      2. Delete: DELETE FROM iceberg WHERE snap_id NOT IN (...)
+         Pure server-side subquery — no Python memory, scales to any size.
     """
     ice_db = f"{app_db}_iceberg"
     hidden_conn = None
     try:
         hidden_conn = connect_hidden()
-        # Count orphans first — skip the DELETE round-trip when none exist
-        orphan_check = query(hidden_conn, f"""
+        # Check for stale Iceberg rows that are soft-deleted in source
+        stale_check = query(hidden_conn, f"""
             SELECT COUNT(*) AS cnt
             FROM `{catalog}`.`{ice_db}`.`{tbl}` ice
             WHERE NOT EXISTS (
@@ -859,11 +866,12 @@ def run_orphan_sweep(conn: pymysql.Connection,
                   AND src.__DORIS_DELETE_SIGN__ = 0
             )
         """)
-        orphan_count = int(orphan_check[0]["cnt"] or 0)
-        if orphan_count == 0:
+        stale_count = int(stale_check[0]["cnt"] or 0)
+        if stale_count == 0:
             return   # common case — nothing to do
-        log.info("[%s] Orphan sweep: %d Iceberg rows have no live source counterpart — deleting",
-                 tbl, orphan_count)
+        log.info("[%s] Missed-delete reconciliation: %d Iceberg rows are "
+                 "soft-deleted in source but not yet removed from Iceberg — syncing",
+                 tbl, stale_count)
         affected = execute(conn, f"""
             DELETE FROM `{catalog}`.`{ice_db}`.`{tbl}`
             WHERE snap_id NOT IN (
@@ -871,10 +879,10 @@ def run_orphan_sweep(conn: pymysql.Connection,
                 WHERE __DORIS_DELETE_SIGN__ = 0
             )
         """)
-        log.info("[%s] Orphan sweep complete — removed %d stale Iceberg rows",
+        log.info("[%s] Missed-delete reconciliation complete — %d rows removed from Iceberg",
                  tbl, max(affected, 0))
     except Exception as exc:
-        log.warning("[%s] Orphan sweep failed (non-fatal): %s", tbl, exc)
+        log.warning("[%s] Missed-delete reconciliation failed (non-fatal): %s", tbl, exc)
     finally:
         if hidden_conn:
             try:
@@ -1006,10 +1014,10 @@ def _sync_one_table(conn: pymysql.Connection, catalog: str, tbl: str) -> None:
     # ── Step I: delete sweep (tombstone table) ────────────────────────────────
     run_delete_sweep(conn, catalog, app_db, tbl)
 
-    # ── Step K: orphan sweep ──────────────────────────────────────────────────
-    # Catches deletes whose updated_at fell before the current watermark —
-    # i.e. rows deleted between two ticks that the watermark window missed.
-    run_orphan_sweep(conn, catalog, app_db, tbl)
+    # ── Step K: missed-delete reconciliation ─────────────────────────────────
+    # Catches source soft-deletes whose updated_at fell before the current
+    # watermark — rows deleted between two ticks that the window missed.
+    run_missed_delete_reconciliation(conn, catalog, app_db, tbl)
 
     # ── Step J: refresh catalog ───────────────────────────────────────────────
     refresh_table(conn, catalog, app_db, tbl)
