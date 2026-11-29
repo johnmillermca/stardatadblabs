@@ -1,0 +1,13 @@
+SHOW CATALOGS;
+SELECT COUNT(*) AS src_customers FROM cache_testing.customers;
+SELECT COUNT(*) AS src_orders    FROM cache_testing.orders;
+SELECT COUNT(*) AS src_products  FROM cache_testing.products;
+SELECT COUNT(*) AS src_sales     FROM cache_testing.sales;
+SELECT COUNT(*) AS ice_customers FROM stardata_iceberg.cache_testing_iceberg.customers;
+SELECT COUNT(*) AS ice_orders    FROM stardata_iceberg.cache_testing_iceberg.orders;
+SELECT COUNT(*) AS ice_products  FROM stardata_iceberg.cache_testing_iceberg.products;
+SELECT COUNT(*) AS ice_sales     FROM stardata_iceberg.cache_testing_iceberg.sales;
+SELECT MAX(finished_at) AS last_synced_customers FROM cache_system.customers WHERE status IN ('completed upsert','deleted');
+SELECT MAX(finished_at) AS last_synced_orders    FROM cache_system.orders    WHERE status IN ('completed upsert','deleted');
+SELECT MAX(finished_at) AS last_synced_products  FROM cache_system.products  WHERE status IN ('completed upsert','deleted');
+SELECT MAX(finished_at) AS last_synced_sales     FROM cache_system.sales     WHERE status IN ('completed upsert','deleted');

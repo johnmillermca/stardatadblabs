@@ -1383,6 +1383,36 @@ var lhsState = {
   tables: [],         // loaded from cache_system control tables
 };
 
+// The active Iceberg catalog name — resolved at runtime from SHOW CATALOGS.
+// Never hardcoded: loadLhsActiveCatalog() queries Doris and picks the first
+// working iceberg-type catalog (excludes internal, jdbc, trino catalogs and
+// any catalog whose LastUpdateTime comment shows an error).
+var lhsActiveCatalog = null;
+
+function loadLhsActiveCatalog() {
+  return dorisSQL('information_schema', 'SHOW CATALOGS').then(function(res) {
+    // SHOW CATALOGS columns: CatalogId, CatalogName, Type, IsCurrent, CreateTime, LastUpdateTime, Comment, ErrorMsg
+    var nameCol  = res.idx['CatalogName'] != null ? res.idx['CatalogName'] : 1;
+    var typeCol  = res.idx['Type']        != null ? res.idx['Type']        : 2;
+    var errCol   = res.idx['ErrorMsg']    != null ? res.idx['ErrorMsg']
+                 : res.idx['Comment']     != null ? res.idx['Comment']     : 7;
+    // Pick the first iceberg-type catalog that has no error message
+    var chosen = null;
+    res.rows.forEach(function(r) {
+      if (chosen) return;
+      var name = (r[nameCol] || '').toLowerCase();
+      var type = (r[typeCol] || '').toLowerCase();
+      var err  = (r[errCol]  || '').toLowerCase();
+      if (name === 'internal') return;
+      if (type !== 'iceberg')  return;
+      if (err.length > 0)      return;   // any error message = skip
+      chosen = r[nameCol];
+    });
+    if (chosen) lhsActiveCatalog = chosen;
+    return lhsActiveCatalog;
+  }).catch(function() { return lhsActiveCatalog; });
+}
+
 // Per-table refresh timers  { tblName: { timerId, intervalMs } }
 var lhsRefreshTimers = {};
 
@@ -1882,6 +1912,8 @@ var DORIS_UNSUPPORTED = { 'HLL':1,'BITMAP':1,'QUANTILE_STATE':1,'AGG_STATE':1 };
 // Reads all cache_system tables (excluding *_log) and for each
 // queries the most recent control row to build the status list.
 function loadLhsTables() {
+  // 0. Resolve the active Iceberg catalog dynamically first, then proceed
+  loadLhsActiveCatalog().then(function() {
   // 1. List all tables in cache_system
   dorisSQL('cache_system',
     "SELECT TABLE_NAME FROM information_schema.TABLES " +
@@ -1959,10 +1991,11 @@ function loadLhsTables() {
           var rows = item.res.rows, idx = item.res.idx;
           if (!rows.length) {
             var resolvedDb = appDbLookup[item.tbl] || '—';
+            var cat0 = lhsActiveCatalog || 'iceberg';
             return {
               tbl: item.tbl, appDb: resolvedDb, appTbl: item.tbl,
               target: resolvedDb !== '—'
-                ? 'polaris.' + resolvedDb + '_iceberg.' + item.tbl : '—',
+                ? cat0 + '.' + resolvedDb + '_iceberg.' + item.tbl : '—',
               lastSnapId: 0, lastBatch: '—',
               upserted: 0, deleted: 0, status: 'no batches',
               sourceSnapId: null,
@@ -1997,9 +2030,10 @@ function loadLhsTables() {
             };
           });
           var ns = appDb !== '—' ? appDb + '_iceberg' : '—';
+          var cat1 = lhsActiveCatalog || 'iceberg';
           return {
             tbl: item.tbl, appDb: appDb, appTbl: appTbl,
-            target: appDb !== '—' ? 'polaris.' + ns + '.' + appTbl : '—',
+            target: appDb !== '—' ? cat1 + '.' + ns + '.' + appTbl : '—',
             lastSnapId: snapTo || 0,
             lastBatch: batches[0].finished !== '—' ? fmtAgo(batches[0].finished) : '—',
             upserted: upserted, deleted: deleted,
@@ -2035,30 +2069,63 @@ function loadLhsTables() {
           (snapRes.rows || []).forEach(function(r) {
             snapMap[r[0]] = parseInt(r[1]) || 0;
           });
-          // Attach sourceSnapId to each entry
+          // Attach sourceSnapId + lastSyncedTs to each entry
           preliminary.forEach(function(t) {
-            t.sourceSnapId = (snapMap[t.tbl] !== undefined) ? snapMap[t.tbl] : null;
+            t.sourceSnapId  = (snapMap[t.tbl] !== undefined) ? snapMap[t.tbl] : null;
+            // Full finished_at timestamp of last completed batch (for "Last synced" column)
+            var latestFinished = null;
+            if (t.batches && t.batches.length) {
+              for (var bi = 0; bi < t.batches.length; bi++) {
+                var bf = t.batches[bi].finished;
+                if (bf && bf !== '—') { latestFinished = bf; break; }
+              }
+            }
+            t.lastSyncedTs = latestFinished || '—';
+            t.sourceCount  = null;   // filled by live COUNT queries below
+            t.icebergCount = null;
           });
 
           lhsState.tables = preliminary;
 
-          // Populate DB filter
-          var dbs = {};
-          lhsState.tables.forEach(function(t) { if (t.appDb !== '—') dbs[t.appDb] = 1; });
-          var sel = document.getElementById('lhs-db-filter');
-          var cur = sel.value;
-          sel.innerHTML = '<option value="all">All databases</option>';
-          Object.keys(dbs).sort().forEach(function(db) {
+          // Populate Source DB filter
+          var srcDbs = {};
+          lhsState.tables.forEach(function(t) { if (t.appDb !== '—') srcDbs[t.appDb] = 1; });
+          var srcSel = document.getElementById('lhs-db-filter');
+          var srcCur = srcSel.value;
+          srcSel.innerHTML = '<option value="all">All source databases</option>';
+          Object.keys(srcDbs).sort().forEach(function(db) {
             var o = document.createElement('option'); o.value = db; o.textContent = db;
-            if (db === cur) o.selected = true;
-            sel.appendChild(o);
+            if (db === srcCur) o.selected = true;
+            srcSel.appendChild(o);
           });
 
+          // Populate Iceberg DB filter
+          var iceDbs = {};
+          lhsState.tables.forEach(function(t) {
+            if (t.target !== '—') {
+              var parts = t.target.split('.');
+              if (parts.length >= 2) iceDbs[parts[1]] = 1;
+            }
+          });
+          var iceSel = document.getElementById('lhs-ice-filter');
+          if (iceSel) {
+            var iceCur = iceSel.value;
+            iceSel.innerHTML = '<option value="all">All Iceberg databases</option>';
+            Object.keys(iceDbs).sort().forEach(function(db) {
+              var o = document.createElement('option'); o.value = db; o.textContent = db;
+              if (db === iceCur) o.selected = true;
+              iceSel.appendChild(o);
+            });
+          }
+
+          // Render immediately with counts as "—" (counts come in async below)
           renderLhsTables();
-          // Restore persisted schedules now that the table rows exist in the DOM.
-          // This is the correct place — DOM rows must exist before dropdowns/buttons
-          // can be updated, and this runs for every new table automatically.
           loadLhsSchedules();
+
+          // Fire initial counts for both source and Iceberg
+          lhsRefreshSourceCounts();
+          lhsRefreshIcebergCounts();
+
         }); // end sourceSnapQuery.then
 
       }); // end lookupDone.then
@@ -2067,6 +2134,53 @@ function loadLhsTables() {
     console.warn('loadLhsTables failed:', e);
     lhsState.tables = [];
     renderLhsTables();
+  });
+  }); // end loadLhsActiveCatalog().then
+}
+
+// ============================================================
+// lhsRefreshSourceCounts — query live COUNT(*) from each source table.
+// Called every 30 s when the Lakehouse sync tab is visible.
+// ============================================================
+function lhsRefreshSourceCounts() {
+  if (!lhsState.tables.length) return;
+  lhsState.tables.forEach(function(t) {
+    if (!t.appDb || t.appDb === '—') return;
+    (function(entry) {
+      dorisSQL(entry.appDb,
+        'SELECT COUNT(*) FROM `' + entry.appDb.replace(/`/g,'') + '`.`' + entry.tbl.replace(/`/g,'') + '`'
+      ).then(function(r) {
+        entry.sourceCount = parseInt((r.rows[0] || [0])[0]) || 0;
+        renderLhsTables();
+      }).catch(function() {});
+    })(t);
+  });
+}
+
+// ============================================================
+// lhsRefreshIcebergCounts — query live COUNT(*) from each Iceberg table.
+// Uses the dynamically resolved lhsActiveCatalog (never hardcoded).
+// Called once on load, then every 1 hour.
+// ============================================================
+function lhsRefreshIcebergCounts() {
+  if (!lhsState.tables.length) return;
+  lhsState.tables.forEach(function(t) {
+    if (!t.target || t.target === '—') return;
+    var parts      = t.target.split('.');   // catalog.nsdb.tblname
+    var iceDb      = parts[1] || '';
+    var iceTbl     = parts[2] || t.tbl;
+    var iceCatalog = lhsActiveCatalog || parts[0];
+    if (!iceDb || !iceTbl || !iceCatalog) return;
+    (function(entry, cat, db, tbl) {
+      dorisSQL('information_schema',
+        'SELECT COUNT(*) FROM `' + cat.replace(/`/g,'') +
+        '`.`' + db.replace(/`/g,'') +
+        '`.`' + tbl.replace(/`/g,'') + '`'
+      ).then(function(r) {
+        entry.icebergCount = parseInt((r.rows[0] || [0])[0]) || 0;
+        renderLhsTables();
+      }).catch(function() {});
+    })(t, iceCatalog, iceDb, iceTbl);
   });
 }
 
@@ -2121,20 +2235,31 @@ function lhsStatusLabel(t) {
     return { label: 'syncing', color: '#1F4FD8', badge: '' };
   }
 
-  // 3. Last batch completed — now check if source has new data
+  // 3. Last batch completed — check if source and Iceberg are in sync
   if (s === 'completed upsert' || s === 'deleted') {
-    var synced_to   = parseInt(t.lastSnapId)   || 0;
-    var source_max  = (t.sourceSnapId !== null) ? parseInt(t.sourceSnapId) : null;
-
-    if (source_max !== null && source_max > synced_to) {
-      // New rows in source not yet synced to Iceberg
+    // Primary check: live row counts (most accurate — not affected by snap_id drift)
+    var srcCnt = (t.sourceCount  !== null && t.sourceCount  !== undefined) ? t.sourceCount  : null;
+    var iceCnt = (t.icebergCount !== null && t.icebergCount !== undefined) ? t.icebergCount : null;
+    if (srcCnt !== null && iceCnt !== null) {
+      if (srcCnt === iceCnt) {
+        return { label: 'synced', color: '#17663A', badge: '' };
+      }
       return {
         label: 'behind',
         color: '#0891B2',
         badge: ' <span style="padding:3px 10px;border-radius:999px;background:#ECFEFF;border:1px solid #67E8F9;color:#0891B2;font:700 12px Inter,sans-serif;white-space:nowrap">Behind</span>'
       };
     }
-    // source_max = synced_to, or source_max unknown → all caught up
+    // Fallback: snap_id comparison (used before live counts have loaded)
+    var synced_to  = parseInt(t.lastSnapId)   || 0;
+    var source_max = (t.sourceSnapId !== null) ? parseInt(t.sourceSnapId) : null;
+    if (source_max !== null && source_max > synced_to) {
+      return {
+        label: 'behind',
+        color: '#0891B2',
+        badge: ' <span style="padding:3px 10px;border-radius:999px;background:#ECFEFF;border:1px solid #67E8F9;color:#0891B2;font:700 12px Inter,sans-serif;white-space:nowrap">Behind</span>'
+      };
+    }
     return { label: 'synced', color: '#17663A', badge: '' };
   }
 
@@ -2149,87 +2274,52 @@ function lhsStatusLabel(t) {
 
 
 function renderLhsTables() {
-  var filterDb = document.getElementById('lhs-db-filter').value;
+  var filterDb  = document.getElementById('lhs-db-filter').value;
+  var filterIce = document.getElementById('lhs-ice-filter') ? document.getElementById('lhs-ice-filter').value : 'all';
   var rows = lhsState.tables.filter(function(t) {
-    return filterDb === 'all' || t.appDb === filterDb;
+    var srcOk = filterDb  === 'all' || t.appDb === filterDb;
+    // Derive the iceberg db name from the target  (polaris.<iceDb>.<tbl>)
+    var iceDbName = t.iceDb || (t.target !== '—' ? t.target.split('.')[1] : '—');
+    var iceOk = filterIce === 'all' || iceDbName === filterIce;
+    return srcOk && iceOk;
   });
   var tbody = document.getElementById('lhs-tables-body');
   if (!rows.length) {
-    tbody.innerHTML = '<tr><td colspan="9" class="empty">No Iceberg tables synced yet. Click <strong>+ Create Iceberg Table</strong> to start.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="7" class="empty">No Iceberg tables found for the selected filters.</td></tr>';
     return;
   }
-  // Build interval options HTML once
-  var optHtml = LHS_INTERVALS.map(function(o) {
-    return '<option value="' + o.ms + '">' + o.label + '</option>';
-  }).join('');
 
   tbody.innerHTML = rows.map(function(t) {
-    var sl   = lhsStatusLabel(t);
-    var sc   = sl.color;
+    var sl    = lhsStatusLabel(t);
+    var sc    = sl.color;
     var badge = sl.badge;
-    var isChecked = lhsSelected[t.tbl] ? 'checked' : '';
-    // Current timer interval for this table (0 if none set)
-    var curMs = (lhsRefreshTimers[t.tbl] && lhsRefreshTimers[t.tbl].intervalMs) || 0;
-    // Always show dropdown + Start/Stop buttons.
-    // When blocked: dropdown and Start are disabled, Stop also disabled (nothing running).
-    var timerActive = !!(lhsRefreshTimers[t.tbl] && lhsRefreshTimers[t.tbl].timerId && lhsRefreshTimers[t.tbl].intervalMs > 0);
-    var canStart = !timerActive && !t.blocked;
-    var canStop  = timerActive;
-    // helper: button style based on enabled/disabled state
-    function btnStyle(enabledBorder, enabledBg, enabledColor, enabled) {
-      var border = enabled ? enabledBorder : '#C4CCD8';
-      var bg     = enabled ? enabledBg     : '#F7F8FA';
-      var color  = enabled ? enabledColor  : '#9AA3B0';
-      return 'display:inline-flex;align-items:center;min-height:28px;padding:0 9px;border-radius:6px;' +
-             'border:1px solid ' + border + ';background:' + bg + ';color:' + color + ';' +
-             'font:600 12px Inter,sans-serif;cursor:' + (enabled ? 'pointer' : 'default') + ';white-space:nowrap';
-    }
-    var schedCell =
-      '<div style="display:inline-flex;align-items:center;gap:5px;flex-wrap:nowrap">' +
-        '<select id="lhs-sched-' + t.tbl + '" ' +
-          'onchange="lhsChangeSched(\'' + t.tbl + '\',parseInt(this.value))" ' +
-          (t.blocked ? 'disabled ' : '') +
-          'style="font:400 13px Inter,sans-serif;border:1px solid #C4CCD8;border-radius:6px;padding:3px 6px;background:' + (t.blocked ? '#F7F8FA' : '#fff') + ';cursor:' + (t.blocked ? 'default' : 'pointer') + '">' +
-          optHtml.replace('value="' + curMs + '"', 'value="' + curMs + '" selected') +
-        '</select>' +
-        '<button id="lhs-start-' + t.tbl + '" onclick="lhsStartRow(\'' + t.tbl + '\')" ' +
-          (canStart ? '' : 'disabled ') +
-          'title="' + (t.blocked ? 'Clear error first' : 'Start refresh') + '" ' +
-          'style="' + btnStyle('#17663A', '#ECFDF5', '#17663A', canStart) + '">' +
-          '▶ Start</button>' +
-        '<button id="lhs-stop-' + t.tbl + '" onclick="lhsStopRow(\'' + t.tbl + '\')" ' +
-          (canStop ? '' : 'disabled ') +
-          'title="Stop refresh" ' +
-          'style="' + btnStyle('#B42318', '#FFF5F5', '#B42318', canStop) + '">' +
-          '⏹ Stop</button>' +
-      '</div>';
+
+    // Source row count
+    var srcCnt = (t.sourceCount !== null && t.sourceCount !== undefined)
+      ? Number(t.sourceCount).toLocaleString()
+      : '<span style="color:#9AA3B0">—</span>';
+
+    // Iceberg row count
+    var iceCnt = (t.icebergCount !== null && t.icebergCount !== undefined)
+      ? Number(t.icebergCount).toLocaleString()
+      : '<span style="color:#9AA3B0">—</span>';
+
+    // Last synced — use finished_at timestamp from last completed batch (full datetime)
+    var lastSynced = t.lastSyncedTs || '—';
+
+    // Iceberg namespace display (catalog.db)
+    var iceNs = t.target !== '—' ? t.target : '<span style="color:#9AA3B0">—</span>';
+
     return '<tr data-tbl="' + t.tbl + '">' +
-      '<td class="td" style="width:36px;padding-left:14px">' +
-        '<input type="checkbox" class="lhs-row-cb" ' + isChecked + ' ' +
-        'onchange="lhsToggleSelect(\'' + t.tbl + '\',this.checked)" ' +
-        'style="width:15px;height:15px;cursor:pointer;accent-color:#1F4FD8">' +
-      '</td>' +
       '<td class="td" style="font-weight:600">' + t.tbl + '</td>' +
-      '<td class="td">' + t.appDb + '</td>' +
-      '<td class="td" style="font:400 13px ui-monospace,monospace;color:#1F4FD8">' + t.target + '</td>' +
-      '<td class="td">' + t.lastBatch + '</td>' +
-      '<td class="td">' + t.upserted.toLocaleString() + '</td>' +
+      '<td class="td">' + (t.appDb !== '—' ? t.appDb : '<span style="color:#9AA3B0">—</span>') + '</td>' +
+      '<td class="td" style="font:400 13px ui-monospace,monospace;color:#1F4FD8">' + iceNs + '</td>' +
+      '<td class="td" style="color:#4F5866;white-space:nowrap">' + lastSynced + '</td>' +
+      '<td class="td" style="text-align:right;padding-right:16px;font-variant-numeric:tabular-nums">' + srcCnt + '</td>' +
+      '<td class="td" style="text-align:right;padding-right:16px;font-variant-numeric:tabular-nums">' + iceCnt + '</td>' +
       '<td class="td"><span style="font-weight:600;color:' + sc + '">' + sl.label + '</span>' + badge + '</td>' +
-      '<td class="td">' + schedCell + '</td>' +
-      '<td class="td" style="text-align:right"><button class="btn" onclick="openLhsDetail(\'' + t.tbl + '\')">Details</button></td>' +
       '</tr>';
   }).join('');
-
-  // Sync master-checkbox state
-  var anyChecked = Object.keys(lhsSelected).some(function(k)  { return lhsSelected[k]; });
-  var allChecked = rows.length > 0 && rows.every(function(t)  { return lhsSelected[t.tbl]; });
-  var master = document.getElementById('lhs-select-all');
-  if (master) {
-    master.checked = allChecked;
-    master.indeterminate = anyChecked && !allChecked;
-  }
-  var applyBtn = document.getElementById('lhs-bulk-apply');
-  if (applyBtn) applyBtn.disabled = !anyChecked;
 }
 
 function openLhsDetail(tblName) {
@@ -2925,8 +3015,19 @@ function doDropCatalog() {
   loadSavedSchedule(); // restore saved autobackup settings
   loadKpis();
 
-  // Refresh every 30 s
-  setInterval(function() { loadKpis(); loadBackupHistory(); }, 30000);
+  // Every 30 s — KPIs, backup history, and source row counts (cheap queries)
+  setInterval(function() {
+    loadKpis(); loadBackupHistory();
+    if (document.getElementById('sub-lhsync').style.display !== 'none') {
+      lhsRefreshSourceCounts();
+    }
+  }, 30000);
+  // Every 1 hour — Iceberg counts (expensive cross-catalog queries)
+  setInterval(function() {
+    if (document.getElementById('sub-lhsync').style.display !== 'none') {
+      lhsRefreshIcebergCounts();
+    }
+  }, 3600000);
   // Refresh catalog every 5 min (tables don't change that often)
   setInterval(function() { loadCatalog(); }, 300000);
 })();
@@ -2939,82 +3040,50 @@ function doDropCatalog() {
 <main style="max-width:1360px;margin:0 auto;padding:24px 32px 64px;display:flex;flex-direction:column;gap:24px">
 
   <!-- Header row -->
-  <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-end;gap:16px">
-    <div style="display:flex;flex-direction:column;gap:4px">
-      <h1 style="margin:0;font:700 26px Inter,sans-serif">Lakehouse tables</h1>
-      <span class="hint">Iceberg tables via Polaris · Incremental sync via snap_id · hot tables every 5 min</span>
-    </div>
-    <div style="display:flex;gap:10px;flex-wrap:wrap">
-      <button class="btnout" onclick="openRegisterCatalog()">⚙ Register Catalog</button>
-      <button class="btnp"   onclick="openCreateIceberg()">+ Create Iceberg Table</button>
-    </div>
+  <div style="display:flex;flex-direction:column;gap:4px">
+    <h1 style="margin:0;font:700 26px Inter,sans-serif">Lakehouse sync</h1>
+    <span class="hint">Iceberg tables via Polaris · Incremental sync via snap_id · Live source &amp; Iceberg row counts</span>
   </div>
 
-  <!-- DB filter -->
-  <div style="display:flex;align-items:flex-end;gap:12px;flex-wrap:wrap">
+  <!-- Filters row -->
+  <div style="display:flex;align-items:flex-end;gap:16px;flex-wrap:wrap">
     <div style="display:flex;flex-direction:column;gap:4px">
-      <label class="lbl" for="lhs-db-filter">Database</label>
+      <label class="lbl" for="lhs-db-filter">Source database</label>
       <select class="inp" id="lhs-db-filter" style="min-width:200px" onchange="renderLhsTables()">
-        <option value="all">All databases</option>
+        <option value="all">All source databases</option>
       </select>
     </div>
-  </div>
-
-  <!-- Multi-select bulk schedule toolbar -->
-  <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:12px 16px;background:#F7F8FA;border:1px solid #E1E6ED;border-radius:10px">
-    <span style="font:600 13px Inter,sans-serif;color:#4F5866;white-space:nowrap">Set refresh schedule for selected:</span>
-    <select id="lhs-bulk-interval"
-      style="font:400 13px Inter,sans-serif;border:1px solid #C4CCD8;border-radius:6px;padding:4px 8px;background:#fff;cursor:pointer">
-      <option value="0">— disabled —</option>
-      <option value="60000">1 min</option>
-      <option value="300000">5 min</option>
-      <option value="600000">10 min</option>
-      <option value="900000">15 min</option>
-      <option value="1800000">30 min</option>
-      <option value="2700000">45 min</option>
-      <option value="3600000">60 min</option>
-      <option value="7200000">2 hours</option>
-      <option value="10800000">3 hours</option>
-      <option value="21600000">6 hours</option>
-      <option value="43200000">12 hours</option>
-    </select>
-    <button id="lhs-bulk-apply" class="btnp" onclick="lhsApplyScheduleToSelected()"
-      disabled
-      style="min-height:34px;padding:0 14px;font-size:13px">Apply to selected</button>
-    <button id="lhs-bulk-start"
-      onclick="lhsBulkStartSelected()" disabled
-      style="display:inline-flex;align-items:center;justify-content:center;min-height:34px;padding:0 14px;border-radius:8px;border:1px solid #17663A;background:#ECFDF5;color:#17663A;font:600 13px Inter,sans-serif;cursor:pointer;white-space:nowrap">▶ Start</button>
-    <button id="lhs-bulk-stop"
-      onclick="lhsBulkStopSelected()" disabled
-      style="display:inline-flex;align-items:center;justify-content:center;min-height:34px;padding:0 14px;border-radius:8px;border:1px solid #B42318;background:#FFF5F5;color:#B42318;font:600 13px Inter,sans-serif;cursor:pointer;white-space:nowrap">⏹ Stop</button>
-    <span id="lhs-bulk-msg" style="font:500 13px Inter,sans-serif"></span>
-    <span style="margin-left:auto;font:400 12px Inter,sans-serif;color:#9AA3B0">Select rows, pick interval, then Start / Stop.</span>
+    <div style="display:flex;flex-direction:column;gap:4px">
+      <label class="lbl" for="lhs-ice-filter">Iceberg database</label>
+      <select class="inp" id="lhs-ice-filter" style="min-width:220px" onchange="renderLhsTables()">
+        <option value="all">All Iceberg databases</option>
+      </select>
+    </div>
+    <button class="btnout" onclick="loadLhsTables()" style="margin-top:auto" title="Refresh counts">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right:5px"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+      Refresh
+    </button>
   </div>
 
   <!-- Synced tables list -->
   <section class="panel" style="gap:12px">
     <div style="overflow-x:auto;border:1px solid #E1E6ED;border-radius:10px">
-      <table style="width:100%;border-collapse:collapse;min-width:1100px">
+      <table style="width:100%;border-collapse:collapse;min-width:900px">
         <thead><tr>
-          <th class="th" style="width:36px;padding-left:14px">
-            <input type="checkbox" id="lhs-select-all" onchange="lhsToggleAll(this.checked)"
-              style="width:15px;height:15px;cursor:pointer;accent-color:#1F4FD8" title="Select all">
-          </th>
           <th class="th">Table</th>
-          <th class="th">Database</th>
-          <th class="th">Target namespace</th>
-          <th class="th">Last updated</th>
-          <th class="th">Rows upserted</th>
+          <th class="th">Source database</th>
+          <th class="th">Iceberg namespace</th>
+          <th class="th">Last synced</th>
+          <th class="th" style="text-align:right;padding-right:16px">Source rows</th>
+          <th class="th" style="text-align:right;padding-right:16px">Iceberg rows</th>
           <th class="th">Sync status</th>
-          <th class="th">Refresh schedule</th>
-          <th class="th" style="text-align:right;padding-right:16px">Actions</th>
         </tr></thead>
         <tbody id="lhs-tables-body">
-          <tr><td colspan="9" class="empty">No Iceberg tables synced yet. Click <strong>+ Create Iceberg Table</strong> to start.</td></tr>
+          <tr><td colspan="7" class="empty">Loading…</td></tr>
         </tbody>
       </table>
     </div>
-    <span class="hint">Status loaded live from cache_system control tables. Global status refreshes every 30 s · per-table schedule runs independently above.</span>
+    <span class="hint">Row counts queried live from Doris · refreshes every 30 s</span>
   </section>
 
   <!-- Per-table detail panel (shown on Details click) -->
