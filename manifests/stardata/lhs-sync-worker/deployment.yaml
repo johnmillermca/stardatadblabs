@@ -15,9 +15,9 @@
 #   kubectl logs -n prod -l app=lhs-sync-worker -f
 #
 # Build + push image first:
-#   docker build -t 192.168.1.50:30500/lhs-sync-worker:a87d4b8
+#   docker build -t 192.168.1.50:30500/lhs-sync-worker:89292c5
 #     manifests/stardata/lhs-sync-worker/
-#   docker push 192.168.1.50:30500/lhs-sync-worker:a87d4b8
+#   docker push 192.168.1.50:30500/lhs-sync-worker:89292c5
 # =============================================================================
 ---
 apiVersion: apps/v1
@@ -68,7 +68,7 @@ spec:
 
       containers:
         - name: sync-worker
-          image: 192.168.1.50:30500/lhs-sync-worker:a87d4b8
+          image: 192.168.1.50:30500/lhs-sync-worker:89292c5
           imagePullPolicy: Always
 
           env:
