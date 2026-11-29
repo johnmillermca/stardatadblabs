@@ -687,31 +687,52 @@ def run_upsert(conn: pymysql.Connection,
         log.info("[%s] %s batch %d — window has %d live rows, %d deleted rows",
                  tbl, batch_type, batch_id, row_count, del_count)
 
+        # ── Idle UPSERT fast-exit ─────────────────────────────────────────────
+        # If this is a UPSERT (not INITIAL) and the window is completely empty
+        # (no live rows and no deleted rows), skip pre-delete and INSERT entirely.
+        # Advance the watermark ceiling to ts_to so the same empty window is
+        # never re-visited.  Works identically for a 1-row change or a 1M-row
+        # bulk load — the stats query above is the only DB round-trip cost on
+        # an idle tick.
+        if batch_type == "UPSERT" and row_count == 0 and del_count == 0:
+            mark_success(conn, tbl, batch_id, "completed upsert",
+                         0, None, None, ts_to=ts_to)
+            log.info("[%s] UPSERT batch %d — window empty, watermark advanced to %s",
+                     tbl, batch_id, ts_to)
+            return
+
         # ── Step 2: pre-delete UPDATE/DELETE candidates via server-side subquery
         # Only run for UPSERT batches (not INITIAL) and only when UPDATE/DELETE
         # candidates exist (created_at < ts_from).  Uses a DELETE…WHERE snap_id
         # IN (SELECT snap_id …) subquery — no Python-side ID list, no memory
         # explosion, works correctly for any batch size.
         if where_updates:
-            # Count candidates first so we can skip the DELETE round-trip when 0
-            cand = query(hidden_conn, f"""
-                SELECT COUNT(*) AS cnt
-                FROM `{app_db}`.`{tbl}`
+            # Fetch UPDATE/DELETE candidate snap_ids via hidden_conn so that
+            # soft-deleted rows (DELETE_SIGN=1) are visible.
+            # Bug fix: running the subquery on conn (no show_hidden_columns)
+            # silently excluded DELETE_SIGN=1 rows, so the pre-delete was a
+            # no-op for deleted rows — they stayed in Iceberg until Step K.
+            # These are prior-synced rows (created_at < ts_from) that changed
+            # state — the set is bounded and safe to fetch into memory.
+            upd_rows = query(hidden_conn, f"""
+                SELECT snap_id FROM `{app_db}`.`{tbl}`
                 WHERE {where_updates}
             """)
-            cand_count = int(cand[0]["cnt"] or 0)
-            if cand_count > 0:
-                affected = execute(conn, f"""
-                    DELETE FROM `{catalog}`.`{ice_db}`.`{tbl}`
-                    WHERE snap_id IN (
-                        SELECT snap_id
-                        FROM `{app_db}`.`{tbl}`
-                        WHERE {where_updates}
-                    )
-                """)
+            upd_snap_ids = [r["snap_id"] for r in upd_rows]
+            if upd_snap_ids:
+                chunk_size = 1000
+                del_total  = 0
+                for i in range(0, len(upd_snap_ids), chunk_size):
+                    chunk   = upd_snap_ids[i:i + chunk_size]
+                    id_list = ", ".join(str(s) for s in chunk)
+                    affected = execute(conn, f"""
+                        DELETE FROM `{catalog}`.`{ice_db}`.`{tbl}`
+                        WHERE snap_id IN ({id_list})
+                    """)
+                    del_total += max(affected, 0)
                 log.info("[%s] %s batch %d — pre-deleted %d Iceberg rows "
-                         "(%d UPDATE/DELETE candidates via subquery)",
-                         tbl, batch_type, batch_id, max(affected, 0), cand_count)
+                         "(%d UPDATE/DELETE candidates)",
+                         tbl, batch_type, batch_id, del_total, len(upd_snap_ids))
             else:
                 log.info("[%s] %s batch %d — pre-delete skipped "
                          "(all %d rows are pure INSERTs)",
@@ -998,18 +1019,23 @@ def _sync_one_table(conn: pymysql.Connection, catalog: str, tbl: str) -> None:
     import datetime as _dt
     ts_from = get_updated_from(conn, tbl)   # None on first run → INITIAL
     # Upper bound: now minus safety lag (exclude rows mid-write)
-    ts_to   = (_dt.datetime.now() - _dt.timedelta(seconds=SYNC_LAG_SECONDS)).strftime("%Y-%m-%d %H:%M:%S")
+    ts_to_dt = _dt.datetime.utcnow() - _dt.timedelta(seconds=SYNC_LAG_SECONDS)
+    ts_to    = ts_to_dt.strftime("%Y-%m-%d %H:%M:%S")
 
     log.info("[%s] Sync window: updated_at > %s AND <= %s",
              tbl, ts_from or "beginning", ts_to)
 
     # ── Step H: upsert ────────────────────────────────────────────────────────
-    # INITIAL: ts_from is None → sync all rows up to ts_to
-    # UPSERT:  sync only rows updated after last watermark
-    if ts_from is None or ts_from < _dt.datetime.strptime(ts_to, "%Y-%m-%d %H:%M:%S"):
+    # INITIAL:  ts_from is None → full load, always run.
+    # UPSERT:   run only when the watermark is strictly behind ts_to.
+    #           Both sides must be compared as datetime objects — ts_from is a
+    #           datetime returned from pymysql, ts_to_dt is a datetime we just
+    #           built.  Comparing ts_from (datetime) < ts_to (str) raises
+    #           TypeError on Python 3 and silently broke idle-tick detection.
+    if ts_from is None or ts_from < ts_to_dt:
         run_upsert(conn, catalog, app_db, tbl, columns, ts_from, ts_to)
     else:
-        log.info("[%s] No new rows (watermark %s is current) — skipping upsert.", tbl, ts_from)
+        log.info("[%s] Watermark %s is current — skipping upsert.", tbl, ts_from)
 
     # ── Step I: delete sweep (tombstone table) ────────────────────────────────
     run_delete_sweep(conn, catalog, app_db, tbl)
@@ -1017,7 +1043,10 @@ def _sync_one_table(conn: pymysql.Connection, catalog: str, tbl: str) -> None:
     # ── Step K: missed-delete reconciliation ─────────────────────────────────
     # Catches source soft-deletes whose updated_at fell before the current
     # watermark — rows deleted between two ticks that the window missed.
-    run_missed_delete_reconciliation(conn, catalog, app_db, tbl)
+    # Guard: ts_from is None means no completed batch exists yet → Iceberg is
+    # empty → the NOT IN subquery is guaranteed to return 0 → skip entirely.
+    if ts_from is not None:
+        run_missed_delete_reconciliation(conn, catalog, app_db, tbl)
 
     # ── Step J: refresh catalog ───────────────────────────────────────────────
     refresh_table(conn, catalog, app_db, tbl)
