@@ -823,6 +823,66 @@ def run_delete_sweep(conn: pymysql.Connection,
 # Step J — REFRESH TABLE
 # ---------------------------------------------------------------------------
 
+def run_orphan_sweep(conn: pymysql.Connection,
+                     catalog: str, app_db: str, tbl: str) -> None:
+    """
+    Step K — orphan sweep: remove any Iceberg rows whose snap_id no longer
+    exists as a live row in the source table.
+
+    WHY THIS IS NEEDED:
+      The updated_at watermark only catches rows whose updated_at > ts_from.
+      When Doris marks a deleted row it updates updated_at to NOW().  But if
+      the watermark has already advanced past that timestamp (e.g. the delete
+      happened between two ticks and the watermark was written at the end of
+      the previous tick), the deletion is permanently invisible to the
+      watermark window and the row stays in Iceberg forever.
+
+    HOW IT WORKS:
+      DELETE FROM iceberg WHERE snap_id NOT IN (
+          SELECT snap_id FROM source WHERE __DORIS_DELETE_SIGN__ = 0
+      )
+      This is a pure server-side subquery — no Python memory, any table size.
+      It runs every tick but is a no-op (zero rows matched) unless a stale
+      delete is found, so it has negligible cost on idle ticks.
+    """
+    ice_db = f"{app_db}_iceberg"
+    hidden_conn = None
+    try:
+        hidden_conn = connect_hidden()
+        # Count orphans first — skip the DELETE round-trip when none exist
+        orphan_check = query(hidden_conn, f"""
+            SELECT COUNT(*) AS cnt
+            FROM `{catalog}`.`{ice_db}`.`{tbl}` ice
+            WHERE NOT EXISTS (
+                SELECT 1 FROM `{app_db}`.`{tbl}` src
+                WHERE src.snap_id = ice.snap_id
+                  AND src.__DORIS_DELETE_SIGN__ = 0
+            )
+        """)
+        orphan_count = int(orphan_check[0]["cnt"] or 0)
+        if orphan_count == 0:
+            return   # common case — nothing to do
+        log.info("[%s] Orphan sweep: %d Iceberg rows have no live source counterpart — deleting",
+                 tbl, orphan_count)
+        affected = execute(conn, f"""
+            DELETE FROM `{catalog}`.`{ice_db}`.`{tbl}`
+            WHERE snap_id NOT IN (
+                SELECT snap_id FROM `{app_db}`.`{tbl}`
+                WHERE __DORIS_DELETE_SIGN__ = 0
+            )
+        """)
+        log.info("[%s] Orphan sweep complete — removed %d stale Iceberg rows",
+                 tbl, max(affected, 0))
+    except Exception as exc:
+        log.warning("[%s] Orphan sweep failed (non-fatal): %s", tbl, exc)
+    finally:
+        if hidden_conn:
+            try:
+                hidden_conn.close()
+            except Exception:
+                pass
+
+
 def refresh_table(conn: pymysql.Connection,
                   catalog: str, app_db: str, tbl: str) -> None:
     ice_db = f"{app_db}_iceberg"
@@ -943,8 +1003,13 @@ def _sync_one_table(conn: pymysql.Connection, catalog: str, tbl: str) -> None:
     else:
         log.info("[%s] No new rows (watermark %s is current) — skipping upsert.", tbl, ts_from)
 
-    # ── Step I: delete sweep ──────────────────────────────────────────────────
+    # ── Step I: delete sweep (tombstone table) ────────────────────────────────
     run_delete_sweep(conn, catalog, app_db, tbl)
+
+    # ── Step K: orphan sweep ──────────────────────────────────────────────────
+    # Catches deletes whose updated_at fell before the current watermark —
+    # i.e. rows deleted between two ticks that the watermark window missed.
+    run_orphan_sweep(conn, catalog, app_db, tbl)
 
     # ── Step J: refresh catalog ───────────────────────────────────────────────
     refresh_table(conn, catalog, app_db, tbl)
