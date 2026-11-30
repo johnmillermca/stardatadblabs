@@ -1,71 +1,121 @@
 """
-Doris HTTP client — wraps the Doris FE HTTP query API.
-All queries go through /api/query/default_cluster/<db>  (POST JSON).
-The nginx proxy at stardata-api-proxy.prod:8080 adds the Basic auth header.
+Doris MySQL client — connects to Apache Doris via its native MySQL protocol
+(port 9030) using aiomysql.  Every DDL and query goes through a real MySQL
+connection — no HTTP API, no proxy, no workarounds.
+
+Connection parameters are read from environment variables at module load time:
+  DORIS_HOST     — default: stardata-fe.prod.svc.cluster.local
+  DORIS_PORT     — default: 9030
+  DORIS_USER     — default: root
+  DORIS_PASSWORD — default: (empty)
 
 For Iceberg tables the Polaris REST catalog is used directly:
-  http://polaris-rest.prod.svc.cluster.local:8181/api/catalog
+  POLARIS_REST_URL — default: http://polaris-rest.prod.svc.cluster.local:8181
+  POLARIS_WAREHOUSE — default: s3://xdatatoiceberg1/warehouse
 """
 from __future__ import annotations
 
-import os
 import logging
+import os
+from contextlib import asynccontextmanager
 from typing import Any
 
+import aiomysql
 import httpx
 
 log = logging.getLogger(__name__)
 
-# Internal cluster endpoint of the Doris proxy (injects Basic auth)
-# Deployment may set either DORIS_API_URL or DORIS_PROXY_URL — accept both.
-DORIS_BASE = os.getenv(
-    "DORIS_API_URL",
-    os.getenv("DORIS_PROXY_URL", "http://stardata-api-proxy.prod.svc.cluster.local:8080"),
-)
-TIMEOUT = 30.0
+# ── Doris MySQL connection settings ─────────────────────────────────────────
+DORIS_HOST = os.getenv("DORIS_HOST", "stardata-fe.prod.svc.cluster.local")
+DORIS_PORT = int(os.getenv("DORIS_PORT", "9030"))
+DORIS_USER = os.getenv("DORIS_USER", "root")
+DORIS_PASSWORD = os.getenv("DORIS_PASSWORD", os.getenv("DORIS_PASS", ""))
 
-# Polaris Iceberg catalog REST endpoint
+# ── Polaris Iceberg REST catalog ─────────────────────────────────────────────
 POLARIS_BASE = os.getenv(
     "POLARIS_REST_URL",
     "http://polaris-rest.prod.svc.cluster.local:8181",
 )
 POLARIS_WAREHOUSE = os.getenv("POLARIS_WAREHOUSE", "s3://xdatatoiceberg1/warehouse")
 
+TIMEOUT = 30.0
+
 
 class DorisError(Exception):
     pass
 
 
+@asynccontextmanager
+async def _conn(db: str = "information_schema"):
+    """Yield an open aiomysql connection; always closes it after use."""
+    conn = await aiomysql.connect(
+        host=DORIS_HOST,
+        port=DORIS_PORT,
+        user=DORIS_USER,
+        password=DORIS_PASSWORD,
+        db=db,
+        connect_timeout=10,
+        autocommit=True,
+        charset="utf8mb4",
+    )
+    try:
+        yield conn
+    finally:
+        conn.close()
+
+
 async def query(db: str, stmt: str, limit: int = 10_000) -> dict[str, Any]:
     """
-    Execute a SQL statement against Doris and return parsed result.
-    Returns {"rows": [[...], ...], "meta": [{"name":..,"type":..}, ...]}
-    The nginx proxy strips /api/doris/ prefix, so we route via that path
-    so Basic auth gets injected by the proxy init container.
+    Execute a SQL statement against Doris via MySQL protocol.
+    Returns {"rows": [[...], ...], "meta": [{"name": str, "type": str}, ...]}
     """
-    url = f"{DORIS_BASE}/api/doris/api/query/default_cluster/{db}"
-    payload = {"stmt": stmt, "limit": limit}
     log.debug("doris query db=%s stmt=%.300s", db, stmt)
-    async with httpx.AsyncClient(timeout=TIMEOUT) as client:
-        r = await client.post(url, json=payload)
-    r.raise_for_status()
-    body = r.json()
-    if body.get("code", 0) != 0:
-        raise DorisError(body.get("msg") or f"Doris error code {body.get('code')}")
-    data = body.get("data") or {}
-    rows = data.get("data") or []
-    meta = data.get("meta") or []
-    return {"rows": rows, "meta": meta}
+    # Append LIMIT only for SELECT-like statements; DDL/DML must not have it.
+    _stmt = stmt.strip()
+    _upper = _stmt.upper()
+    is_select = _upper.startswith("SELECT") or _upper.startswith("SHOW") or _upper.startswith("DESC")
+    if is_select and limit and "LIMIT" not in _upper:
+        _stmt = f"{_stmt} LIMIT {limit}"
+
+    try:
+        async with _conn(db) as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(_stmt)
+                if cur.description:
+                    meta = [
+                        {"name": d[0], "type": str(d[1]) if d[1] else "STRING"}
+                        for d in cur.description
+                    ]
+                    rows = [list(r) for r in (await cur.fetchall() or [])]
+                else:
+                    meta = []
+                    rows = []
+        return {"rows": rows, "meta": meta}
+    except aiomysql.Error as exc:
+        raise DorisError(str(exc)) from exc
 
 
 async def execute(db: str, stmt: str) -> None:
-    """Execute a DDL / DML statement (ignore result rows)."""
-    await query(db, stmt, limit=1)
+    """Execute a DDL / DML statement — does not return rows."""
+    log.debug("doris execute db=%s stmt=%.300s", db, stmt)
+    try:
+        async with _conn(db) as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(stmt)
+    except aiomysql.Error as exc:
+        raise DorisError(str(exc)) from exc
 
 
 async def ensure_ods_caching() -> None:
-    """Create ODS_CACHING database if it does not exist."""
+    """Create ODS_CACHING database in Doris if it does not exist."""
     await execute("information_schema", "CREATE DATABASE IF NOT EXISTS ODS_CACHING")
+    log.info("ODS_CACHING database ensured")
+
+
+async def list_databases() -> list[str]:
+    """Return all Doris database names."""
+    res = await query("information_schema", "SHOW DATABASES", limit=5000)
+    return [row[0] for row in res["rows"]]
 
 
 async def list_tables_internal(db: str) -> list[str]:
@@ -75,7 +125,7 @@ async def list_tables_internal(db: str) -> list[str]:
 
 
 async def show_tables_in_catalog(catalog: str, schema: str) -> list[str]:
-    """List tables in an external catalog schema."""
+    """List tables in an external catalog schema via SHOW TABLES FROM."""
     stmt = f"SHOW TABLES FROM `{catalog}`.`{schema}`"
     try:
         res = await query("information_schema", stmt, limit=5000)
@@ -88,14 +138,13 @@ async def show_tables_in_catalog(catalog: str, schema: str) -> list[str]:
 async def describe_table(catalog: str, schema: str, table: str) -> list[dict]:
     """
     Return column info for an external or internal catalog table.
-    Uses DESC <catalog>.<schema>.<table>
-    Returns [{"name":str, "type":str, "nullable":bool, "key":bool}, ...]
+    Tries DESC <catalog>.<schema>.<table> first; falls back to DESC <schema>.<table>.
+    Returns [{"name": str, "type": str, "nullable": bool, "key": bool}, ...]
     """
     stmt = f"DESC `{catalog}`.`{schema}`.`{table}`"
     try:
         res = await query("information_schema", stmt, limit=1000)
     except Exception:
-        # Fallback for internal catalog tables
         stmt2 = f"DESC `{schema}`.`{table}`"
         res = await query(schema, stmt2, limit=1000)
 
@@ -106,20 +155,21 @@ async def describe_table(catalog: str, schema: str, table: str) -> list[dict]:
         for i, name in enumerate(meta_names):
             if i < len(row):
                 d[name] = row[i]
-        # Normalise common field names
         return {
-            "name": d.get("field") or d.get("name") or d.get("column_name") or str(row[0]),
-            "type": d.get("type") or d.get("data_type") or "STRING",
+            "name":     d.get("field") or d.get("name") or d.get("column_name") or str(row[0]),
+            "type":     d.get("type") or d.get("data_type") or "STRING",
             "nullable": str(d.get("null", "YES")).upper() == "YES",
-            "key": str(d.get("key", "")).upper() in ("PRI", "UNI", "YES"),
-            "comment": d.get("comment") or d.get("extra") or "",
+            "key":      str(d.get("key", "")).upper() in ("PRI", "UNI", "YES"),
+            "comment":  d.get("comment") or d.get("extra") or "",
         }
 
     return [_col(r) for r in res["rows"]]
 
 
+# ── Type mappers ─────────────────────────────────────────────────────────────
+
 def _map_to_doris_type(src_type: str) -> str:
-    """Map source column type to a Doris-compatible type."""
+    """Map a source column type string to the closest Doris native type."""
     t = src_type.upper().split("(")[0].strip()
     mapping: dict[str, str] = {
         "INT": "INT", "INTEGER": "INT", "INT4": "INT",
@@ -129,7 +179,7 @@ def _map_to_doris_type(src_type: str) -> str:
         "FLOAT": "FLOAT", "REAL": "FLOAT",
         "DOUBLE": "DOUBLE", "DOUBLE PRECISION": "DOUBLE",
         "DECIMAL": "DECIMAL(18,6)", "NUMERIC": "DECIMAL(18,6)",
-        "NUMBER": "DECIMAL(18,6)",   # Oracle NUMBER
+        "NUMBER": "DECIMAL(18,6)",
         "MONEY": "DECIMAL(18,2)",
         "VARCHAR": "VARCHAR(512)", "VARCHAR2": "VARCHAR(512)",
         "NVARCHAR": "VARCHAR(512)", "NVARCHAR2": "VARCHAR(512)",
@@ -142,7 +192,7 @@ def _map_to_doris_type(src_type: str) -> str:
         "TIMESTAMP WITH TIME ZONE": "DATETIME",
         "TIMESTAMP WITHOUT TIME ZONE": "DATETIME",
         "BOOLEAN": "BOOLEAN", "BOOL": "BOOLEAN",
-        "OBJECTID": "VARCHAR(64)",   # MongoDB ObjectId
+        "OBJECTID": "VARCHAR(64)",
         "ARRAY": "STRING", "OBJECT": "STRING",
         "JSON": "JSON", "JSONB": "JSON",
         "BYTEA": "STRING", "BLOB": "STRING", "BINARY": "STRING",
@@ -152,14 +202,41 @@ def _map_to_doris_type(src_type: str) -> str:
     return mapping.get(t, "STRING")
 
 
+def _map_to_iceberg_type(src_type: str) -> str:
+    """Map a source column type string to the closest Iceberg type."""
+    t = src_type.upper().split("(")[0].strip()
+    mapping: dict[str, str] = {
+        "INT": "int", "INTEGER": "int", "INT4": "int",
+        "BIGINT": "long", "INT8": "long", "LONG": "long",
+        "SMALLINT": "int", "INT2": "int",
+        "TINYINT": "int",
+        "FLOAT": "float", "REAL": "float",
+        "DOUBLE": "double", "DOUBLE PRECISION": "double",
+        "DECIMAL": "decimal(18, 6)", "NUMERIC": "decimal(18, 6)",
+        "NUMBER": "decimal(18, 6)",
+        "VARCHAR": "string", "VARCHAR2": "string", "NVARCHAR": "string",
+        "TEXT": "string", "NTEXT": "string", "CLOB": "string",
+        "CHAR": "string", "NCHAR": "string", "STRING": "string",
+        "DATE": "date",
+        "DATETIME": "timestamptz", "TIMESTAMP": "timestamptz",
+        "BOOLEAN": "boolean", "BOOL": "boolean",
+        "JSON": "string", "JSONB": "string",
+        "OBJECTID": "string",
+        "UUID": "string",
+    }
+    return mapping.get(t, "string")
+
+
+# ── Table creation ───────────────────────────────────────────────────────────
+
 async def create_ods_table_native(
     table_name: str,
     columns: list[dict],
     primary_keys: list[str],
 ) -> str:
     """
-    Issue CREATE TABLE IF NOT EXISTS in ODS_CACHING (Merge-on-Write).
-    Returns the DDL string executed.
+    CREATE TABLE IF NOT EXISTS in ODS_CACHING using Doris Merge-on-Write
+    (UNIQUE KEY engine).  Returns the DDL string executed.
     """
     if not primary_keys:
         primary_keys = [columns[0]["name"]] if columns else ["id"]
@@ -186,6 +263,7 @@ async def create_ods_table_native(
     )
     await ensure_ods_caching()
     await execute("ODS_CACHING", ddl)
+    log.info("Native Doris table created/verified: ODS_CACHING.%s", table_name)
     return ddl
 
 
@@ -196,26 +274,21 @@ async def create_iceberg_table(
     namespace: str = "ODS_CACHING",
 ) -> str:
     """
-    Create a table in the Polaris Iceberg REST catalog.
-    Uses the Polaris REST API: POST /api/catalog/v1/{namespace}/tables
-    Returns the table identifier string.
+    Create a table in the Polaris Iceberg REST catalog via its REST API.
+    (Iceberg tables are created through Polaris, not through Doris MySQL.)
+    Returns the full table identifier: namespace.table_name
     """
     if not primary_keys:
         primary_keys = [columns[0]["name"]] if columns else ["id"]
 
-    # Build Iceberg schema fields
     fields = []
     for idx, c in enumerate(columns, start=1):
-        iceberg_type = _map_to_iceberg_type(c.get("type", "STRING"))
-        required = c["name"].lower() in {k.lower() for k in primary_keys}
         fields.append({
             "id": idx,
             "name": c["name"],
-            "required": required,
-            "type": iceberg_type,
+            "required": c["name"].lower() in {k.lower() for k in primary_keys},
+            "type": _map_to_iceberg_type(c.get("type", "STRING")),
         })
-
-    identifier_fields = primary_keys
 
     payload = {
         "name": table_name,
@@ -235,45 +308,17 @@ async def create_iceberg_table(
     }
 
     url = f"{POLARIS_BASE}/api/catalog/v1/{namespace}/tables"
-    log.info("Creating Iceberg table via Polaris: %s.%s", namespace, table_name)
+    log.info("Creating Iceberg table via Polaris REST: %s.%s", namespace, table_name)
     try:
         async with httpx.AsyncClient(timeout=TIMEOUT) as client:
-            r = await client.post(
-                url,
-                json=payload,
-                headers={"Content-Type": "application/json"},
-            )
+            r = await client.post(url, json=payload,
+                                  headers={"Content-Type": "application/json"})
         if r.status_code == 409:
-            log.info("Iceberg table %s.%s already exists", namespace, table_name)
+            log.info("Iceberg table %s.%s already exists (409)", namespace, table_name)
             return f"{namespace}.{table_name}"
         r.raise_for_status()
         log.info("Iceberg table created: %s.%s", namespace, table_name)
         return f"{namespace}.{table_name}"
     except Exception as exc:
-        log.warning("Iceberg table creation failed for %s.%s: %s", namespace, table_name, exc)
+        log.warning("Polaris table creation failed for %s.%s: %s", namespace, table_name, exc)
         raise DorisError(f"Polaris table creation failed: {exc}") from exc
-
-
-def _map_to_iceberg_type(src_type: str) -> str:
-    """Map source column type to an Iceberg type string."""
-    t = src_type.upper().split("(")[0].strip()
-    mapping: dict[str, str] = {
-        "INT": "int", "INTEGER": "int", "INT4": "int",
-        "BIGINT": "long", "INT8": "long", "LONG": "long",
-        "SMALLINT": "int", "INT2": "int",
-        "TINYINT": "int",
-        "FLOAT": "float", "REAL": "float",
-        "DOUBLE": "double", "DOUBLE PRECISION": "double",
-        "DECIMAL": "decimal(18, 6)", "NUMERIC": "decimal(18, 6)",
-        "NUMBER": "decimal(18, 6)",
-        "VARCHAR": "string", "VARCHAR2": "string", "NVARCHAR": "string",
-        "TEXT": "string", "NTEXT": "string", "CLOB": "string",
-        "CHAR": "string", "NCHAR": "string", "STRING": "string",
-        "DATE": "date",
-        "DATETIME": "timestamptz", "TIMESTAMP": "timestamptz",
-        "BOOLEAN": "boolean", "BOOL": "boolean",
-        "JSON": "string", "JSONB": "string",
-        "OBJECTID": "string",
-        "UUID": "string",
-    }
-    return mapping.get(t, "string")

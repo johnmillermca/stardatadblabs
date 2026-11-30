@@ -70,14 +70,16 @@ spec:
             - name: FLINK_REST_URL
               value: "http://flinksql-gateway.flink.svc.cluster.local:8081"
 
-            # ── Doris (via stardata-api-proxy) ──────────────────────────────
-            # The doris_client reads DORIS_API_URL; keep both names for safety.
-            - name: DORIS_API_URL
-              value: "http://stardata-api-proxy.prod.svc.cluster.local:8080"
-            - name: DORIS_PROXY_URL
-              value: "http://stardata-api-proxy.prod.svc.cluster.local:8080"
-            # Doris auth is handled by the stardata-api-proxy init container.
-            # ETL API just calls the proxy URL — no credentials needed here.
+            # ── Doris (MySQL protocol, port 9030) ──────────────────────────
+            # doris_client.py uses aiomysql — connects directly to Doris FE.
+            - name: DORIS_HOST
+              value: "stardata-fe.prod.svc.cluster.local"
+            - name: DORIS_PORT
+              value: "9030"
+            - name: DORIS_USER
+              value: "root"
+            - name: DORIS_PASSWORD
+              value: ""
 
             # ── SQLMesh ─────────────────────────────────────────────────────
             - name: SQLMESH_PROJECT_DIR
