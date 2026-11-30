@@ -1,0 +1,908 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flink ETL — ETL Studio · StarData</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:#F4F6F9;font-family:Inter,system-ui,sans-serif;color:#14171C;min-height:100vh}
+a{color:#1F4FD8;text-decoration:none}
+.lbl{font:600 13px Inter,sans-serif;color:#2B313B}
+.hint{font:400 13px/1.5 Inter,sans-serif;color:#4F5866}
+.card{background:#FFFFFF;border:1px solid #E1E6ED;border-radius:14px;padding:22px;display:flex;flex-direction:column;gap:14px}
+.panel{background:#FFFFFF;border:1px solid #E1E6ED;border-radius:14px;padding:22px;display:flex;flex-direction:column;gap:14px}
+.kpi{background:#FFFFFF;border:1px solid #E1E6ED;border-radius:12px;padding:14px;display:flex;flex-direction:column;gap:6px}
+.btnp{display:inline-flex;align-items:center;justify-content:center;min-height:36px;padding:0 14px;border-radius:8px;border:1px solid #1F4FD8;background:#1F4FD8;color:#FFFFFF;font:600 13px Inter,sans-serif;cursor:pointer;text-decoration:none;gap:5px;white-space:nowrap}
+.btnp:hover{background:#163BA6;border-color:#163BA6;color:#FFFFFF;text-decoration:none}
+.btnout{display:inline-flex;align-items:center;justify-content:center;min-height:36px;padding:0 14px;border-radius:8px;border:1px solid #C4CCD8;background:#FFFFFF;color:#14171C;font:600 13px Inter,sans-serif;cursor:pointer;text-decoration:none;gap:5px;white-space:nowrap}
+.btnout:hover{background:#EEF1F5;text-decoration:none}
+.btnd{display:inline-flex;align-items:center;justify-content:center;min-height:36px;padding:0 14px;border-radius:8px;border:1px solid #B42318;background:#FFFFFF;color:#B42318;font:600 13px Inter,sans-serif;cursor:pointer;gap:5px}
+.btnd:hover{background:#FFF5F5}
+.btn{display:inline-flex;align-items:center;justify-content:center;min-height:34px;padding:0 12px;border-radius:8px;border:1px solid #C4CCD8;background:#FFFFFF;color:#14171C;font:600 12px Inter,sans-serif;cursor:pointer;gap:4px}
+.btn:hover{background:#EEF1F5}
+.inp{box-sizing:border-box;width:100%;height:36px;padding:0 10px;border:1px solid #C4CCD8;border-radius:8px;background:#FFFFFF;font:400 13px Inter,sans-serif;color:#14171C}
+.inp:focus{outline:2px solid #1F4FD8;outline-offset:1px;border-color:#1F4FD8}
+.sel{box-sizing:border-box;width:100%;height:36px;padding:0 10px;border:1px solid #C4CCD8;border-radius:8px;background:#FFFFFF;font:400 13px Inter,sans-serif;color:#14171C;cursor:pointer}
+.th{padding:8px 12px;text-align:left;font:600 11px Inter,sans-serif;color:#4F5866;text-transform:uppercase;letter-spacing:.06em;border-bottom:1px solid #E1E6ED;white-space:nowrap;background:#FAFBFD}
+.td{padding:9px 12px;border-bottom:1px solid #EEF1F5;font:400 13px Inter,sans-serif;color:#14171C}
+.empty{padding:28px;text-align:center;font:400 13px Inter,sans-serif;color:#4F5866}
+.badge-green{padding:3px 9px;border-radius:999px;background:#ECFDF5;color:#065F46;font:600 11px Inter,sans-serif}
+.badge-grey{padding:3px 9px;border-radius:999px;background:#EEF1F5;color:#4F5866;font:600 11px Inter,sans-serif}
+.badge-blue{padding:3px 9px;border-radius:999px;background:#EDF1FF;color:#1F3FB8;font:600 11px Inter,sans-serif}
+.badge-red{padding:3px 9px;border-radius:999px;background:#FFF5F5;color:#B42318;font:600 11px Inter,sans-serif}
+.badge-orange{padding:3px 9px;border-radius:999px;background:#FFF4E5;color:#7C4A00;font:600 11px Inter,sans-serif}
+.dot-green{width:7px;height:7px;border-radius:50%;background:#17A34A;display:inline-block}
+.dot-grey{width:7px;height:7px;border-radius:50%;background:#9AA3B0;display:inline-block}
+.dot-red{width:7px;height:7px;border-radius:50%;background:#B42318;display:inline-block}
+.dot-orange{width:7px;height:7px;border-radius:50%;background:#D97706;display:inline-block}
+code{font-family:ui-monospace,monospace;font-size:12px;background:#F4F6F9;padding:1px 5px;border-radius:4px}
+pre.sql{font-family:ui-monospace,monospace;font-size:11.5px;background:#0F1117;color:#D4D9E5;border-radius:8px;padding:12px 14px;overflow-x:auto;white-space:pre;line-height:1.6;margin:0}
+.modal-backdrop{display:none;position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:500;overflow-y:auto;padding:40px 20px}
+.modal{max-width:800px;margin:0 auto;background:#FFFFFF;border-radius:16px;padding:28px;display:flex;flex-direction:column;gap:20px}
+.close-btn{background:none;border:none;cursor:pointer;color:#4F5866;line-height:0}
+.fgroup{display:flex;flex-direction:column;gap:4px}
+.fgroup label{font:600 12px Inter,sans-serif;color:#2B313B}
+.radio-opt{display:flex;align-items:flex-start;gap:10px;padding:10px 12px;border:1px solid #C4CCD8;border-radius:8px;cursor:pointer;margin-bottom:6px}
+.radio-opt:hover{border-color:#9AA3B0}
+.radio-opt.sel{border-color:#1F4FD8;background:#EDF1FF}
+.radio-opt .rdot{width:14px;height:14px;border-radius:50%;border:2px solid #9AA3B0;flex-shrink:0;margin-top:2px}
+.radio-opt.sel .rdot{border-color:#1F4FD8;background:radial-gradient(#1F4FD8 42%,transparent 48%)}
+
+/* ── CANVAS ── */
+.canvas-wrap{position:relative;overflow:hidden;border-radius:10px;border:1px solid #E1E6ED;background:#F0F2F5;background-image:radial-gradient(#C4CCD8 1px,transparent 1px);background-size:20px 20px;min-height:420px}
+.cnode{position:absolute;border:2px solid #E1E6ED;border-radius:10px;background:#FFFFFF;cursor:pointer;user-select:none;min-width:140px;box-shadow:0 2px 8px rgba(0,0,0,.07);transition:box-shadow .12s}
+.cnode:hover{box-shadow:0 4px 16px rgba(0,0,0,.12);border-color:#9AA3B0}
+.cnode.sel{border-color:#1F4FD8;box-shadow:0 0 0 3px rgba(31,79,216,.18)}
+.cnode-head{padding:8px 11px;border-bottom:1px solid #EEF1F5;border-radius:8px 8px 0 0;font:700 12px Inter,sans-serif;display:flex;align-items:center;gap:6px}
+.cnode-body{padding:8px 11px;font:400 12px Inter,sans-serif;color:#4F5866;line-height:1.5}
+.cnode-src .cnode-head{background:#E6F7F3;color:#065F46}
+.cnode-trf .cnode-head{background:#EDF1FF;color:#1F3FB8}
+.cnode-tgt .cnode-head{background:#FFF4E5;color:#7C4A00}
+.cnode-rej .cnode-head{background:#FFF5F5;color:#B42318}
+.edge-svg{position:absolute;inset:0;pointer-events:none}
+.palette-panel{width:200px;border-right:1px solid #E1E6ED;padding:10px 8px;background:#FAFBFD;display:flex;flex-direction:column;gap:4px;overflow-y:auto}
+.palette-item{display:flex;align-items:center;gap:8px;padding:7px 9px;border-radius:7px;font:400 13px Inter,sans-serif;cursor:pointer;border:1px solid transparent}
+.palette-item:hover{background:#FFFFFF;border-color:#E1E6ED}
+.palette-dot{width:9px;height:9px;border-radius:2px;flex-shrink:0}
+.props-panel{width:260px;border-left:1px solid #E1E6ED;padding:12px;background:#FAFBFD;overflow-y:auto;display:flex;flex-direction:column;gap:10px}
+.canvas-layout{display:flex;align-items:stretch;border:1px solid #E1E6ED;border-radius:12px;overflow:hidden;background:#FFFFFF;min-height:480px}
+.tab-bar{display:flex;border-bottom:1px solid #E1E6ED}
+.tab-btn{padding:8px 16px;font:600 12px Inter,sans-serif;color:#4F5866;border:none;background:none;cursor:pointer;border-bottom:2px solid transparent}
+.tab-btn.on{color:#1F4FD8;border-bottom-color:#1F4FD8}
+</style>
+</head>
+<body>
+
+<!-- ── HEADER ── -->
+<header style="background:#FFFFFF;border-bottom:1px solid #E1E6ED;position:sticky;top:0;z-index:100">
+  <div style="max-width:1360px;margin:0 auto;padding:0 32px;height:52px;display:flex;align-items:center;justify-content:space-between;gap:16px">
+    <div style="display:flex;align-items:center;gap:10px">
+      <a href="index.html" style="display:flex;align-items:center;gap:7px;text-decoration:none">
+        <svg width="26" height="26" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#14171C"/><path d="M16 7l2.6 5.6 6.1.7-4.5 4.1 1.2 6-5.4-3-5.4 3 1.2-6-4.5-4.1 6.1-.7z" fill="#FFFFFF"/></svg>
+        <span style="font:700 15px Inter,sans-serif;color:#14171C">StarData</span>
+      </a>
+      <span style="color:#C4CCD8">/</span>
+      <a href="index.html#etl" onclick="history.back();return false;" style="font:500 13px Inter,sans-serif;color:#4F5866;text-decoration:none">ETL Studio</a>
+      <span style="color:#C4CCD8">/</span>
+      <span style="font:600 13px Inter,sans-serif;color:#14171C">Flink ETL</span>
+    </div>
+    <div style="display:flex;align-items:center;gap:8px">
+      <button class="btnout" onclick="openNewJob()">+ New job</button>
+      <span style="display:inline-flex;align-items:center;gap:6px;font:500 12px Inter,sans-serif;color:#2B313B">
+        <span style="width:26px;height:26px;border-radius:50%;background:#DCE7F7;color:#163BA6;display:inline-flex;align-items:center;justify-content:center;font:700 11px Inter,sans-serif">JD</span>Admin
+      </span>
+    </div>
+  </div>
+</header>
+
+<main style="max-width:1360px;margin:0 auto;padding:24px 32px 64px;display:flex;flex-direction:column;gap:22px">
+
+  <!-- Page heading -->
+  <div style="display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;gap:12px">
+    <div>
+      <h1 style="font:700 26px Inter,sans-serif;margin:0">Flink ETL Canvas</h1>
+      <p class="hint">Visual streaming jobs: source → transform → Doris <strong>ODS_CACHING</strong>. Iceberg and native table types supported.</p>
+    </div>
+    <button class="btnp" onclick="openNewJob()">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+      New Flink job
+    </button>
+  </div>
+
+  <!-- KPIs -->
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px">
+    <div class="kpi"><span class="lbl">Total jobs</span><span id="kpi-total" style="font:700 20px Inter,sans-serif">3</span></div>
+    <div class="kpi"><span class="lbl">Running</span><span id="kpi-run" style="font:700 20px Inter,sans-serif;color:#17A34A">1</span></div>
+    <div class="kpi"><span class="lbl">Stopped</span><span id="kpi-stop" style="font:700 20px Inter,sans-serif;color:#9AA3B0">1</span></div>
+    <div class="kpi"><span class="lbl">Draft</span><span id="kpi-draft" style="font:700 20px Inter,sans-serif;color:#D97706">1</span></div>
+    <div class="kpi"><span class="lbl">Target DB</span><span style="font:700 14px Inter,sans-serif;color:#1F4FD8">ODS_CACHING</span></div>
+  </div>
+
+  <!-- Jobs list -->
+  <div class="panel" style="gap:12px">
+    <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px">
+      <span style="font:700 17px Inter,sans-serif">Flink ETL Jobs</span>
+      <div style="display:flex;gap:7px;flex-wrap:wrap">
+        <select class="sel" style="width:160px" onchange="filterJobs(this.value)">
+          <option value="all">All sources</option>
+          <option value="oracle">Oracle</option>
+          <option value="mongodb">MongoDB</option>
+          <option value="postgres">PostgreSQL</option>
+        </select>
+        <button class="btnp" onclick="openNewJob()">+ New job</button>
+      </div>
+    </div>
+    <div style="overflow-x:auto;border:1px solid #E1E6ED;border-radius:10px">
+      <table style="width:100%;border-collapse:collapse;min-width:860px">
+        <thead><tr>
+          <th class="th">Job name</th>
+          <th class="th">Source(s)</th>
+          <th class="th">Transforms</th>
+          <th class="th">Target</th>
+          <th class="th">Table type</th>
+          <th class="th">Status</th>
+          <th class="th">Throughput</th>
+          <th class="th" style="text-align:right;padding-right:14px">Actions</th>
+        </tr></thead>
+        <tbody id="jobs-body"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- CANVAS EDITOR (shown when editing a job) -->
+  <div id="canvas-section" class="panel" style="gap:0;padding:0;display:none">
+    <!-- Canvas top bar -->
+    <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:12px 16px;border-bottom:1px solid #E1E6ED">
+      <div style="display:flex;align-items:center;gap:10px">
+        <button class="btn" onclick="closeCanvas()">← Jobs</button>
+        <span style="font:700 15px Inter,sans-serif" id="canvas-job-name">—</span>
+        <span id="canvas-status-badge" class="badge-grey">Draft</span>
+      </div>
+      <div style="display:flex;gap:7px;flex-wrap:wrap">
+        <button class="btn" id="canvas-validate-btn" onclick="validateCanvas()">Validate</button>
+        <button class="btn" onclick="previewCanvas()">Preview SQL</button>
+        <button class="btnout" onclick="saveCanvas('draft')">Save draft</button>
+        <button class="btnp" id="canvas-start-btn" onclick="startCanvasJob()">▶ Start job</button>
+        <button class="btnd" id="canvas-stop-btn" onclick="stopCanvasJob()" style="display:none">■ Stop</button>
+      </div>
+    </div>
+
+    <!-- Three-pane layout: palette | canvas | props -->
+    <div class="canvas-layout" style="border:0;border-radius:0;min-height:520px">
+
+      <!-- Left palette -->
+      <div class="palette-panel">
+        <div style="font:700 11px Inter,sans-serif;text-transform:uppercase;letter-spacing:.06em;color:#9AA3B0;padding:4px 9px 6px">Sources</div>
+        <div class="palette-item" onclick="addNode('src','oracle')"><div class="palette-dot" style="background:#C92A2A"></div>Oracle CDC table</div>
+        <div class="palette-item" onclick="addNode('src','mongodb')"><div class="palette-dot" style="background:#2B8A3E"></div>MongoDB CDC table</div>
+        <div class="palette-item" onclick="addNode('src','postgres')"><div class="palette-dot" style="background:#3B5BDB"></div>PostgreSQL CDC table</div>
+        <div class="palette-item" onclick="addNode('src','catalog')"><div class="palette-dot" style="background:#7048E8"></div>Catalog table</div>
+
+        <div style="font:700 11px Inter,sans-serif;text-transform:uppercase;letter-spacing:.06em;color:#9AA3B0;padding:12px 9px 6px">Transform</div>
+        <div class="palette-item" onclick="addNode('trf','filter')"><div class="palette-dot" style="background:#3B5BDB"></div>Filter</div>
+        <div class="palette-item" onclick="addNode('trf','map')"><div class="palette-dot" style="background:#3B5BDB"></div>Map / compute</div>
+        <div class="palette-item" onclick="addNode('trf','join')"><div class="palette-dot" style="background:#3B5BDB"></div>Join / lookup</div>
+        <div class="palette-item" onclick="addNode('trf','window')"><div class="palette-dot" style="background:#3B5BDB"></div>Window &amp; aggregate</div>
+        <div class="palette-item" onclick="addNode('trf','dedup')"><div class="palette-dot" style="background:#3B5BDB"></div>Deduplicate</div>
+        <div class="palette-item" onclick="addNode('trf','quality')"><div class="palette-dot" style="background:#D97706"></div>Quality rules</div>
+
+        <div style="font:700 11px Inter,sans-serif;text-transform:uppercase;letter-spacing:.06em;color:#9AA3B0;padding:12px 9px 6px">Target</div>
+        <div class="palette-item" onclick="addNode('tgt','doris')"><div class="palette-dot" style="background:#B35C00"></div>Doris table (ODS_CACHING)</div>
+        <div class="palette-item" onclick="addNode('rej','rejects')"><div class="palette-dot" style="background:#C92A2A"></div>Rejects sink</div>
+      </div>
+
+      <!-- Canvas area -->
+      <div style="flex:1;position:relative;overflow:hidden;background:#F0F2F5;background-image:radial-gradient(#C4CCD8 1px,transparent 1px);background-size:20px 20px" id="canvas-area">
+        <svg class="edge-svg" id="canvas-svg" style="width:100%;height:100%"></svg>
+        <div id="canvas-nodes"></div>
+        <div style="position:absolute;bottom:10px;left:50%;transform:translateX(-50%);font:400 12px Inter,sans-serif;color:#9AA3B0;pointer-events:none">
+          Drag blocks from the palette · click a node to edit its properties
+        </div>
+      </div>
+
+      <!-- Right props panel -->
+      <div class="props-panel" id="props-panel">
+        <span style="font:700 13px Inter,sans-serif;color:#9AA3B0">Select a node to edit</span>
+      </div>
+    </div>
+
+    <!-- Bottom tabs: Problems / Columns / SQL / Monitor -->
+    <div class="tab-bar" style="border-top:1px solid #E1E6ED">
+      <button class="tab-btn on" onclick="switchTab('problems',this)">Problems <span id="tab-problems-count" style="margin-left:4px;padding:1px 6px;border-radius:9px;background:#EEF1F5;font:600 11px Inter,sans-serif">0</span></button>
+      <button class="tab-btn" onclick="switchTab('columns',this)">Columns</button>
+      <button class="tab-btn" onclick="switchTab('sql',this)">Flink SQL</button>
+      <button class="tab-btn" onclick="switchTab('monitor',this)">Monitor</button>
+    </div>
+    <div id="tab-panel" style="padding:14px 16px;min-height:120px;font:400 13px Inter,sans-serif;color:#4F5866">
+      <div id="tab-problems">No problems detected.</div>
+      <div id="tab-columns" style="display:none">Select a source or target node to see column mapping.</div>
+      <div id="tab-sql" style="display:none"><pre class="sql" id="canvas-sql-preview">-- Click Preview SQL or add nodes to generate.</pre></div>
+      <div id="tab-monitor" style="display:none">Job not started yet.</div>
+    </div>
+  </div>
+
+</main>
+
+<!-- ================================================================
+     NEW JOB MODAL
+     ================================================================ -->
+<div id="new-job-modal" class="modal-backdrop" onclick="if(event.target===this)closeNewJob()">
+  <div class="modal" onclick="event.stopPropagation()">
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px">
+      <div>
+        <span style="font:700 18px Inter,sans-serif;display:block">New Flink ETL Job</span>
+        <span class="hint">Configure sources, transforms and the Doris target.</span>
+      </div>
+      <button class="close-btn" onclick="closeNewJob()">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+      <div class="fgroup">
+        <label for="nj-name">Job name</label>
+        <input class="inp" id="nj-name" type="text" placeholder="e.g. oracle_orders_enriched">
+      </div>
+      <div class="fgroup">
+        <label for="nj-src">Primary source</label>
+        <select class="sel" id="nj-src" onchange="onNjSrcChange()">
+          <option value="">— select —</option>
+          <option value="oracle">Oracle CACHE_TESTING</option>
+          <option value="mongodb">MongoDB cache_testing</option>
+          <option value="postgres">PostgreSQL cache_testing</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="fgroup">
+      <label for="nj-src-table">Source table</label>
+      <select class="sel" id="nj-src-table">
+        <option value="">— select source first —</option>
+      </select>
+    </div>
+
+    <div class="fgroup">
+      <label for="nj-target-table">Target table name in ODS_CACHING</label>
+      <input class="inp" id="nj-target-table" type="text" placeholder="e.g. ods_oracle_orders_enriched">
+    </div>
+
+    <div class="fgroup">
+      <label>Target table format (stardata.table_type)</label>
+      <div class="radio-opt sel" id="nj-tt-native" onclick="selectNjTT('native')">
+        <div class="rdot"></div>
+        <div><span style="font:600 13px Inter,sans-serif;display:block">Native Doris</span><span class="hint">Merge-on-write, best CDC throughput. <code>stardata.table_type=native</code></span></div>
+      </div>
+      <div class="radio-opt" id="nj-tt-iceberg" onclick="selectNjTT('iceberg')">
+        <div class="rdot"></div>
+        <div><span style="font:600 13px Inter,sans-serif;display:block">Iceberg (Polaris)</span><span class="hint">Time-travel, schema evolution. <code>stardata.table_type=iceberg</code></span></div>
+      </div>
+    </div>
+
+    <div style="display:flex;justify-content:flex-end;gap:8px">
+      <button class="btnout" onclick="closeNewJob()">Cancel</button>
+      <button class="btnout" onclick="createJobDraft()">Save draft</button>
+      <button class="btnp" onclick="createJobAndOpen()">Create &amp; open canvas</button>
+    </div>
+    <div id="nj-msg" style="font:500 12px Inter,sans-serif;min-height:16px"></div>
+  </div>
+</div>
+
+<!-- SQL PREVIEW MODAL -->
+<div id="sql-modal" class="modal-backdrop" onclick="if(event.target===this)document.getElementById('sql-modal').style.display='none'">
+  <div class="modal" onclick="event.stopPropagation()">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px">
+      <span style="font:700 17px Inter,sans-serif">Generated Flink SQL</span>
+      <button class="close-btn" onclick="document.getElementById('sql-modal').style.display='none'">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <pre class="sql" id="sql-modal-content" style="max-height:400px;overflow-y:auto">--</pre>
+  </div>
+</div>
+
+<script>
+// ═══════════════════════════════════════════════════════════
+// CONFIG
+// ═══════════════════════════════════════════════════════════
+var API = '/api/etl';
+
+// Fallback source tables (used if API unavailable)
+var SRC_TABLES_FALLBACK = {
+  oracle:   ['CUSTOMERS','ORDERS','PRODUCTS','ORDER_ITEMS','INVENTORY_EVENTS','PRODUCT_REVIEWS','ACCOUNTS','TRANSACTIONS'],
+  mongodb:  ['customers','orders','products','order_items','inventory_events','product_reviews','sessions','carts'],
+  postgres: ['customers','orders','products','order_items','inventory_events','product_reviews','users','addresses'],
+};
+
+// Runtime state
+var JOBS = [];
+var njState = { tableType: 'native' };
+var canvasJob = null;
+var canvasNodes = [];
+var selectedNode = null;
+var nodeCounter = 10;
+var filterValue = 'all';
+
+// ═══════════════════════════════════════════════════════════
+// API HELPERS
+// ═══════════════════════════════════════════════════════════
+function apiGet(path) {
+  return fetch(API + path).then(function(r){
+    if(!r.ok) return r.json().then(function(e){ throw new Error(e.detail||'HTTP '+r.status); });
+    return r.json();
+  });
+}
+function apiPost(path, body) {
+  return fetch(API + path, {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify(body||{}),
+  }).then(function(r){
+    if(!r.ok) return r.json().then(function(e){ throw new Error(e.detail||'HTTP '+r.status); });
+    return r.json();
+  });
+}
+function apiPut(path, body) {
+  return fetch(API + path, {
+    method:'PUT', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify(body||{}),
+  }).then(function(r){
+    if(!r.ok) return r.json().then(function(e){ throw new Error(e.detail||'HTTP '+r.status); });
+    return r.json();
+  });
+}
+function apiDelete(path) {
+  return fetch(API + path, { method:'DELETE' }).then(function(r){
+    if(!r.ok) return r.json().then(function(e){ throw new Error(e.detail||'HTTP '+r.status); });
+    return r.json();
+  });
+}
+
+// ═══════════════════════════════════════════════════════════
+// HELPERS
+// ═══════════════════════════════════════════════════════════
+function sBadge(s) {
+  if(s==='running') return '<span class="badge-green">Running</span>';
+  if(s==='stopped') return '<span class="badge-grey">Stopped</span>';
+  if(s==='draft')   return '<span class="badge-orange">Draft</span>';
+  if(s==='error')   return '<span class="badge-red">Error</span>';
+  return '<span class="badge-grey">'+(s||'—')+'</span>';
+}
+function sDot(s) {
+  if(s==='running') return '<span class="dot-green"></span> ';
+  if(s==='stopped') return '<span class="dot-grey"></span> ';
+  if(s==='draft')   return '<span class="dot-orange"></span> ';
+  return '<span class="dot-red"></span> ';
+}
+
+// ═══════════════════════════════════════════════════════════
+// LOAD JOBS FROM REAL API
+// ═══════════════════════════════════════════════════════════
+function loadJobs() {
+  apiGet('/flink/jobs').then(function(data) {
+    JOBS = data.map(function(j) {
+      return {
+        id: j.id,
+        name: j.name,
+        srcType: j.src_type,
+        srcTable: j.src_table,
+        targetTable: j.target_table,
+        targetDb: j.target_db,
+        tableType: j.table_type,
+        transforms: extractTransforms(j.canvas_nodes || []),
+        status: j.status,
+        throughput: j.throughput || '—',
+        generatedSql: j.generated_sql || '',
+        nodes: j.canvas_nodes || [],
+        edges: j.canvas_edges || [],
+      };
+    });
+    renderJobs(filterValue);
+  }).catch(function(err) {
+    console.warn('Flink job load error:', err);
+    document.getElementById('jobs-body').innerHTML =
+      '<tr><td colspan="8" class="empty">Could not load jobs: '+err.message+'</td></tr>';
+  });
+}
+
+function extractTransforms(nodes) {
+  var labels = {filter:'Filter',map:'Map / compute',join:'Join',window:'Window & agg',dedup:'Deduplicate',quality:'Quality rules'};
+  return nodes.filter(function(n){return n.kind==='trf';}).map(function(n){return labels[n.sub]||n.sub;});
+}
+
+// ═══════════════════════════════════════════════════════════
+// RENDER JOBS TABLE
+// ═══════════════════════════════════════════════════════════
+function renderJobs(filter) {
+  filterValue = filter || filterValue;
+  var rows = JOBS.filter(function(j){ return filterValue==='all'||j.srcType===filterValue; });
+  var tbody = document.getElementById('jobs-body');
+  if (!rows.length) {
+    tbody.innerHTML = '<tr><td colspan="8" class="empty">No jobs yet. Click <strong>+ New job</strong>.</td></tr>';
+    updateKpis(); return;
+  }
+  tbody.innerHTML = rows.map(function(j){
+    var ttLabel = j.tableType==='iceberg'
+      ? '<span style="font:600 12px Inter,sans-serif;color:#3B5BDB">Iceberg</span>'
+      : '<span style="font:600 12px Inter,sans-serif;color:#4F5866">Native</span>';
+    return '<tr>'+
+      '<td class="td" style="font-weight:600">'+j.name+'</td>'+
+      '<td class="td"><code>'+j.srcType+'</code> · <code>'+j.srcTable+'</code></td>'+
+      '<td class="td">'+(j.transforms.join(', ')||'—')+'</td>'+
+      '<td class="td"><code>ODS_CACHING.'+j.targetTable+'</code></td>'+
+      '<td class="td">'+ttLabel+'</td>'+
+      '<td class="td">'+sDot(j.status)+sBadge(j.status)+'</td>'+
+      '<td class="td" style="font:400 12px ui-monospace,monospace">'+(j.throughput||'—')+'</td>'+
+      '<td class="td" style="text-align:right;white-space:nowrap">'+
+        '<button class="btn" onclick="openCanvas('+j.id+')">✏ Canvas</button> '+
+        (j.status!=='running'
+          ? '<button class="btn" style="color:#17A34A;border-color:#17A34A" onclick="quickJobAction('+j.id+',\'start\')">▶</button>'
+          : '<button class="btn" style="color:#B42318;border-color:#B42318" onclick="quickJobAction('+j.id+',\'stop\')">■</button>')+
+      '</td></tr>';
+  }).join('');
+  updateKpis();
+}
+
+function filterJobs(v){ renderJobs(v); }
+
+function updateKpis(){
+  document.getElementById('kpi-total').textContent = JOBS.length;
+  document.getElementById('kpi-run').textContent   = JOBS.filter(function(j){return j.status==='running';}).length;
+  document.getElementById('kpi-stop').textContent  = JOBS.filter(function(j){return j.status==='stopped';}).length;
+  document.getElementById('kpi-draft').textContent = JOBS.filter(function(j){return j.status==='draft';}).length;
+}
+
+function quickJobAction(id, action) {
+  var j = JOBS.find(function(x){return x.id===id;});
+  if(!j) return;
+  var path = action==='start' ? '/flink/jobs/'+id+'/start' : '/flink/jobs/'+id+'/stop';
+  apiPost(path).then(function(updated){
+    j.status = updated.status;
+    j.throughput = updated.throughput || '—';
+    renderJobs();
+    // Sync canvas if open
+    if(canvasJob && canvasJob.id===id) {
+      canvasJob.status = updated.status;
+      document.getElementById('canvas-status-badge').textContent = updated.status;
+      document.getElementById('canvas-status-badge').className = updated.status==='running'?'badge-green':'badge-grey';
+    }
+  }).catch(function(err){ alert('Action failed: '+err.message); });
+}
+
+// ═══════════════════════════════════════════════════════════
+// NEW JOB MODAL
+// ═══════════════════════════════════════════════════════════
+function openNewJob(){
+  njState.tableType='native';
+  document.getElementById('nj-name').value='';
+  document.getElementById('nj-src').value='';
+  document.getElementById('nj-src-table').innerHTML='<option value="">— select source first —</option>';
+  document.getElementById('nj-target-table').value='';
+  document.getElementById('nj-tt-native').classList.add('sel');
+  document.getElementById('nj-tt-iceberg').classList.remove('sel');
+  document.getElementById('nj-msg').textContent='';
+  document.getElementById('new-job-modal').style.display='block';
+}
+function closeNewJob(){ document.getElementById('new-job-modal').style.display='none'; }
+
+function onNjSrcChange(){
+  var src = document.getElementById('nj-src').value;
+  var sel = document.getElementById('nj-src-table');
+  if(!src){ sel.innerHTML='<option value="">— select source first —</option>'; return; }
+
+  sel.innerHTML='<option value="">Loading…</option>';
+  // Load from real API, fall back to static list
+  apiGet('/introspect/tables?source='+encodeURIComponent(src)).then(function(tables){
+    var list = tables.map(function(t){ return t.name||t; });
+    sel.innerHTML = list.map(function(t){return '<option value="'+t+'">'+t+'</option>';}).join('');
+    autofillJobFields(src, list[0]||'');
+  }).catch(function(){
+    var list = SRC_TABLES_FALLBACK[src] || [];
+    sel.innerHTML = list.map(function(t){return '<option value="'+t+'">'+t+'</option>';}).join('');
+    autofillJobFields(src, list[0]||'');
+  });
+}
+
+function autofillJobFields(src, firstTable) {
+  var nm = document.getElementById('nj-name');
+  if(!nm.value && firstTable) nm.value = src+'_'+firstTable.toLowerCase()+'_etl';
+  var tt = document.getElementById('nj-target-table');
+  if(!tt.value && firstTable) tt.value = 'ods_'+src+'_'+firstTable.toLowerCase();
+}
+
+function selectNjTT(type){
+  njState.tableType=type;
+  ['native','iceberg'].forEach(function(t){
+    document.getElementById('nj-tt-'+t).classList.toggle('sel',t===type);
+  });
+}
+
+function collectNewJobPayload(){
+  return {
+    name: document.getElementById('nj-name').value.trim() || 'unnamed_job',
+    src_type: document.getElementById('nj-src').value,
+    src_table: document.getElementById('nj-src-table').value,
+    target_table: document.getElementById('nj-target-table').value.trim() || 'ods_new_table',
+    target_db: 'ODS_CACHING',
+    table_type: njState.tableType,
+    canvas_nodes: [],
+    canvas_edges: [],
+  };
+}
+
+function createJobDraft(){
+  var payload = collectNewJobPayload();
+  if(!payload.src_type){ document.getElementById('nj-msg').textContent='Select a source.'; return; }
+  document.getElementById('nj-msg').textContent = 'Creating…';
+  apiPost('/flink/jobs', payload).then(function(created){
+    JOBS.unshift({
+      id: created.id,
+      name: created.name,
+      srcType: created.src_type,
+      srcTable: created.src_table,
+      targetTable: created.target_table,
+      targetDb: created.target_db,
+      tableType: created.table_type,
+      transforms: [],
+      status: created.status,
+      throughput: created.throughput||'—',
+      generatedSql: created.generated_sql||'',
+      nodes: created.canvas_nodes||[],
+      edges: created.canvas_edges||[],
+    });
+    renderJobs();
+    document.getElementById('nj-msg').textContent = '✓ Saved as draft.';
+    setTimeout(closeNewJob, 1200);
+  }).catch(function(err){
+    document.getElementById('nj-msg').textContent = '✗ '+err.message;
+  });
+}
+
+function createJobAndOpen(){
+  var payload = collectNewJobPayload();
+  if(!payload.src_type){ document.getElementById('nj-msg').textContent='Select a source.'; return; }
+  document.getElementById('nj-msg').textContent = 'Creating…';
+  apiPost('/flink/jobs', payload).then(function(created){
+    var j = {
+      id: created.id,
+      name: created.name,
+      srcType: created.src_type,
+      srcTable: created.src_table,
+      targetTable: created.target_table,
+      targetDb: created.target_db,
+      tableType: created.table_type,
+      transforms: [],
+      status: created.status,
+      throughput: created.throughput||'—',
+      generatedSql: created.generated_sql||'',
+      nodes: created.canvas_nodes||[],
+      edges: created.canvas_edges||[],
+    };
+    JOBS.unshift(j);
+    renderJobs();
+    closeNewJob();
+    openCanvas(created.id);
+  }).catch(function(err){
+    document.getElementById('nj-msg').textContent = '✗ '+err.message;
+  });
+}
+
+// ═══════════════════════════════════════════════════════════
+// CANVAS
+// ═══════════════════════════════════════════════════════════
+var NODE_COLORS={
+  src:   {head:'#E6F7F3',head_color:'#065F46'},
+  trf:   {head:'#EDF1FF',head_color:'#1F3FB8'},
+  tgt:   {head:'#FFF4E5',head_color:'#7C4A00'},
+  rej:   {head:'#FFF5F5',head_color:'#B42318'},
+};
+var NODE_LABELS={
+  oracle:'Oracle', mongodb:'MongoDB', postgres:'PostgreSQL', catalog:'Catalog',
+  filter:'Filter', map:'Map / compute', join:'Join', window:'Window & agg',
+  dedup:'Deduplicate', quality:'Quality rules',
+  doris:'Doris target', rejects:'Rejects sink',
+};
+
+function openCanvas(id){
+  var j=JOBS.find(function(x){return x.id===id;});
+  if(!j){
+    // If not in cache, load from API
+    apiGet('/flink/jobs/'+id).then(function(data){
+      var jj = {
+        id:data.id,name:data.name,srcType:data.src_type,srcTable:data.src_table,
+        targetTable:data.target_table,targetDb:data.target_db,tableType:data.table_type,
+        transforms:[],status:data.status,throughput:data.throughput||'—',
+        generatedSql:data.generated_sql||'',nodes:data.canvas_nodes||[],edges:data.canvas_edges||[],
+      };
+      JOBS.push(jj);
+      _openCanvasWithJob(jj);
+    }).catch(function(err){ alert('Could not load job: '+err.message); });
+    return;
+  }
+  _openCanvasWithJob(j);
+}
+
+function _openCanvasWithJob(j){
+  canvasJob=j;
+  canvasNodes=JSON.parse(JSON.stringify(j.nodes&&j.nodes.length?j.nodes:[
+    {id:'n1',kind:'src',sub:j.srcType||'oracle',label:(j.srcType||'src').toUpperCase()+'\n'+(j.srcTable||'table'),x:30,y:80},
+    {id:'n2',kind:'tgt',sub:'doris',label:'Doris'+(j.tableType==='iceberg'?' (Iceberg)':'')+'\n'+j.targetTable,x:300,y:80},
+  ]));
+  document.getElementById('canvas-job-name').textContent=j.name;
+  document.getElementById('canvas-status-badge').textContent=j.status;
+  document.getElementById('canvas-status-badge').className=
+    j.status==='running'?'badge-green':j.status==='draft'?'badge-orange':'badge-grey';
+  document.getElementById('canvas-start-btn').style.display=j.status!=='running'?'inline-flex':'none';
+  document.getElementById('canvas-stop-btn').style.display=j.status==='running'?'inline-flex':'none';
+  document.getElementById('canvas-section').style.display='block';
+  renderCanvasNodes();
+  document.getElementById('canvas-section').scrollIntoView({behavior:'smooth',block:'start'});
+  // Load SQL from API
+  if(j.generatedSql) {
+    document.getElementById('canvas-sql-preview').textContent=j.generatedSql;
+  } else {
+    apiGet('/flink/jobs/'+j.id+'/sql').then(function(r){
+      if(r.sql) { canvasJob.generatedSql=r.sql; document.getElementById('canvas-sql-preview').textContent=r.sql; }
+    }).catch(function(){});
+  }
+}
+
+function closeCanvas(){
+  document.getElementById('canvas-section').style.display='none';
+  canvasJob=null; canvasNodes=[]; selectedNode=null;
+}
+
+function renderCanvasNodes(){
+  var area=document.getElementById('canvas-nodes');
+  if(!canvasJob){area.innerHTML='';return;}
+  area.innerHTML=canvasNodes.map(function(n){
+    var c=NODE_COLORS[n.kind]||NODE_COLORS.trf;
+    var label=n.label||NODE_LABELS[n.sub]||n.sub;
+    var lines=label.split('\n');
+    return '<div class="cnode cnode-'+n.kind+'" id="cnode-'+n.id+'" style="left:'+n.x+'px;top:'+n.y+'px;width:160px" onclick="selectCanvasNode(\''+n.id+'\')">' +
+      '<div class="cnode-head" style="background:'+c.head+';color:'+c.head_color+'">'+
+        '<span style="font-size:9px;text-transform:uppercase;letter-spacing:.04em">'+n.kind.toUpperCase()+'</span>'+
+      '</div>'+
+      '<div class="cnode-body">'+lines.map(function(l){return l?'<div>'+l+'</div>':''}).join('')+'</div>'+
+    '</div>';
+  }).join('');
+  // Defer edge drawing one frame so the DOM nodes have computed layout
+  setTimeout(renderEdges, 0);
+}
+
+function renderEdges(){
+  var svg=document.getElementById('canvas-svg');
+  if(!canvasJob){svg.innerHTML='';return;}
+  var edges = canvasJob.edges||[];
+  if(!edges.length){svg.innerHTML='';return;}
+  var areaEl=document.getElementById('canvas-area');
+  var areaRect=areaEl.getBoundingClientRect();
+  svg.innerHTML=edges.map(function(e){
+    var fromEl=document.getElementById('cnode-'+e[0]);
+    var toEl=document.getElementById('cnode-'+e[1]);
+    if(!fromEl||!toEl) return '';
+    var fr=fromEl.getBoundingClientRect();
+    var tr=toEl.getBoundingClientRect();
+    // Use element's style.left/top (relative to canvas area) for more reliable positioning
+    var fx=parseFloat(fromEl.style.left||0), fy=parseFloat(fromEl.style.top||0);
+    var tx=parseFloat(toEl.style.left||0),   ty=parseFloat(toEl.style.top||0);
+    var fh=fr.height||60, th=tr.height||60, fw=fr.width||160;
+    var x1=fx+fw, y1=fy+fh/2;
+    var x2=tx,    y2=ty+th/2;
+    var mx=(x1+x2)/2;
+    return '<path d="M'+x1.toFixed(1)+','+y1.toFixed(1)+' C'+mx.toFixed(1)+','+y1.toFixed(1)+' '+mx.toFixed(1)+','+y2.toFixed(1)+' '+x2.toFixed(1)+','+y2.toFixed(1)+'" stroke="#9AA3B0" stroke-width="1.5" fill="none" stroke-dasharray="4,3"/>'
+         + '<circle cx="'+x2.toFixed(1)+'" cy="'+y2.toFixed(1)+'" r="3" fill="#9AA3B0"/>';
+  }).join('');
+}
+
+function selectCanvasNode(id){
+  selectedNode=id;
+  document.querySelectorAll('.cnode').forEach(function(n){n.classList.remove('sel');});
+  var el=document.getElementById('cnode-'+id);
+  if(el) el.classList.add('sel');
+  var n=canvasNodes.find(function(x){return x.id===id;});
+  renderPropsPanel(n);
+}
+
+function renderPropsPanel(n){
+  var pp=document.getElementById('props-panel');
+  if(!n){pp.innerHTML='<span style="font:700 13px Inter,sans-serif;color:#9AA3B0">Select a node to edit</span>';return;}
+  var label=n.label||'';
+  var extra='';
+  if(n.kind==='tgt'||n.kind==='rej'){
+    extra='<div class="fgroup" style="margin-top:8px">'+
+      '<label>Table format</label>'+
+      '<select class="sel" style="font-size:12px" onchange="updateNodeTT(\''+n.id+'\',this.value)">'+
+        '<option value="native"'+((!canvasJob||canvasJob.tableType!=='iceberg')?' selected':'')+'>Native Doris</option>'+
+        '<option value="iceberg"'+((canvasJob&&canvasJob.tableType==='iceberg')?' selected':'')+'>Iceberg (Polaris)</option>'+
+      '</select></div>';
+  }
+  pp.innerHTML=
+    '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">'+
+      '<span style="font:700 14px Inter,sans-serif">'+(NODE_LABELS[n.sub]||n.sub)+'</span>'+
+      '<span class="badge-grey" style="font-size:11px">'+n.kind.toUpperCase()+'</span>'+
+    '</div>'+
+    '<div class="fgroup"><label>Label</label>'+
+      '<textarea class="inp" style="height:60px;padding:6px 10px;resize:none" onchange="updateNodeLabel(\''+n.id+'\',this.value)">'+label+'</textarea>'+
+    '</div>'+
+    extra+
+    '<div style="margin-top:10px;display:flex;gap:6px">'+
+      '<button class="btn" style="font-size:11px;color:#B42318;border-color:#B42318" onclick="removeNode(\''+n.id+'\')">Remove</button>'+
+    '</div>';
+}
+
+function updateNodeLabel(id,val){
+  var n=canvasNodes.find(function(x){return x.id===id;});
+  if(n) n.label=val;
+  renderCanvasNodes();
+}
+function updateNodeTT(id,val){
+  if(canvasJob) canvasJob.tableType=val;
+}
+function removeNode(id){
+  canvasNodes=canvasNodes.filter(function(n){return n.id!==id;});
+  if(canvasJob) canvasJob.edges=(canvasJob.edges||[]).filter(function(e){return e[0]!==id&&e[1]!==id;});
+  selectedNode=null;
+  renderCanvasNodes();
+  renderPropsPanel(null);
+}
+
+function addNode(kind,sub){
+  if(!canvasJob){alert('Open a job canvas first.');return;}
+  nodeCounter++;
+  var n={id:'n'+nodeCounter,kind:kind,sub:sub,label:NODE_LABELS[sub]||sub,x:40+Math.random()*200,y:40+Math.random()*200};
+  canvasNodes.push(n);
+  if(canvasJob) canvasJob.nodes=canvasNodes;
+  renderCanvasNodes();
+}
+
+function validateCanvas(){
+  if(!canvasJob) return;
+  var hasSrc=canvasNodes.some(function(n){return n.kind==='src';});
+  var hasTgt=canvasNodes.some(function(n){return n.kind==='tgt';});
+  var problems=[];
+  if(!hasSrc) problems.push('No source node — drag a source from the palette.');
+  if(!hasTgt) problems.push('No target (Doris) node — drag a Doris target from the palette.');
+  var count=problems.length;
+  document.getElementById('tab-problems-count').textContent=count;
+  document.getElementById('tab-problems').innerHTML=count===0?
+    '<span style="color:#065F46">✓ No problems detected.</span>':
+    problems.map(function(p){return '<div style="color:#B42318;padding:3px 0">⚠ '+p+'</div>';}).join('');
+  switchTab('problems');
+}
+
+function previewCanvas(){
+  if(!canvasJob) return;
+  // Load fresh SQL from API
+  apiGet('/flink/jobs/'+canvasJob.id+'/sql').then(function(r){
+    var sql = r.sql || generateSQL();
+    canvasJob.generatedSql = sql;
+    document.getElementById('canvas-sql-preview').textContent=sql;
+    document.getElementById('sql-modal-content').textContent=sql;
+    document.getElementById('sql-modal').style.display='block';
+  }).catch(function(){
+    var sql = generateSQL();
+    document.getElementById('canvas-sql-preview').textContent=sql;
+    document.getElementById('sql-modal-content').textContent=sql;
+    document.getElementById('sql-modal').style.display='block';
+  });
+}
+
+function generateSQL(){
+  if(!canvasJob) return '-- No job open.';
+  if(canvasJob.generatedSql) return canvasJob.generatedSql;
+  var src=canvasNodes.filter(function(n){return n.kind==='src';});
+  var tgt=canvasNodes.filter(function(n){return n.kind==='tgt';});
+  var trfs=canvasNodes.filter(function(n){return n.kind==='trf';});
+  var sql='-- Flink SQL for job: '+canvasJob.name+'\n';
+  sql+='-- Target: ODS_CACHING  Format: '+canvasJob.tableType+'\n\n';
+  src.forEach(function(s){
+    var connector=s.sub==='oracle'?'oracle-cdc':s.sub==='mongodb'?'mongodb-cdc':'postgres-cdc';
+    sql+='CREATE TABLE src_'+s.sub+' (\n  PRIMARY KEY (id) NOT ENFORCED\n) WITH (\n  \'connector\' = \''+connector+'\'\n);\n\n';
+  });
+  tgt.forEach(function(){
+    var tt=canvasJob.tableType;
+    sql+='CREATE TABLE `ODS_CACHING`.`'+canvasJob.targetTable+'` (\n  -- schema from pipeline\n) WITH (\n';
+    if(tt==='iceberg'){ sql+="  'stardata.table_type' = 'iceberg'\n);\n\n"; }
+    else { sql+="  'connector' = 'doris',\n  'sink.enable-delete' = 'true'\n);\n\n"; }
+  });
+  if(src.length&&tgt.length){
+    sql+='INSERT INTO `ODS_CACHING`.`'+canvasJob.targetTable+'`\nSELECT * FROM src_'+(src[0].sub||'src')+';\n';
+  }
+  return sql;
+}
+
+// ═══════════════════════════════════════════════════════════
+// SAVE CANVAS — calls real API (PUT /flink/jobs/{id})
+// ═══════════════════════════════════════════════════════════
+function saveCanvas(mode){
+  if(!canvasJob) return;
+  var payload = {
+    canvas_nodes: canvasNodes.map(function(n){return {id:n.id,kind:n.kind,sub:n.sub,label:n.label,x:n.x,y:n.y};}),
+    canvas_edges: canvasJob.edges||[],
+    table_type: canvasJob.tableType,
+    target_table: canvasJob.targetTable,
+  };
+  apiPut('/flink/jobs/'+canvasJob.id, payload).then(function(updated){
+    canvasJob.generatedSql = updated.generated_sql || '';
+    document.getElementById('canvas-sql-preview').textContent = canvasJob.generatedSql;
+    var idx = JOBS.findIndex(function(j){return j.id===canvasJob.id;});
+    if(idx>=0) { JOBS[idx].nodes=canvasNodes; JOBS[idx].tableType=canvasJob.tableType; }
+    renderJobs();
+  }).catch(function(err){
+    console.warn('saveCanvas error:', err);
+  });
+}
+
+// ═══════════════════════════════════════════════════════════
+// START / STOP CANVAS JOB — real API
+// ═══════════════════════════════════════════════════════════
+function startCanvasJob(){
+  if(!canvasJob) return;
+  // Save canvas first
+  saveCanvas('start');
+  apiPost('/flink/jobs/'+canvasJob.id+'/start').then(function(updated){
+    canvasJob.status=updated.status;
+    canvasJob.throughput=updated.throughput||'starting…';
+    document.getElementById('canvas-status-badge').textContent=updated.status;
+    document.getElementById('canvas-status-badge').className=updated.status==='running'?'badge-green':'badge-orange';
+    document.getElementById('canvas-start-btn').style.display='none';
+    document.getElementById('canvas-stop-btn').style.display='inline-flex';
+    document.getElementById('tab-monitor').innerHTML=
+      '<div style="color:#065F46;padding:6px 0">✓ Job submitted to Flink SQL Gateway.</div>'+
+      '<div style="color:#4F5866;font:400 12px Inter,sans-serif;margin-top:4px">Flink job ID: '+(updated.flink_job_id||'pending')+'</div>';
+    switchTab('monitor');
+    var idx=JOBS.findIndex(function(j){return j.id===canvasJob.id;});
+    if(idx>=0){JOBS[idx].status=updated.status;JOBS[idx].throughput=canvasJob.throughput;}
+    renderJobs();
+  }).catch(function(err){
+    document.getElementById('tab-problems').innerHTML='<div style="color:#B42318">✗ Start failed: '+err.message+'</div>';
+    switchTab('problems');
+  });
+}
+
+function stopCanvasJob(){
+  if(!canvasJob) return;
+  apiPost('/flink/jobs/'+canvasJob.id+'/stop').then(function(updated){
+    canvasJob.status=updated.status;
+    canvasJob.throughput='—';
+    document.getElementById('canvas-status-badge').textContent=updated.status;
+    document.getElementById('canvas-status-badge').className='badge-grey';
+    document.getElementById('canvas-start-btn').style.display='inline-flex';
+    document.getElementById('canvas-stop-btn').style.display='none';
+    var idx=JOBS.findIndex(function(j){return j.id===canvasJob.id;});
+    if(idx>=0){JOBS[idx].status=updated.status;JOBS[idx].throughput='—';}
+    renderJobs();
+  }).catch(function(err){ alert('Stop failed: '+err.message); });
+}
+
+function switchTab(name, btn){
+  ['problems','columns','sql','monitor'].forEach(function(t){
+    document.getElementById('tab-'+t).style.display=t===name?'block':'none';
+  });
+  document.querySelectorAll('.tab-btn').forEach(function(b){ b.classList.remove('on'); });
+  if(btn) btn.classList.add('on');
+  else {
+    document.querySelectorAll('.tab-btn').forEach(function(b){
+      if(b.textContent.trim().toLowerCase().startsWith(name)) b.classList.add('on');
+    });
+  }
+  if(name==='sql'){
+    var sql = (canvasJob&&canvasJob.generatedSql) ? canvasJob.generatedSql : generateSQL();
+    document.getElementById('canvas-sql-preview').textContent = sql;
+  }
+}
+
+// ═══════════════════════════════════════════════════════════
+// BOOT — load real data, auto-refresh every 15 s
+// ═══════════════════════════════════════════════════════════
+(function(){
+  loadJobs();
+  setInterval(loadJobs, 15000);
+  if(location.hash==='#new') openNewJob();
+})();
+</script>
+</body>
+</html>

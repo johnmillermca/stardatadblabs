@@ -1,0 +1,36 @@
+---
+# One-time job: create the etl_api database in PostgreSQL
+# Run once: kubectl apply -f init-db-job.yaml -n prod
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: etl-api-init-db
+  namespace: prod
+spec:
+  template:
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: init-db
+          image: postgres:17-alpine
+          command:
+            - /bin/sh
+            - -c
+            - |
+              # Create etl_api database if it does not exist
+              PGPASSWORD=$POSTGRES_PASSWORD psql \
+                -h postgresql.prod.svc.cluster.local \
+                -U postgres \
+                -tc "SELECT 1 FROM pg_database WHERE datname='etl_api'" \
+                | grep -q 1 || \
+              PGPASSWORD=$POSTGRES_PASSWORD psql \
+                -h postgresql.prod.svc.cluster.local \
+                -U postgres \
+                -c "CREATE DATABASE etl_api;"
+              echo "etl_api database ready."
+          env:
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgresql-credentials
+                  key: postgres-password

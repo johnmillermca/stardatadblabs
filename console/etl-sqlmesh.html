@@ -1,0 +1,1040 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SQLMesh ETL — ETL Studio · StarData</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:#F4F6F9;font-family:Inter,system-ui,sans-serif;color:#14171C;min-height:100vh}
+a{color:#1F4FD8;text-decoration:none}
+.lbl{font:600 13px Inter,sans-serif;color:#2B313B}
+.hint{font:400 13px/1.5 Inter,sans-serif;color:#4F5866}
+.card{background:#FFFFFF;border:1px solid #E1E6ED;border-radius:14px;padding:22px;display:flex;flex-direction:column;gap:14px}
+.panel{background:#FFFFFF;border:1px solid #E1E6ED;border-radius:14px;padding:22px;display:flex;flex-direction:column;gap:14px}
+.kpi{background:#FFFFFF;border:1px solid #E1E6ED;border-radius:12px;padding:14px;display:flex;flex-direction:column;gap:6px}
+.btnp{display:inline-flex;align-items:center;justify-content:center;min-height:36px;padding:0 14px;border-radius:8px;border:1px solid #1F4FD8;background:#1F4FD8;color:#FFFFFF;font:600 13px Inter,sans-serif;cursor:pointer;text-decoration:none;gap:5px;white-space:nowrap}
+.btnp:hover{background:#163BA6;border-color:#163BA6;color:#FFFFFF;text-decoration:none}
+.btnout{display:inline-flex;align-items:center;justify-content:center;min-height:36px;padding:0 14px;border-radius:8px;border:1px solid #C4CCD8;background:#FFFFFF;color:#14171C;font:600 13px Inter,sans-serif;cursor:pointer;text-decoration:none;gap:5px;white-space:nowrap}
+.btnout:hover{background:#EEF1F5;text-decoration:none}
+.btnd{display:inline-flex;align-items:center;justify-content:center;min-height:36px;padding:0 14px;border-radius:8px;border:1px solid #B42318;background:#FFFFFF;color:#B42318;font:600 13px Inter,sans-serif;cursor:pointer;gap:5px}
+.btnd:hover{background:#FFF5F5}
+.btn{display:inline-flex;align-items:center;justify-content:center;min-height:34px;padding:0 12px;border-radius:8px;border:1px solid #C4CCD8;background:#FFFFFF;color:#14171C;font:600 12px Inter,sans-serif;cursor:pointer;gap:4px}
+.btn:hover{background:#EEF1F5}
+.inp{box-sizing:border-box;width:100%;height:36px;padding:0 10px;border:1px solid #C4CCD8;border-radius:8px;background:#FFFFFF;font:400 13px Inter,sans-serif;color:#14171C}
+.inp:focus{outline:2px solid #1F4FD8;outline-offset:1px;border-color:#1F4FD8}
+.sel{box-sizing:border-box;width:100%;height:36px;padding:0 10px;border:1px solid #C4CCD8;border-radius:8px;background:#FFFFFF;font:400 13px Inter,sans-serif;color:#14171C;cursor:pointer}
+.textarea{box-sizing:border-box;width:100%;padding:8px 10px;border:1px solid #C4CCD8;border-radius:8px;background:#FFFFFF;font:400 13px Inter,sans-serif;color:#14171C;resize:vertical}
+.textarea:focus{outline:2px solid #1F4FD8;outline-offset:1px;border-color:#1F4FD8}
+.th{padding:8px 12px;text-align:left;font:600 11px Inter,sans-serif;color:#4F5866;text-transform:uppercase;letter-spacing:.06em;border-bottom:1px solid #E1E6ED;white-space:nowrap;background:#FAFBFD}
+.td{padding:9px 12px;border-bottom:1px solid #EEF1F5;font:400 13px Inter,sans-serif;color:#14171C;vertical-align:top}
+.empty{padding:28px;text-align:center;font:400 13px Inter,sans-serif;color:#4F5866}
+.badge-green{padding:3px 9px;border-radius:999px;background:#ECFDF5;color:#065F46;font:600 11px Inter,sans-serif}
+.badge-grey{padding:3px 9px;border-radius:999px;background:#EEF1F5;color:#4F5866;font:600 11px Inter,sans-serif}
+.badge-blue{padding:3px 9px;border-radius:999px;background:#EDF1FF;color:#1F3FB8;font:600 11px Inter,sans-serif}
+.badge-red{padding:3px 9px;border-radius:999px;background:#FFF5F5;color:#B42318;font:600 11px Inter,sans-serif}
+.badge-orange{padding:3px 9px;border-radius:999px;background:#FFF4E5;color:#7C4A00;font:600 11px Inter,sans-serif}
+.badge-purple{padding:3px 9px;border-radius:999px;background:#F3EEFF;color:#6741D9;font:600 11px Inter,sans-serif}
+code{font-family:ui-monospace,monospace;font-size:12px;background:#F4F6F9;padding:1px 5px;border-radius:4px}
+pre.sql{font-family:ui-monospace,monospace;font-size:11.5px;background:#0F1117;color:#D4D9E5;border-radius:8px;padding:12px 14px;overflow-x:auto;white-space:pre;line-height:1.6;margin:0}
+.modal-backdrop{display:none;position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:500;overflow-y:auto;padding:40px 20px}
+.modal{max-width:820px;margin:0 auto;background:#FFFFFF;border-radius:16px;padding:28px;display:flex;flex-direction:column;gap:20px}
+.close-btn{background:none;border:none;cursor:pointer;color:#4F5866;line-height:0}
+.fgroup{display:flex;flex-direction:column;gap:4px}
+.fgroup label{font:600 12px Inter,sans-serif;color:#2B313B}
+.radio-opt{display:flex;align-items:flex-start;gap:10px;padding:10px 12px;border:1px solid #C4CCD8;border-radius:8px;cursor:pointer;margin-bottom:6px}
+.radio-opt:hover{border-color:#9AA3B0}
+.radio-opt.sel{border-color:#1F4FD8;background:#EDF1FF}
+.radio-opt .rdot{width:14px;height:14px;border-radius:50%;border:2px solid #9AA3B0;flex-shrink:0;margin-top:2px}
+.radio-opt.sel .rdot{border-color:#1F4FD8;background:radial-gradient(#1F4FD8 42%,transparent 48%)}
+.step-row{display:flex;align-items:flex-start;gap:12px;padding:12px 0;border-bottom:1px solid #EEF1F5}
+.step-num{width:26px;height:26px;border-radius:50%;background:#EDF1FF;color:#1F3FB8;font:700 12px Inter,sans-serif;display:flex;align-items:center;justify-content:center;flex-shrink:0}
+.step-num.active{background:#1F4FD8;color:#FFFFFF}
+.step-num.done{background:#ECFDF5;color:#065F46}
+.dag-wrap{padding:20px;background:#F7F9FC;border:1px solid #E1E6ED;border-radius:10px;overflow-x:auto}
+.dag-node{display:inline-flex;flex-direction:column;align-items:center;gap:4px;min-width:110px}
+.dag-box{padding:8px 12px;border-radius:8px;font:600 12px Inter,sans-serif;text-align:center;border:2px solid transparent}
+.dag-box.src{background:#E6F7F3;border-color:#2B8A3E;color:#065F46}
+.dag-box.cte{background:#F3EEFF;border-color:#9775FA;color:#6741D9}
+.dag-box.mdl{background:#EDF1FF;border-color:#1F4FD8;color:#1F3FB8}
+.dag-row{display:flex;align-items:center;gap:0;flex-wrap:nowrap}
+.dag-arr{color:#C4CCD8;font-size:18px;padding:0 4px;margin-top:-18px}
+.tab-bar{display:flex;border-bottom:1px solid #E1E6ED}
+.tab-btn{padding:8px 16px;font:600 12px Inter,sans-serif;color:#4F5866;border:none;background:none;cursor:pointer;border-bottom:2px solid transparent}
+.tab-btn.on{color:#1F4FD8;border-bottom-color:#1F4FD8}
+.run-step{display:flex;align-items:center;gap:10px;padding:6px 0;font:400 13px Inter,sans-serif}
+.run-step-icon{width:20px;height:20px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0}
+</style>
+</head>
+<body>
+
+<!-- ── HEADER ── -->
+<header style="background:#FFFFFF;border-bottom:1px solid #E1E6ED;position:sticky;top:0;z-index:100">
+  <div style="max-width:1360px;margin:0 auto;padding:0 32px;height:52px;display:flex;align-items:center;justify-content:space-between;gap:16px">
+    <div style="display:flex;align-items:center;gap:10px">
+      <a href="index.html" style="display:flex;align-items:center;gap:7px;text-decoration:none">
+        <svg width="26" height="26" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#14171C"/><path d="M16 7l2.6 5.6 6.1.7-4.5 4.1 1.2 6-5.4-3-5.4 3 1.2-6-4.5-4.1 6.1-.7z" fill="#FFFFFF"/></svg>
+        <span style="font:700 15px Inter,sans-serif;color:#14171C">StarData</span>
+      </a>
+      <span style="color:#C4CCD8">/</span>
+      <a href="index.html#etl" onclick="history.back();return false;" style="font:500 13px Inter,sans-serif;color:#4F5866;text-decoration:none">ETL Studio</a>
+      <span style="color:#C4CCD8">/</span>
+      <span style="font:600 13px Inter,sans-serif;color:#14171C">SQLMesh ETL</span>
+    </div>
+    <div style="display:flex;align-items:center;gap:8px">
+      <button class="btnout" onclick="openNewModel()">+ New model</button>
+      <span style="display:inline-flex;align-items:center;gap:6px;font:500 12px Inter,sans-serif;color:#2B313B">
+        <span style="width:26px;height:26px;border-radius:50%;background:#DCE7F7;color:#163BA6;display:inline-flex;align-items:center;justify-content:center;font:700 11px Inter,sans-serif">JD</span>Admin
+      </span>
+    </div>
+  </div>
+</header>
+
+<main style="max-width:1360px;margin:0 auto;padding:24px 32px 64px;display:flex;flex-direction:column;gap:22px">
+
+  <!-- Page heading -->
+  <div style="display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;gap:12px">
+    <div>
+      <h1 style="font:700 26px Inter,sans-serif;margin:0">SQLMesh ETL Canvas</h1>
+      <p class="hint">Versioned SQL models with plan/apply lifecycle. Sources: Oracle, MongoDB, PostgreSQL <code>cache_testing</code>. Target: <strong>ODS_CACHING</strong> in Doris.</p>
+    </div>
+    <button class="btnp" onclick="openNewModel()">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+      New model
+    </button>
+  </div>
+
+  <!-- KPIs -->
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:10px">
+    <div class="kpi"><span class="lbl">Total models</span><span id="kpi-total" style="font:700 20px Inter,sans-serif">4</span></div>
+    <div class="kpi"><span class="lbl">In production</span><span id="kpi-prod" style="font:700 20px Inter,sans-serif;color:#17A34A">3</span></div>
+    <div class="kpi"><span class="lbl">In dev/draft</span><span id="kpi-dev" style="font:700 20px Inter,sans-serif;color:#D97706">1</span></div>
+    <div class="kpi"><span class="lbl">Last run</span><span id="kpi-last" style="font:700 14px Inter,sans-serif">12 min ago</span></div>
+    <div class="kpi"><span class="lbl">Next run</span><span style="font:700 14px Inter,sans-serif;color:#1F4FD8">In 48 min</span></div>
+    <div class="kpi"><span class="lbl">Target DB</span><span style="font:700 13px Inter,sans-serif;color:#1F4FD8">ODS_CACHING</span></div>
+  </div>
+
+  <!-- Models table -->
+  <div class="panel" style="gap:12px">
+    <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px">
+      <span style="font:700 17px Inter,sans-serif">SQLMesh Models</span>
+      <div style="display:flex;gap:7px;flex-wrap:wrap">
+        <select class="sel" style="width:160px" onchange="filterModels(this.value)">
+          <option value="all">All sources</option>
+          <option value="oracle">Oracle</option>
+          <option value="mongodb">MongoDB</option>
+          <option value="postgres">PostgreSQL</option>
+        </select>
+        <button class="btnp" onclick="openNewModel()">+ New model</button>
+      </div>
+    </div>
+    <div style="overflow-x:auto;border:1px solid #E1E6ED;border-radius:10px">
+      <table style="width:100%;border-collapse:collapse;min-width:900px">
+        <thead><tr>
+          <th class="th">Model name</th>
+          <th class="th">Source</th>
+          <th class="th">Kind</th>
+          <th class="th">Target table</th>
+          <th class="th">Table type</th>
+          <th class="th">Env</th>
+          <th class="th">Last run</th>
+          <th class="th">Schedule</th>
+          <th class="th" style="text-align:right;padding-right:14px">Actions</th>
+        </tr></thead>
+        <tbody id="models-body"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- DAG view section (shown when model is selected) -->
+  <div id="dag-section" class="panel" style="gap:14px;display:none">
+    <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px">
+      <div>
+        <span style="font:700 16px Inter,sans-serif" id="dag-model-name">Model DAG</span>
+        <span style="font:400 13px Inter,sans-serif;color:#4F5866;margin-left:10px" id="dag-model-desc"></span>
+      </div>
+      <button class="btn" onclick="closeDag()">✕ Close</button>
+    </div>
+
+    <!-- DAG diagram -->
+    <div class="dag-wrap" id="dag-diagram"></div>
+
+    <!-- Tabs -->
+    <div class="tab-bar" style="margin:0 -22px;padding:0 22px">
+      <button class="tab-btn on" onclick="smTab('sql',this)">SQL</button>
+      <button class="tab-btn" onclick="smTab('columns',this)">Columns</button>
+      <button class="tab-btn" onclick="smTab('audits',this)">Audits &amp; tests</button>
+      <button class="tab-btn" onclick="smTab('plan',this)">Plan &amp; apply</button>
+      <button class="tab-btn" onclick="smTab('runs',this)">Run history</button>
+    </div>
+
+    <!-- Tab panels -->
+    <div id="sm-tab-panel">
+      <!-- SQL -->
+      <div id="sm-tab-sql">
+        <span class="lbl" style="display:block;margin-bottom:8px">Model SQL</span>
+        <pre class="sql" id="dag-sql">--</pre>
+      </div>
+      <!-- Columns -->
+      <div id="sm-tab-columns" style="display:none">
+        <div style="overflow-x:auto;border:1px solid #E1E6ED;border-radius:10px">
+          <table style="width:100%;border-collapse:collapse;min-width:500px">
+            <thead><tr>
+              <th class="th">Column</th>
+              <th class="th">Type</th>
+              <th class="th">Source</th>
+              <th class="th">Note</th>
+            </tr></thead>
+            <tbody id="dag-col-body"></tbody>
+          </table>
+        </div>
+      </div>
+      <!-- Audits -->
+      <div id="sm-tab-audits" style="display:none">
+        <div style="display:flex;flex-direction:column;gap:8px" id="dag-audits-list"></div>
+        <div style="margin-top:12px;display:flex;gap:8px">
+          <button class="btnout" onclick="runAudits()">Run audits now</button>
+          <span id="audit-run-msg" style="font:500 12px Inter,sans-serif;align-self:center"></span>
+        </div>
+      </div>
+      <!-- Plan -->
+      <div id="sm-tab-plan" style="display:none">
+        <div style="display:flex;flex-direction:column;gap:14px">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+            <div class="fgroup">
+              <label for="plan-env">Environment</label>
+              <select class="sel" id="plan-env">
+                <option value="dev">dev</option>
+                <option value="staging">staging</option>
+                <option value="prod">prod</option>
+              </select>
+            </div>
+            <div class="fgroup">
+              <label for="plan-start">Backfill from (optional)</label>
+              <input class="inp" id="plan-start" type="date" placeholder="YYYY-MM-DD">
+            </div>
+          </div>
+          <div id="plan-preview-panel" style="display:none;padding:14px;background:#F7F9FC;border:1px solid #E1E6ED;border-radius:10px">
+            <span class="lbl" style="display:block;margin-bottom:8px">Plan summary</span>
+            <div id="plan-changes-list" style="display:flex;flex-direction:column;gap:4px;font:400 13px Inter,sans-serif"></div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button class="btnout" onclick="runPlan()">📋 Plan</button>
+            <button class="btnp" id="apply-btn" onclick="applyPlan()" style="display:none">✓ Apply</button>
+            <button class="btnout" onclick="promoteToProd()">🚀 Promote to prod</button>
+          </div>
+          <div id="plan-msg" style="font:500 12px Inter,sans-serif;min-height:16px"></div>
+        </div>
+      </div>
+      <!-- Run history -->
+      <div id="sm-tab-runs" style="display:none">
+        <div style="overflow-x:auto;border:1px solid #E1E6ED;border-radius:10px">
+          <table style="width:100%;border-collapse:collapse;min-width:600px">
+            <thead><tr>
+              <th class="th">Run #</th>
+              <th class="th">Environment</th>
+              <th class="th">Kind</th>
+              <th class="th">Interval</th>
+              <th class="th">Rows</th>
+              <th class="th">Status</th>
+              <th class="th">Started</th>
+              <th class="th">Duration</th>
+            </tr></thead>
+            <tbody id="dag-runs-body"></tbody>
+          </table>
+        </div>
+        <div style="margin-top:10px;display:flex;gap:8px">
+          <button class="btnout" onclick="runNow()">▶ Run now</button>
+          <button class="btnout" onclick="openBackfill()">↺ Backfill range</button>
+        </div>
+        <div id="run-msg" style="font:500 12px Inter,sans-serif;margin-top:8px;min-height:16px"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- How SQLMesh works panel -->
+  <div class="panel" style="gap:12px">
+    <span style="font:700 17px Inter,sans-serif">How SQLMesh works</span>
+    <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:12px">
+      <div style="padding:14px;background:#F7F9FC;border-radius:10px;display:flex;flex-direction:column;gap:6px">
+        <span class="lbl">① Define a model (SQL)</span>
+        <span class="hint">Write a SQL SELECT against external sources (<code>oracle_cdc.CACHE_TESTING.ORDERS</code>). SQLMesh wraps it in a versioned model block with kind, cron and grain.</span>
+      </div>
+      <div style="padding:14px;background:#F7F9FC;border-radius:10px;display:flex;flex-direction:column;gap:6px">
+        <span class="lbl">② Plan in dev</span>
+        <span class="hint"><code>sqlmesh plan dev</code> shows exactly which intervals need backfill and what schema changed. Apply to materialise into <code>ODS_CACHING</code> using the dev environment.</span>
+      </div>
+      <div style="padding:14px;background:#F7F9FC;border-radius:10px;display:flex;flex-direction:column;gap:6px">
+        <span class="lbl">③ Promote to production</span>
+        <span class="hint">After review, <code>sqlmesh plan prod</code> reuses already-computed dev intervals and swaps the production pointer — zero-redundant compute.</span>
+      </div>
+      <div style="padding:14px;background:#F7F9FC;border-radius:10px;display:flex;flex-direction:column;gap:6px">
+        <span class="lbl">④ Iceberg &amp; native tables</span>
+        <span class="hint">Set <code>stardata.table_type=iceberg</code> in model properties to land in the Polaris Iceberg catalog. Leave unset for a native Doris table in <code>ODS_CACHING</code>.</span>
+      </div>
+    </div>
+  </div>
+
+</main>
+
+<!-- ================================================================
+     NEW MODEL MODAL (wizard)
+     ================================================================ -->
+<div id="new-model-modal" class="modal-backdrop" onclick="if(event.target===this)closeNewModel()">
+  <div class="modal" onclick="event.stopPropagation()">
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px">
+      <div>
+        <span style="font:700 18px Inter,sans-serif;display:block" id="nm-modal-title">New SQLMesh Model</span>
+        <span class="hint">Configure source, SQL logic and target properties.</span>
+      </div>
+      <button class="close-btn" onclick="closeNewModel()">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+
+    <!-- Step 1: Source & name -->
+    <div id="nm-step1">
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+        <div class="fgroup">
+          <label for="nm-name">Model name</label>
+          <input class="inp" id="nm-name" type="text" placeholder="e.g. ods_oracle_orders">
+        </div>
+        <div class="fgroup">
+          <label for="nm-src">Source database</label>
+          <select class="sel" id="nm-src" onchange="onNmSrcChange()">
+            <option value="">— select —</option>
+            <option value="oracle">Oracle CACHE_TESTING</option>
+            <option value="mongodb">MongoDB cache_testing</option>
+            <option value="postgres">PostgreSQL cache_testing</option>
+          </select>
+        </div>
+      </div>
+      <div class="fgroup" style="margin-top:10px">
+        <label for="nm-src-tbl">Source table(s) <span style="font-weight:400;color:#9AA3B0">— hold Ctrl/⌘ for multiple</span></label>
+        <select class="sel" id="nm-src-tbl" multiple style="height:120px;padding:6px 8px">
+          <option disabled>Select source first</option>
+        </select>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:10px">
+        <div class="fgroup">
+          <label for="nm-kind">Model kind</label>
+          <select class="sel" id="nm-kind" onchange="onNmKindChange()">
+            <option value="INCREMENTAL_BY_TIME_RANGE">INCREMENTAL_BY_TIME_RANGE</option>
+            <option value="INCREMENTAL_BY_UNIQUE_KEY">INCREMENTAL_BY_UNIQUE_KEY</option>
+            <option value="FULL">FULL (full refresh)</option>
+            <option value="VIEW">VIEW</option>
+            <option value="EMBEDDED">EMBEDDED (CTE only)</option>
+          </select>
+        </div>
+        <div class="fgroup">
+          <label for="nm-cron">Schedule (cron)</label>
+          <select class="sel" id="nm-cron">
+            <option value="@hourly">@hourly</option>
+            <option value="@daily" selected>@daily</option>
+            <option value="@weekly">@weekly</option>
+            <option value="0 */4 * * *">Every 4 hours</option>
+            <option value="*/30 * * * *">Every 30 min</option>
+          </select>
+        </div>
+      </div>
+      <div id="nm-time-col-row" class="fgroup" style="margin-top:10px">
+        <label for="nm-time-col">Time column (for incremental)</label>
+        <input class="inp" id="nm-time-col" type="text" placeholder="e.g. created_at or updated_at">
+      </div>
+      <div style="display:flex;justify-content:flex-end;margin-top:14px">
+        <button class="btnp" onclick="nmNext(2)">Next → SQL &amp; target</button>
+      </div>
+    </div>
+
+    <!-- Step 2: SQL & target -->
+    <div id="nm-step2" style="display:none">
+      <div style="display:flex;flex-direction:column;gap:12px">
+        <div class="fgroup">
+          <label for="nm-sql">Model SQL <span style="font-weight:400;color:#9AA3B0">— SELECT from your source(s)</span></label>
+          <textarea class="textarea" id="nm-sql" rows="8" placeholder="SELECT
+  id,
+  customer_name,
+  total_amount,
+  status,
+  created_at,
+  updated_at
+FROM oracle_cdc.CACHE_TESTING.ORDERS
+WHERE status &lt;&gt; 'cancelled'"></textarea>
+        </div>
+        <div class="fgroup">
+          <label for="nm-target-tbl">Target table in ODS_CACHING</label>
+          <input class="inp" id="nm-target-tbl" type="text" placeholder="e.g. ods_oracle_orders">
+        </div>
+        <div class="fgroup">
+          <label>Target table format (stardata.table_type)</label>
+          <div class="radio-opt sel" id="nm-tt-native" onclick="selectNmTT('native')">
+            <div class="rdot"></div>
+            <div><span style="font:600 13px Inter,sans-serif;display:block">Native Doris</span><span class="hint">Regular Doris table in ODS_CACHING. <code>stardata.table_type=native</code></span></div>
+          </div>
+          <div class="radio-opt" id="nm-tt-iceberg" onclick="selectNmTT('iceberg')">
+            <div class="rdot"></div>
+            <div><span style="font:600 13px Inter,sans-serif;display:block">Iceberg (Polaris catalog)</span><span class="hint">Iceberg table with time-travel, schema evolution. <code>stardata.table_type=iceberg</code></span></div>
+          </div>
+        </div>
+        <div class="fgroup">
+          <label for="nm-grain">Grain / unique key columns <span style="font-weight:400;color:#9AA3B0">(comma-separated)</span></label>
+          <input class="inp" id="nm-grain" type="text" placeholder="e.g. id  or  id, created_at">
+        </div>
+        <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap">
+          <button class="btnout" onclick="nmBack(1)">← Back</button>
+          <div style="display:flex;gap:8px">
+            <button class="btnout" onclick="submitModel('draft')">Save draft</button>
+            <button class="btnp" onclick="submitModel('dev')">Save &amp; plan in dev</button>
+          </div>
+        </div>
+        <div id="nm-msg" style="font:500 12px Inter,sans-serif;min-height:16px"></div>
+      </div>
+    </div>
+
+  </div>
+</div>
+
+<!-- BACKFILL MODAL -->
+<div id="backfill-modal" class="modal-backdrop" onclick="if(event.target===this)closeBackfill()">
+  <div class="modal" style="max-width:500px" onclick="event.stopPropagation()">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px">
+      <span style="font:700 17px Inter,sans-serif">Backfill range</span>
+      <button class="close-btn" onclick="closeBackfill()">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <div class="fgroup">
+      <label for="bf-start">Start date</label>
+      <input class="inp" id="bf-start" type="date">
+    </div>
+    <div class="fgroup">
+      <label for="bf-end">End date</label>
+      <input class="inp" id="bf-end" type="date">
+    </div>
+    <div style="display:flex;justify-content:flex-end;gap:8px">
+      <button class="btnout" onclick="closeBackfill()">Cancel</button>
+      <button class="btnp" onclick="doBackfill()">Start backfill</button>
+    </div>
+    <div id="bf-msg" style="font:500 12px Inter,sans-serif;min-height:16px"></div>
+  </div>
+</div>
+
+<script>
+// ═══════════════════════════════════════════════════════════
+// CONFIG
+// ═══════════════════════════════════════════════════════════
+var API = '/api/etl';
+
+// Fallback source tables
+var SRC_TABLES_FALLBACK = {
+  oracle:   ['CUSTOMERS','ORDERS','PRODUCTS','ORDER_ITEMS','INVENTORY_EVENTS','PRODUCT_REVIEWS','ACCOUNTS','TRANSACTIONS'],
+  mongodb:  ['customers','orders','products','order_items','inventory_events','product_reviews','sessions','carts'],
+  postgres: ['customers','orders','products','order_items','inventory_events','product_reviews','users','addresses'],
+};
+
+// Source catalog mapping (for SQL template auto-fill)
+var SRC_CATALOG = {
+  oracle:   { catalog: 'oracle_cache_testing', schema: 'CACHE_TESTING' },
+  mongodb:  { catalog: 'mongodb',              schema: 'cache_testing' },
+  postgres: { catalog: 'pg_cache_testing',     schema: 'cache_testing' },
+};
+
+// Runtime state
+var MODELS = [];
+var nmState = { tableType:'native', step:1, editId:null };
+var dagModel = null;
+var filterValue = 'all';
+
+// ═══════════════════════════════════════════════════════════
+// API HELPERS
+// ═══════════════════════════════════════════════════════════
+function apiGet(path) {
+  return fetch(API + path).then(function(r){
+    if(!r.ok) return r.json().then(function(e){ throw new Error(e.detail||'HTTP '+r.status); });
+    return r.json();
+  });
+}
+function apiPost(path, body) {
+  return fetch(API + path, {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify(body||{}),
+  }).then(function(r){
+    if(!r.ok) return r.json().then(function(e){ throw new Error(e.detail||'HTTP '+r.status); });
+    return r.json();
+  });
+}
+function apiDelete(path) {
+  return fetch(API + path, {method:'DELETE'}).then(function(r){
+    if(!r.ok) return r.json().then(function(e){ throw new Error(e.detail||'HTTP '+r.status); });
+    return r.json();
+  });
+}
+
+// ═══════════════════════════════════════════════════════════
+// HELPERS
+// ═══════════════════════════════════════════════════════════
+function eBadge(env) {
+  if(env==='prod'||env==='production') return '<span class="badge-green">prod</span>';
+  if(env==='staging') return '<span class="badge-blue">staging</span>';
+  if(env==='dev')     return '<span class="badge-orange">dev</span>';
+  return '<span class="badge-grey">'+(env||'draft')+'</span>';
+}
+function kBadge(kind) {
+  if(kind&&kind.startsWith('INCREMENTAL')) return '<span class="badge-purple">'+kind+'</span>';
+  if(kind==='FULL')     return '<span class="badge-blue">FULL</span>';
+  if(kind==='VIEW')     return '<span class="badge-grey">VIEW</span>';
+  if(kind==='EMBEDDED') return '<span class="badge-grey">EMBEDDED</span>';
+  return '<span class="badge-grey">'+(kind||'—')+'</span>';
+}
+function ttBadge(tt) {
+  return tt==='iceberg'
+    ? '<span style="font:600 12px Inter,sans-serif;color:#3B5BDB">Iceberg</span>'
+    : '<span style="font:600 12px Inter,sans-serif;color:#4F5866">Native</span>';
+}
+
+// ═══════════════════════════════════════════════════════════
+// LOAD MODELS FROM REAL API
+// ═══════════════════════════════════════════════════════════
+function loadModels() {
+  apiGet('/sqlmesh/models').then(function(data) {
+    MODELS = data.map(function(m) {
+      return {
+        id: m.id,
+        name: m.name,
+        srcType: m.src_type,
+        srcTables: m.src_tables || [],
+        kind: m.kind,
+        cron: m.cron,
+        timeCol: m.time_col || '',
+        grain: m.grain || '',
+        targetTable: m.target_table,
+        targetDb: m.target_db,
+        tableType: m.table_type,
+        env: m.env,
+        status: m.status,
+        lastRun: m.last_run || '—',
+        sql: m.sql_body || '',
+        errorMsg: m.error_msg,
+        columns: [],
+        audits: [],
+        runs: [],
+      };
+    });
+    renderModels(filterValue);
+    updateKpis();
+    // Update "last run" KPI from most recent run
+    var lastRuns = data.filter(function(m){return m.last_run&&m.last_run!=='—';});
+    if(lastRuns.length) {
+      document.getElementById('kpi-last').textContent = lastRuns[0].last_run;
+    }
+  }).catch(function(err) {
+    console.warn('SQLMesh model load error:', err);
+    document.getElementById('models-body').innerHTML =
+      '<tr><td colspan="9" class="empty">Could not load models: '+err.message+'</td></tr>';
+  });
+}
+
+// ═══════════════════════════════════════════════════════════
+// RENDER MODELS TABLE
+// ═══════════════════════════════════════════════════════════
+function renderModels(filter) {
+  filterValue = filter || filterValue;
+  var rows = MODELS.filter(function(m){ return filterValue==='all'||m.srcType===filterValue; });
+  var tbody=document.getElementById('models-body');
+  if(!rows.length){
+    tbody.innerHTML='<tr><td colspan="9" class="empty">No models. Click <strong>+ New model</strong>.</td></tr>';
+    updateKpis(); return;
+  }
+  tbody.innerHTML=rows.map(function(m){
+    return '<tr>'+
+      '<td class="td" style="font-weight:600">'+m.name+'</td>'+
+      '<td class="td"><code>'+m.srcType+'</code> · <code>'+(m.srcTables||[]).join(', ')+'</code></td>'+
+      '<td class="td">'+kBadge(m.kind)+'</td>'+
+      '<td class="td"><code>ODS_CACHING.'+m.targetTable+'</code></td>'+
+      '<td class="td">'+ttBadge(m.tableType)+'</td>'+
+      '<td class="td">'+eBadge(m.env)+'</td>'+
+      '<td class="td" style="color:#9AA3B0">'+m.lastRun+'</td>'+
+      '<td class="td"><code>'+(m.cron||'—')+'</code></td>'+
+      '<td class="td" style="text-align:right;white-space:nowrap">'+
+        '<button class="btn" onclick="openDag('+m.id+')">Open</button> '+
+        '<button class="btn" style="color:#17A34A;border-color:#17A34A" onclick="quickRun('+m.id+')">▶ Run</button>'+
+      '</td></tr>';
+  }).join('');
+  updateKpis();
+}
+
+function filterModels(v){ renderModels(v); }
+
+function updateKpis(){
+  document.getElementById('kpi-total').textContent = MODELS.length;
+  document.getElementById('kpi-prod').textContent  = MODELS.filter(function(m){return m.env==='prod'||m.env==='production';}).length;
+  document.getElementById('kpi-dev').textContent   = MODELS.filter(function(m){return m.env==='dev'||m.env==='staging'||m.status==='draft';}).length;
+  // Update last-run KPI: find the most recent non-empty last_run across all models
+  var withRuns = MODELS.filter(function(m){ return m.lastRun && m.lastRun !== '—'; });
+  if(withRuns.length){
+    // Sort descending by lastRun string (ISO or formatted both sort lexicographically)
+    withRuns.sort(function(a,b){ return b.lastRun > a.lastRun ? 1 : -1; });
+    var lr = withRuns[0].lastRun;
+    // If ISO-like, humanise
+    if(lr.length >= 16 && lr.indexOf('T') > 0) {
+      var d = new Date(lr), now = new Date();
+      var diff = Math.round((now - d) / 1000);
+      lr = diff < 60 ? diff + 's ago' : diff < 3600 ? Math.round(diff/60) + ' min ago' : Math.round(diff/3600) + ' h ago';
+    }
+    document.getElementById('kpi-last').textContent = lr;
+  }
+}
+
+// ═══════════════════════════════════════════════════════════
+// QUICK RUN — calls real API
+// ═══════════════════════════════════════════════════════════
+function quickRun(id) {
+  var m = MODELS.find(function(x){return x.id===id;});
+  if(!m) return;
+  var msg = dagModel&&dagModel.id===id ? document.getElementById('run-msg') : null;
+  if(msg){ msg.textContent='Running…'; msg.style.color='#1F4FD8'; }
+
+  apiPost('/sqlmesh/models/'+id+'/run', {env:'prod'}).then(function(result){
+    m.lastRun = new Date().toISOString().slice(0,16).replace('T',' ');
+    renderModels();
+    if(msg){
+      msg.textContent = result.success ? '✓ Run complete for '+m.name : '✗ Run failed: '+(result.stderr||'unknown error');
+      msg.style.color = result.success ? '#065F46' : '#B42318';
+    }
+    // Reload runs for the detail panel
+    if(dagModel&&dagModel.id===id) loadModelRuns(id);
+  }).catch(function(err){
+    if(msg){ msg.textContent='✗ '+err.message; msg.style.color='#B42318'; }
+  });
+}
+
+// ═══════════════════════════════════════════════════════════
+// DAG / MODEL DETAIL
+// ═══════════════════════════════════════════════════════════
+function openDag(id) {
+  var m = MODELS.find(function(x){return x.id===id;});
+  if(!m) {
+    apiGet('/sqlmesh/models/'+id).then(function(data){
+      var mm = {
+        id:data.id,name:data.name,srcType:data.src_type,srcTables:data.src_tables||[],
+        kind:data.kind,cron:data.cron,timeCol:data.time_col||'',grain:data.grain||'',
+        targetTable:data.target_table,targetDb:data.target_db,tableType:data.table_type,
+        env:data.env,status:data.status,lastRun:data.last_run||'—',sql:data.sql_body||'',
+        columns:[],audits:[],runs:[],
+      };
+      MODELS.push(mm);
+      _openDagWithModel(mm);
+    }).catch(function(err){ alert('Could not load model: '+err.message); });
+    return;
+  }
+  _openDagWithModel(m);
+}
+
+function _openDagWithModel(m) {
+  dagModel = m;
+  document.getElementById('dag-model-name').textContent = m.name;
+  document.getElementById('dag-model-desc').textContent = (m.srcType||'').toUpperCase()+' → ODS_CACHING · '+m.kind;
+  renderDagDiagram(m);
+  document.getElementById('dag-sql').textContent = m.sql || '-- Loading…';
+  renderDagColumns(m);
+  renderDagAudits(m);
+  renderDagRuns(m);
+  smTab('sql');
+  document.getElementById('dag-section').style.display='block';
+  document.getElementById('dag-section').scrollIntoView({behavior:'smooth',block:'start'});
+
+  // Load fresh SQL from API (sql_body is the stored body, not the generated MODEL block)
+  apiGet('/sqlmesh/models/'+m.id).then(function(data){
+    if(data.sql_body) { dagModel.sql=data.sql_body; document.getElementById('dag-sql').textContent=data.sql_body; }
+  }).catch(function(){});
+
+  // Load runs and audits from API
+  loadModelRuns(m.id);
+  loadModelAudits(m.id);
+}
+
+function loadModelRuns(id) {
+  apiGet('/sqlmesh/models/'+id+'/runs').then(function(runs){
+    var m = MODELS.find(function(x){return x.id===id;});
+    if(m) m.runs = runs.map(function(r){
+      return {
+        id:r.id, env:r.env, kind:r.kind,
+        interval:(r.interval_start||(r.interval_end?r.interval_start+' → '+r.interval_end:'—')),
+        rows:r.rows_processed||0, status:r.status,
+        started:r.started_at?r.started_at.slice(0,19).replace('T',' '):'—',
+        duration:r.finished_at&&r.started_at?(((new Date(r.finished_at)-new Date(r.started_at))/1000).toFixed(1)+'s'):'—',
+      };
+    });
+    if(dagModel&&dagModel.id===id) renderDagRuns(dagModel);
+  }).catch(function(){});
+}
+
+function loadModelAudits(id) {
+  apiGet('/sqlmesh/models/'+id+'/audits').then(function(audits){
+    var m = MODELS.find(function(x){return x.id===id;});
+    if(m) m.audits = audits.map(function(a){
+      return {
+        name:a.audit_name, cols:a.columns_checked||'',
+        result:(a.result_status==='PASS'?'✓ Passed':a.result_status==='FAIL'?'⚠ '+a.failing_rows+' rows failed':'Not run'),
+        ok:a.result_status!=='FAIL',
+      };
+    });
+    if(dagModel&&dagModel.id===id) renderDagAudits(dagModel);
+  }).catch(function(){});
+}
+
+function closeDag(){ document.getElementById('dag-section').style.display='none'; dagModel=null; }
+
+function renderDagDiagram(m){
+  var div=document.getElementById('dag-diagram');
+  var src=(m.srcTables||[]).map(function(t){
+    return '<div class="dag-node"><div class="dag-box src">'+((m.srcType||'SRC').toUpperCase())+'<br><small>'+t+'</small></div></div>';
+  }).join('<div class="dag-arr">→</div>');
+  var cte='<div class="dag-node"><div class="dag-box cte">SQL transform<br><small>CTEs / joins</small></div></div>';
+  var mdl='<div class="dag-node"><div class="dag-box mdl">ODS_CACHING<br><small>'+m.targetTable+'</small></div></div>';
+  div.innerHTML='<div class="dag-row" style="gap:0;align-items:center">'+(src||'<div class="dag-node"><div class="dag-box src">SOURCE</div></div>')+'<div class="dag-arr">→</div>'+cte+'<div class="dag-arr">→</div>'+mdl+'</div>';
+}
+
+function renderDagColumns(m){
+  var tbody=document.getElementById('dag-col-body');
+  if(!m.columns||!m.columns.length){tbody.innerHTML='<tr><td colspan="4" class="empty">Column info not available. Run the model to introspect.</td></tr>';return;}
+  tbody.innerHTML=m.columns.map(function(c){
+    return '<tr><td class="td" style="font-weight:600;font-family:ui-monospace,monospace;font-size:12px">'+c.name+'</td>'+
+      '<td class="td" style="font-family:ui-monospace,monospace;font-size:12px">'+c.type+'</td>'+
+      '<td class="td" style="color:#4F5866">'+(c.src||'—')+'</td>'+
+      '<td class="td" style="color:#9AA3B0">'+(c.note||'')+'</td></tr>';
+  }).join('');
+}
+
+function renderDagAudits(m){
+  var div=document.getElementById('dag-audits-list');
+  if(!m.audits||!m.audits.length){
+    div.innerHTML='<div style="color:#9AA3B0;font:400 13px Inter,sans-serif;padding:8px">No audits defined. Run audits to see results.</div>';
+    return;
+  }
+  div.innerHTML=m.audits.map(function(a){
+    return '<div style="display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid '+(a.ok?'#D1FAE5':'#FECACA')+';border-radius:8px;background:'+(a.ok?'#ECFDF5':'#FFF5F5')+'">'+
+      '<span style="font-size:16px">'+(a.ok?'✓':'⚠')+'</span>'+
+      '<div style="display:flex;flex-direction:column;gap:1px">'+
+        '<span style="font:600 13px Inter,sans-serif">'+(a.name||'audit')+'</span>'+
+        '<span style="font:400 12px Inter,sans-serif;color:#4F5866">'+(a.cols||'')+'</span>'+
+      '</div>'+
+      '<span style="margin-left:auto;font:500 12px Inter,sans-serif;color:'+(a.ok?'#065F46':'#B42318')+'">'+(a.result||'—')+'</span>'+
+    '</div>';
+  }).join('');
+}
+
+function renderDagRuns(m){
+  var tbody=document.getElementById('dag-runs-body');
+  if(!m.runs||!m.runs.length){ tbody.innerHTML='<tr><td colspan="8" class="empty">No runs yet.</td></tr>'; return; }
+  tbody.innerHTML=m.runs.map(function(r){
+    var sc=r.status==='success'?'#065F46':r.status==='failed'?'#B42318':'#D97706';
+    return '<tr>'+
+      '<td class="td">#'+r.id+'</td>'+
+      '<td class="td">'+eBadge(r.env)+'</td>'+
+      '<td class="td"><span class="badge-grey">'+(r.kind||'run')+'</span></td>'+
+      '<td class="td" style="font:400 12px ui-monospace,monospace">'+(r.interval||'—')+'</td>'+
+      '<td class="td">'+((r.rows||0).toLocaleString())+'</td>'+
+      '<td class="td" style="color:'+sc+';font-weight:600">'+(r.status||'—')+'</td>'+
+      '<td class="td" style="color:#9AA3B0">'+(r.started||'—')+'</td>'+
+      '<td class="td">'+(r.duration||'—')+'</td>'+
+    '</tr>';
+  }).join('');
+}
+
+// ═══════════════════════════════════════════════════════════
+// AUDITS — calls real API
+// ═══════════════════════════════════════════════════════════
+function runAudits(){
+  if(!dagModel) return;
+  var msg=document.getElementById('audit-run-msg');
+  msg.textContent='Running audits…'; msg.style.color='#1F4FD8';
+  apiPost('/sqlmesh/models/'+dagModel.id+'/audit').then(function(results){
+    dagModel.audits = results.map(function(a){
+      return {
+        name:a.audit_name, cols:a.columns_checked||'',
+        result:(a.result_status==='PASS'?'✓ Passed':a.result_status==='FAIL'?'⚠ '+a.failing_rows+' rows failed':'Not run'),
+        ok:a.result_status!=='FAIL',
+      };
+    });
+    renderDagAudits(dagModel);
+    var allPassed=dagModel.audits.every(function(a){return a.ok;});
+    msg.textContent=allPassed?'✓ All audits passed.':'⚠ Some audits failed — check results above.';
+    msg.style.color=allPassed?'#065F46':'#B42318';
+  }).catch(function(err){
+    msg.textContent='✗ Audit error: '+err.message; msg.style.color='#B42318';
+  });
+}
+
+function smTab(name, btn){
+  ['sql','columns','audits','plan','runs'].forEach(function(t){
+    document.getElementById('sm-tab-'+t).style.display=t===name?'block':'none';
+  });
+  document.querySelectorAll('.tab-btn').forEach(function(b){ b.classList.remove('on'); });
+  if(btn) btn.classList.add('on');
+  else {
+    document.querySelectorAll('.tab-btn').forEach(function(b){
+      if(b.textContent.trim().toLowerCase().startsWith(name)) b.classList.add('on');
+    });
+  }
+}
+
+// ═══════════════════════════════════════════════════════════
+// PLAN — calls real API (sqlmesh plan, dry-run)
+// ═══════════════════════════════════════════════════════════
+function runPlan(){
+  if(!dagModel) return;
+  var env = document.getElementById('plan-env').value;
+  var start = document.getElementById('plan-start').value||null;
+  document.getElementById('plan-msg').textContent='Running plan…'; document.getElementById('plan-msg').style.color='#1F4FD8';
+  document.getElementById('plan-preview-panel').style.display='none';
+  document.getElementById('apply-btn').style.display='none';
+
+  apiPost('/sqlmesh/models/'+dagModel.id+'/plan', {env:env, start:start}).then(function(result){
+    var changes = [];
+    if(result.added&&result.added.length) changes=changes.concat(result.added.map(function(x){return '+ '+x;}));
+    if(result.modified&&result.modified.length) changes=changes.concat(result.modified.map(function(x){return '~ '+x;}));
+    if(result.backfill_intervals&&result.backfill_intervals.length) changes=changes.concat(result.backfill_intervals.map(function(x){return '⟳ '+x;}));
+    if(!changes.length) changes=['• No changes — ODS_CACHING.'+dagModel.targetTable+' is up to date.'];
+    changes.push('• Table format: '+(dagModel.tableType==='iceberg'?'Iceberg (Polaris)':'Native Doris'));
+    document.getElementById('plan-changes-list').innerHTML=changes.map(function(c){return '<div style="padding:3px 0">'+c+'</div>';}).join('');
+    document.getElementById('plan-preview-panel').style.display='block';
+    document.getElementById('apply-btn').style.display='inline-flex';
+    document.getElementById('plan-msg').textContent=result.summary||'Plan ready. Click Apply to materialise.';
+    document.getElementById('plan-msg').style.color='#1F4FD8';
+  }).catch(function(err){
+    document.getElementById('plan-msg').textContent='✗ Plan error: '+err.message;
+    document.getElementById('plan-msg').style.color='#B42318';
+  });
+}
+
+// ═══════════════════════════════════════════════════════════
+// APPLY — calls real API (sqlmesh plan --auto-apply)
+// ═══════════════════════════════════════════════════════════
+function applyPlan(){
+  if(!dagModel) return;
+  var env = document.getElementById('plan-env').value;
+  var start = document.getElementById('plan-start').value||null;
+  document.getElementById('plan-msg').textContent='Applying…'; document.getElementById('plan-msg').style.color='#1F4FD8';
+
+  apiPost('/sqlmesh/models/'+dagModel.id+'/apply', {env:env, start:start}).then(function(result){
+    if(result.success){
+      var idx = MODELS.findIndex(function(m){return m.id===dagModel.id;});
+      if(idx>=0){
+        MODELS[idx].env=env; MODELS[idx].lastRun=new Date().toISOString().slice(0,16).replace('T',' ');
+        dagModel.env=env;
+      }
+      renderModels();
+      updateKpis();
+      document.getElementById('plan-msg').textContent='✓ Applied to '+env+'. ODS_CACHING.'+dagModel.targetTable+' is up-to-date.';
+      document.getElementById('plan-msg').style.color='#065F46';
+      document.getElementById('apply-btn').style.display='none';
+      loadModelRuns(dagModel.id);
+    } else {
+      document.getElementById('plan-msg').textContent='✗ Apply failed: '+(result.stderr||'unknown error');
+      document.getElementById('plan-msg').style.color='#B42318';
+    }
+  }).catch(function(err){
+    document.getElementById('plan-msg').textContent='✗ '+err.message;
+    document.getElementById('plan-msg').style.color='#B42318';
+  });
+}
+
+// ═══════════════════════════════════════════════════════════
+// PROMOTE TO PROD
+// ═══════════════════════════════════════════════════════════
+function promoteToProd(){
+  if(!dagModel) return;
+  document.getElementById('plan-env').value='prod';
+  document.getElementById('plan-msg').textContent='Generating production plan…';
+  document.getElementById('plan-msg').style.color='#D97706';
+  smTab('plan');
+  setTimeout(runPlan, 100); // allow smTab to render first
+}
+
+// ═══════════════════════════════════════════════════════════
+// RUN NOW — calls real API
+// ═══════════════════════════════════════════════════════════
+function runNow(){
+  if(!dagModel) return;
+  quickRun(dagModel.id);
+}
+
+// ═══════════════════════════════════════════════════════════
+// BACKFILL
+// ═══════════════════════════════════════════════════════════
+function openBackfill(){ document.getElementById('backfill-modal').style.display='block'; }
+function closeBackfill(){ document.getElementById('backfill-modal').style.display='none'; }
+function doBackfill(){
+  if(!dagModel){ closeBackfill(); return; }
+  var s=document.getElementById('bf-start').value, e=document.getElementById('bf-end').value;
+  if(!s||!e){ document.getElementById('bf-msg').textContent='Enter start and end dates.'; document.getElementById('bf-msg').style.color='#B42318'; return; }
+  document.getElementById('bf-msg').textContent='Starting backfill…'; document.getElementById('bf-msg').style.color='#1F4FD8';
+
+  apiPost('/sqlmesh/models/'+dagModel.id+'/backfill', {start:s, end:e, env:'prod'}).then(function(result){
+    document.getElementById('bf-msg').textContent = result.success
+      ? '✓ Backfill '+s+' → '+e+' complete.'
+      : '✗ Backfill failed: '+(result.stderr||'unknown error');
+    document.getElementById('bf-msg').style.color = result.success ? '#065F46' : '#B42318';
+    if(result.success) loadModelRuns(dagModel.id);
+    setTimeout(closeBackfill, 2000);
+  }).catch(function(err){
+    document.getElementById('bf-msg').textContent='✗ '+err.message; document.getElementById('bf-msg').style.color='#B42318';
+  });
+}
+
+// ═══════════════════════════════════════════════════════════
+// NEW MODEL WIZARD
+// ═══════════════════════════════════════════════════════════
+function openNewModel(){
+  nmState={tableType:'native',step:1,editId:null};
+  document.getElementById('nm-modal-title').textContent='New SQLMesh Model';
+  document.getElementById('nm-name').value='';
+  document.getElementById('nm-src').value='';
+  document.getElementById('nm-src-tbl').innerHTML='<option disabled>Select source first</option>';
+  document.getElementById('nm-kind').value='INCREMENTAL_BY_TIME_RANGE';
+  document.getElementById('nm-cron').value='@daily';
+  document.getElementById('nm-time-col').value='';
+  document.getElementById('nm-sql').value='';
+  document.getElementById('nm-target-tbl').value='';
+  document.getElementById('nm-grain').value='';
+  document.getElementById('nm-tt-native').classList.add('sel');
+  document.getElementById('nm-tt-iceberg').classList.remove('sel');
+  document.getElementById('nm-msg').textContent='';
+  nmShowStep(1);
+  document.getElementById('new-model-modal').style.display='block';
+}
+function closeNewModel(){ document.getElementById('new-model-modal').style.display='none'; }
+
+function nmShowStep(n){
+  document.getElementById('nm-step1').style.display=n===1?'block':'none';
+  document.getElementById('nm-step2').style.display=n===2?'block':'none';
+  nmState.step=n;
+}
+
+function nmNext(n){
+  if(n===2){
+    if(!document.getElementById('nm-name').value.trim()){alert('Enter a model name.');return;}
+    if(!document.getElementById('nm-src').value){alert('Select a source.');return;}
+    // Auto-fill SQL template
+    var src=document.getElementById('nm-src').value;
+    var tbls=Array.from(document.querySelectorAll('#nm-src-tbl option:checked')).map(function(o){return o.value;});
+    if(!tbls.length) tbls=[(SRC_TABLES_FALLBACK[src]||['TABLE'])[0]];
+    var nm=document.getElementById('nm-name').value.trim();
+    var tt=document.getElementById('nm-target-tbl');
+    if(!tt.value) tt.value=nm;
+    var sqlEl=document.getElementById('nm-sql');
+    if(!sqlEl.value){
+      var meta = SRC_CATALOG[src]||{catalog:src+'_cdc',schema:'cache_testing'};
+      sqlEl.value='SELECT\n  *\nFROM '+meta.catalog+'.'+meta.schema+'.'+tbls[0];
+    }
+  }
+  nmShowStep(n);
+}
+function nmBack(n){ nmShowStep(n); }
+
+function onNmSrcChange(){
+  var src=document.getElementById('nm-src').value;
+  var sel=document.getElementById('nm-src-tbl');
+  if(!src){ sel.innerHTML='<option disabled>Select source first</option>'; return; }
+
+  sel.innerHTML='<option disabled>Loading…</option>';
+  apiGet('/introspect/tables?source='+encodeURIComponent(src)).then(function(tables){
+    var list = tables.map(function(t){return t.name||t;});
+    sel.innerHTML=list.map(function(t){return '<option value="'+t+'">'+t+'</option>';}).join('');
+    if(sel.options.length) sel.options[0].selected=true;
+    var nm=document.getElementById('nm-name');
+    if(!nm.value&&list[0]) nm.value='ods_'+src+'_'+list[0].toLowerCase();
+  }).catch(function(){
+    var list = SRC_TABLES_FALLBACK[src]||[];
+    sel.innerHTML=list.map(function(t){return '<option value="'+t+'">'+t+'</option>';}).join('');
+    if(sel.options.length) sel.options[0].selected=true;
+    var nm=document.getElementById('nm-name');
+    if(!nm.value&&list[0]) nm.value='ods_'+src+'_'+list[0].toLowerCase();
+  });
+}
+
+function onNmKindChange(){
+  var kind=document.getElementById('nm-kind').value;
+  document.getElementById('nm-time-col-row').style.display=kind.includes('TIME')?'flex':'none';
+}
+
+function selectNmTT(type){
+  nmState.tableType=type;
+  ['native','iceberg'].forEach(function(t){
+    document.getElementById('nm-tt-'+t).classList.toggle('sel',t===type);
+  });
+}
+
+// ═══════════════════════════════════════════════════════════
+// SUBMIT MODEL — calls real backend API
+// ═══════════════════════════════════════════════════════════
+function submitModel(mode){
+  var nm=document.getElementById('nm-name').value.trim()||'unnamed_model';
+  var src=document.getElementById('nm-src').value||'oracle';
+  var tbls=Array.from(document.querySelectorAll('#nm-src-tbl option:checked')).map(function(o){return o.value;});
+  if(!tbls.length) tbls=[(SRC_TABLES_FALLBACK[src]||['TABLE'])[0]];
+  var kind=document.getElementById('nm-kind').value||'INCREMENTAL_BY_TIME_RANGE';
+  var cron=document.getElementById('nm-cron').value||'@daily';
+  var tt=nmState.tableType;
+  var grain=document.getElementById('nm-grain').value||'id';
+  var tgtTbl=document.getElementById('nm-target-tbl').value||nm;
+  var sqlTxt=document.getElementById('nm-sql').value;
+  var timeCol=document.getElementById('nm-time-col').value||'';
+
+  if(!sqlTxt){
+    var meta=SRC_CATALOG[src]||{catalog:src+'_cdc',schema:'cache_testing'};
+    sqlTxt='SELECT *\nFROM '+meta.catalog+'.'+meta.schema+'.'+tbls[0];
+  }
+
+  var msg=document.getElementById('nm-msg');
+  msg.textContent='Saving…'; msg.style.color='#4F5866';
+
+  var payload={
+    name:nm, src_type:src, src_tables:tbls, kind:kind, cron:cron,
+    time_col:timeCol, unique_key:'', grain:grain,
+    target_table:tgtTbl, table_type:tt, sql_body:sqlTxt,
+  };
+
+  apiPost('/sqlmesh/models', payload).then(function(created){
+    MODELS.unshift({
+      id:created.id,name:created.name,srcType:created.src_type,srcTables:created.src_tables||[],
+      kind:created.kind,cron:created.cron,timeCol:created.time_col||'',grain:created.grain||'',
+      targetTable:created.target_table,targetDb:created.target_db,tableType:created.table_type,
+      env:created.env,status:created.status,lastRun:created.last_run||'—',
+      sql:created.sql_body||sqlTxt,columns:[],audits:[],runs:[],
+    });
+    renderModels();
+    msg.textContent='✓ Model "'+nm+'" saved.'+(mode==='dev'?' Open it and click Plan to apply.':'');
+    msg.style.color='#065F46';
+
+    // If mode==='dev', open it immediately
+    if(mode==='dev'){
+      setTimeout(function(){
+        closeNewModel();
+        openDag(created.id);
+        smTab('plan');
+      },800);
+    } else {
+      setTimeout(closeNewModel, 1400);
+    }
+  }).catch(function(err){
+    msg.textContent='✗ '+err.message; msg.style.color='#B42318';
+  });
+}
+
+// ═══════════════════════════════════════════════════════════
+// BOOT — load real data, auto-refresh every 30 s
+// ═══════════════════════════════════════════════════════════
+(function(){
+  loadModels();
+  setInterval(loadModels, 30000);
+  onNmKindChange();
+  if(location.hash==='#new') openNewModel();
+})();
+</script>
+</body>
+</html>

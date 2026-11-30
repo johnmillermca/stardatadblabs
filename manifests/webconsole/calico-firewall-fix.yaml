@@ -72,7 +72,7 @@ spec:
               CA=/var/run/secrets/kubernetes.io/serviceaccount/ca.crt
               NODE_K8S_IP=""
               if [ -n "$TOKEN" ] && [ -f "$CA" ]; then
-                NODE_K8S_IP=$(curl -sf --cacert "$CA" -H "Authorization: Bearer $TOKEN" \
+                NODE_K8S_IP=$(curl -sf --max-time 5 --cacert "$CA" -H "Authorization: Bearer $TOKEN" \
                   "${APISERVER}/api/v1/nodes/${NODE_NAME}" 2>/dev/null \
                   | grep -o '"address":"[^"]*","type":"InternalIP"' | head -1 \
                   | grep -o '"address":"[^"]*"' | cut -d'"' -f4 || true)
@@ -85,10 +85,15 @@ spec:
               fi
               # Fallback: NIC used to reach the default route
               if [ -z "$PRIMARY_NIC" ]; then
-                PRIMARY_NIC=$($IP route get 1.1.1.1 2>/dev/null | awk '/dev/{for(i=1;i<=NF;i++) if($i=="dev") print $(i+1)}' | head -1)
+                PRIMARY_NIC=$($IP route get 1.1.1.1 2>/dev/null | awk '/dev/{for(i=1;i<=NF;i++) if($i=="dev") print $(i+1)}' | head -1 || true)
               fi
               if [ -z "$PRIMARY_NIC" ]; then
-                PRIMARY_NIC=$($IP route show default 2>/dev/null | awk '/default/{for(i=1;i<=NF;i++) if($i=="dev") print $(i+1)}' | head -1)
+                PRIMARY_NIC=$($IP route show default 2>/dev/null | awk '/default/{for(i=1;i<=NF;i++) if($i=="dev") print $(i+1)}' | head -1 || true)
+              fi
+              # Last resort: pick the NIC with a 192.168.1.x LAN IP (covers LAN-only nodes like master2)
+              if [ -z "$PRIMARY_NIC" ]; then
+                PRIMARY_NIC=$($IP -o addr show 2>/dev/null \
+                  | awk '/192\.168\.1\./{print $2}' | grep -v '^lo$' | grep -v '^tunl' | head -1 || true)
               fi
               echo "[calico-firewall-fix] Primary NIC: ${PRIMARY_NIC}"
 
@@ -102,7 +107,7 @@ spec:
                 APISERVER="https://${KUBERNETES_SERVICE_HOST}:${KUBERNETES_SERVICE_PORT}"
                 CA=/var/run/secrets/kubernetes.io/serviceaccount/ca.crt
                 if [ -n "$TOKEN" ] && [ -f "$CA" ]; then
-                  POD_CIDR=$(curl -sf --cacert "$CA" -H "Authorization: Bearer $TOKEN" \
+                  POD_CIDR=$(curl -sf --max-time 5 --cacert "$CA" -H "Authorization: Bearer $TOKEN" \
                     "${APISERVER}/api/v1/nodes/${NODE_NAME}" 2>/dev/null \
                     | grep -o '"podCIDR":"[^"]*"' | head -1 | cut -d'"' -f4 || true)
                 fi
@@ -110,7 +115,7 @@ spec:
               # Fall back to reading Calico IP pool from configmap via API
               if [ -z "$POD_CIDR" ] && [ -f /var/run/secrets/kubernetes.io/serviceaccount/token ]; then
                 TOKEN=$(cat /var/run/secrets/kubernetes.io/serviceaccount/token)
-                POD_CIDR=$(curl -sf --cacert /var/run/secrets/kubernetes.io/serviceaccount/ca.crt \
+                POD_CIDR=$(curl -sf --max-time 5 --cacert /var/run/secrets/kubernetes.io/serviceaccount/ca.crt \
                   -H "Authorization: Bearer $TOKEN" \
                   "https://${KUBERNETES_SERVICE_HOST}:${KUBERNETES_SERVICE_PORT}/api/v1/namespaces/kube-system/configmaps/calico-config" \
                   2>/dev/null | grep -o '"cni_network_config":"[^"]*"' | grep -o '"ipam":{[^}]*}' \
@@ -149,7 +154,13 @@ spec:
               # Reuse NODE_K8S_IP discovered above; fall back to default-route src IP
               NODE_IP="${NODE_K8S_IP}"
               if [ -z "$NODE_IP" ]; then
-                NODE_IP=$($IP route get 1.1.1.1 2>/dev/null | awk '/src/{for(i=1;i<=NF;i++) if($i=="src") print $(i+1)}' | head -1)
+                NODE_IP=$($IP route get 1.1.1.1 2>/dev/null | awk '/src/{for(i=1;i<=NF;i++) if($i=="src") print $(i+1)}' | head -1 || true)
+              fi
+              # Last resort: scan for a 192.168.1.x address (covers LAN-only nodes like master2)
+              if [ -z "$NODE_IP" ]; then
+                NODE_IP=$($IP -o addr show 2>/dev/null \
+                  | awk '/192\.168\.1\./{print $4}' | grep -v '^lo$' | head -1 \
+                  | cut -d'/' -f1 || true)
               fi
               NODE_SUBNET=$(echo "${NODE_IP}" | awk -F'.' '{print $1"."$2"."$3".0/24"}')
 

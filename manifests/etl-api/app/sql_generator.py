@@ -1,0 +1,396 @@
+"""
+Flink SQL generator — produces correct Flink 2.0 SQL for CDC pipelines and ETL canvas jobs.
+Covers: oracle-cdc, mongodb-cdc, postgres-cdc source connectors + Doris sink connector.
+"""
+from __future__ import annotations
+
+import os
+from typing import Any
+
+# ─── Connection parameters injected via env vars (from K8s secrets) ───────────
+DORIS_FENODES = os.getenv("DORIS_FENODES", "stardata-fe.prod.svc.cluster.local:8030")
+DORIS_USER = os.getenv("DORIS_USER", "root")
+DORIS_PASS = os.getenv("DORIS_PASS", "")
+
+ORACLE_HOST = os.getenv("ORACLE_HOST", "oracle-xe.prod.svc.cluster.local")
+ORACLE_PORT = os.getenv("ORACLE_PORT", "1521")
+ORACLE_PDB = os.getenv("ORACLE_PDB", "XEPDB1")
+ORACLE_USER = os.getenv("ORACLE_USER", "CACHE_TESTING")
+ORACLE_PASS = os.getenv("ORACLE_PASS", "")
+
+MONGO_URI = os.getenv(
+    "MONGO_URI",
+    "mongodb://root:PLACEHOLDER@mongodb.prod.svc.cluster.local:27017/?authSource=admin&replicaSet=rs0",
+)
+
+PG_HOST = os.getenv("PG_HOST", "postgresql.prod.svc.cluster.local")
+PG_PORT = os.getenv("PG_PORT", "5432")
+PG_DB = os.getenv("PG_DB", "cache_testing")
+PG_USER = os.getenv("PG_USER", "postgres")
+PG_PASS = os.getenv("PG_PASS", "")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Column DDL helpers
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _flink_type(doris_type: str) -> str:
+    """Convert a Doris column type to a Flink SQL type."""
+    t = doris_type.upper().split("(")[0].strip()
+    mapping = {
+        "INT": "INT", "INTEGER": "INT",
+        "BIGINT": "BIGINT", "LONG": "BIGINT",
+        "SMALLINT": "SMALLINT", "TINYINT": "TINYINT",
+        "FLOAT": "FLOAT", "DOUBLE": "DOUBLE",
+        "DECIMAL": "DECIMAL(18, 6)", "NUMERIC": "DECIMAL(18, 6)",
+        "VARCHAR": "STRING", "STRING": "STRING", "TEXT": "STRING",
+        "CHAR": "STRING", "CLOB": "STRING",
+        "DATE": "DATE",
+        "DATETIME": "TIMESTAMP(3)", "TIMESTAMP": "TIMESTAMP(3)",
+        "BOOLEAN": "BOOLEAN", "BOOL": "BOOLEAN",
+        "JSON": "STRING",
+    }
+    return mapping.get(t, "STRING")
+
+
+def _columns_to_flink_ddl(columns: list[dict], primary_keys: list[str]) -> str:
+    """Build column definitions + PRIMARY KEY clause for a Flink CREATE TABLE."""
+    pk_set = {k.lower() for k in primary_keys}
+    lines: list[str] = []
+    for c in columns:
+        name = c["name"]
+        ftype = _flink_type(c.get("type", "STRING"))
+        lines.append(f"  `{name}` {ftype}")
+    pk_def = ", ".join(f"`{k}`" for k in primary_keys)
+    lines.append(f"  PRIMARY KEY ({pk_def}) NOT ENFORCED")
+    return ",\n".join(lines)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Source connector DDL
+# ─────────────────────────────────────────────────────────────────────────────
+
+def oracle_cdc_source_ddl(
+    table_name: str,
+    columns: list[dict],
+    primary_keys: list[str],
+    startup_mode: str = "initial",
+) -> str:
+    col_defs = _columns_to_flink_ddl(columns, primary_keys)
+    src_id = f"src_oracle_{table_name}"
+    return f"""CREATE TABLE IF NOT EXISTS `{src_id}` (
+{col_defs}
+) WITH (
+  'connector'          = 'oracle-cdc',
+  'hostname'           = '{ORACLE_HOST}',
+  'port'               = '{ORACLE_PORT}',
+  'username'           = '{ORACLE_USER}',
+  'password'           = '{ORACLE_PASS}',
+  'database-name'      = '{ORACLE_PDB}',
+  'schema-name'        = 'CACHE_TESTING',
+  'table-name'         = '{table_name}',
+  'scan.startup.mode'  = '{startup_mode}',
+  'debezium.database.history.kafka.bootstrap.servers' = 'strimzi-kafka-kafka-bootstrap.prod.svc.cluster.local:9092',
+  'debezium.database.history.kafka.topic' = 'schema-history.oracle.{table_name.lower()}'
+);"""
+
+
+def mongodb_cdc_source_ddl(
+    collection_name: str,
+    columns: list[dict],
+    primary_keys: list[str],
+    startup_mode: str = "initial",
+) -> str:
+    col_defs = _columns_to_flink_ddl(columns, primary_keys)
+    src_id = f"src_mongo_{collection_name}"
+    return f"""CREATE TABLE IF NOT EXISTS `{src_id}` (
+{col_defs}
+) WITH (
+  'connector'          = 'mongodb-cdc',
+  'hosts'              = 'mongodb.prod.svc.cluster.local:27017',
+  'username'           = 'root',
+  'password'           = '{os.getenv("MONGO_PASS", "")}',
+  'database'           = 'cache_testing',
+  'collection'         = '{collection_name}',
+  'scan.startup.mode'  = '{startup_mode}',
+  'copy.existing'      = '{str(startup_mode == "initial").lower()}'
+);"""
+
+
+def postgres_cdc_source_ddl(
+    table_name: str,
+    columns: list[dict],
+    primary_keys: list[str],
+    startup_mode: str = "initial",
+) -> str:
+    col_defs = _columns_to_flink_ddl(columns, primary_keys)
+    src_id = f"src_pg_{table_name}"
+    slot_name = f"etl_cdc_{table_name.lower()}"
+    return f"""CREATE TABLE IF NOT EXISTS `{src_id}` (
+{col_defs}
+) WITH (
+  'connector'              = 'postgres-cdc',
+  'hostname'               = '{PG_HOST}',
+  'port'                   = '{PG_PORT}',
+  'username'               = '{PG_USER}',
+  'password'               = '{PG_PASS}',
+  'database-name'          = '{PG_DB}',
+  'schema-name'            = 'public',
+  'table-name'             = '{table_name}',
+  'slot.name'              = '{slot_name}',
+  'scan.startup.mode'      = '{startup_mode}',
+  'decoding.plugin.name'   = 'pgoutput'
+);"""
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Sink connector DDL (Doris)
+# ─────────────────────────────────────────────────────────────────────────────
+
+def doris_sink_ddl(
+    sink_id: str,
+    target_table: str,
+    columns: list[dict],
+    primary_keys: list[str],
+    enable_delete: bool = True,
+    table_type: str = "native",
+) -> str:
+    col_defs = _columns_to_flink_ddl(columns, primary_keys)
+    delete_prop = "'true'" if enable_delete else "'false'"
+
+    if table_type == "iceberg":
+        # Iceberg sink via Flink Iceberg connector targeting Polaris
+        return f"""CREATE TABLE IF NOT EXISTS `{sink_id}` (
+{col_defs}
+) WITH (
+  'connector'              = 'iceberg',
+  'catalog-type'           = 'rest',
+  'uri'                    = 'http://polaris-rest.prod.svc.cluster.local:8181/api/catalog',
+  'catalog-name'           = 'polaris',
+  'warehouse'              = 's3://xdatatoiceberg1/warehouse',
+  'database-name'          = 'ods_caching_iceberg',
+  'table-name'             = '{target_table}',
+  'write.format.default'   = 'parquet',
+  'write.upsert.enabled'   = 'true'
+);"""
+    else:
+        return f"""CREATE TABLE IF NOT EXISTS `{sink_id}` (
+{col_defs}
+) WITH (
+  'connector'              = 'doris',
+  'fenodes'                = '{DORIS_FENODES}',
+  'table.identifier'       = 'ODS_CACHING.{target_table}',
+  'username'               = '{DORIS_USER}',
+  'password'               = '{DORIS_PASS}',
+  'sink.properties.format' = 'json',
+  'sink.properties.read_json_by_line' = 'true',
+  'sink.enable-delete'     = {delete_prop},
+  'sink.label-prefix'      = 'etl_{target_table.lower()}',
+  'sink.buffer-flush.max-rows' = '500',
+  'sink.buffer-flush.interval' = '1000'
+);"""
+
+
+def insert_into_statement(sink_id: str, src_id: str, columns: list[dict]) -> str:
+    """Generate INSERT INTO sink SELECT * FROM src."""
+    col_names = ", ".join(f"`{c['name']}`" for c in columns)
+    return f"INSERT INTO `{sink_id}`\nSELECT {col_names} FROM `{src_id}`;"
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Full CDC pipeline SQL generator
+# ─────────────────────────────────────────────────────────────────────────────
+
+def generate_cdc_sql(
+    src_type: str,         # oracle / mongodb / postgres
+    schema: str,           # CACHE_TESTING / cache_testing
+    tables: list[str],
+    columns_map: dict[str, list[dict]],   # table -> [{name, type, ...}]
+    pk_map: dict[str, list[str]],         # table -> [pk_col, ...]
+    target_prefix: str,
+    table_type: str,       # native / iceberg
+    change_mode: str,      # upsert / append
+) -> dict[str, list[str]]:
+    """
+    Generate all Flink SQL statements for a CDC pipeline.
+    Returns {"statements": [...], "table_sqls": {table: [stmts]}}
+    """
+    all_statements: list[str] = []
+    table_sqls: dict[str, list[str]] = {}
+
+    enable_delete = change_mode == "upsert"
+
+    for table in tables:
+        cols = columns_map.get(table, [])
+        pks = pk_map.get(table, [cols[0]["name"]] if cols else ["id"])
+        target_tbl = f"{target_prefix}{table.lower()}"
+        sink_id = f"sink_{target_tbl}"
+
+        # Source DDL
+        if src_type == "oracle":
+            src_id = f"src_oracle_{table}"
+            src_ddl = oracle_cdc_source_ddl(table, cols, pks)
+        elif src_type == "mongodb":
+            src_id = f"src_mongo_{table}"
+            src_ddl = mongodb_cdc_source_ddl(table, cols, pks)
+        else:  # postgres
+            src_id = f"src_pg_{table}"
+            src_ddl = postgres_cdc_source_ddl(table, cols, pks)
+
+        # Sink DDL
+        sink_ddl = doris_sink_ddl(sink_id, target_tbl, cols, pks, enable_delete, table_type)
+
+        # INSERT
+        insert = insert_into_statement(sink_id, src_id, cols)
+
+        stmts = [src_ddl, sink_ddl, insert]
+        all_statements.extend(stmts)
+        table_sqls[table] = stmts
+
+    return {"statements": all_statements, "table_sqls": table_sqls}
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Flink ETL canvas SQL generator
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _node_source_ddl(node: dict, columns: list[dict], pks: list[str]) -> tuple[str, str]:
+    """Generate source DDL for a canvas source node. Returns (src_id, ddl)."""
+    sub = node.get("sub", "oracle")
+    label_parts = (node.get("label") or "").split("\n")
+    table_name = label_parts[1].strip() if len(label_parts) > 1 else "unknown"
+
+    if sub == "oracle":
+        src_id = f"src_oracle_{table_name}"
+        ddl = oracle_cdc_source_ddl(table_name, columns, pks)
+    elif sub == "mongodb":
+        src_id = f"src_mongo_{table_name}"
+        ddl = mongodb_cdc_source_ddl(table_name, columns, pks)
+    elif sub == "postgres":
+        src_id = f"src_pg_{table_name}"
+        ddl = postgres_cdc_source_ddl(table_name, columns, pks)
+    else:
+        src_id = f"src_catalog_{table_name}"
+        ddl = f"-- Catalog source: {table_name} (configure manually)\n"
+    return src_id, ddl
+
+
+def generate_canvas_sql(
+    job_name: str,
+    nodes: list[dict],
+    edges: list[list[str]],
+    target_table: str,
+    table_type: str,
+    src_columns: list[dict],
+    src_pks: list[str],
+) -> str:
+    """
+    Generate Flink SQL from canvas node graph.
+    Handles: source, filter, map, join, window, dedup, quality, target, rejects.
+    Returns complete SQL string.
+    """
+    src_nodes = [n for n in nodes if n.get("kind") == "src"]
+    trf_nodes = [n for n in nodes if n.get("kind") == "trf"]
+    tgt_nodes = [n for n in nodes if n.get("kind") == "tgt"]
+    rej_nodes = [n for n in nodes if n.get("kind") == "rej"]
+
+    lines: list[str] = [f"-- Flink ETL Job: {job_name}", "-- Auto-generated by StarData ETL API", ""]
+
+    # 1. Source DDL
+    src_ids: list[str] = []
+    for sn in src_nodes:
+        src_id, ddl = _node_source_ddl(sn, src_columns, src_pks)
+        lines.append(ddl)
+        lines.append("")
+        src_ids.append(src_id)
+
+    if not src_ids:
+        lines.append("-- ERROR: No source nodes found in canvas")
+        return "\n".join(lines)
+
+    primary_src = src_ids[0]
+    cols = src_columns
+
+    # 2. Sink DDL
+    sink_id = f"sink_{target_table}"
+    if tgt_nodes:
+        lines.append(doris_sink_ddl(sink_id, target_table, cols, src_pks, True, table_type))
+        lines.append("")
+
+    # Rejects sink DDL
+    rej_sink_id = f"sink_{target_table}_rejects"
+    if rej_nodes:
+        rej_cols = cols + [{"name": "_reject_reason", "type": "STRING"}]
+        lines.append(doris_sink_ddl(rej_sink_id, f"{target_table}_rejects", rej_cols, src_pks, False, "native"))
+        lines.append("")
+
+    # 3. Build SELECT with transforms
+    select_expr = ", ".join(f"`{c['name']}`" for c in cols)
+    where_clauses: list[str] = []
+    computed_cols: list[str] = []
+    has_window = False
+    has_dedup = False
+    quality_rule: str = ""
+
+    for tn in trf_nodes:
+        sub = tn.get("sub", "")
+        label = tn.get("label", "")
+        label_lines = label.split("\n")
+        condition = label_lines[1].strip() if len(label_lines) > 1 else ""
+
+        if sub == "filter" and condition:
+            where_clauses.append(condition)
+        elif sub == "map" and condition:
+            computed_cols.append(f"{condition} AS computed_col")
+        elif sub == "join":
+            # Lookup join placeholder
+            lines.append(f"-- Lookup join: configure dimension table manually")
+            lines.append(f"-- CREATE TABLE dim_table (...) WITH ('connector'='jdbc', ...);")
+            lines.append("")
+        elif sub == "window":
+            has_window = True
+            window_size = condition or "1 MINUTE"
+            lines.append(f"-- Window aggregate over {window_size}")
+        elif sub == "dedup":
+            has_dedup = True
+        elif sub == "quality":
+            quality_rule = condition or "1=1"
+
+    # Build final SELECT
+    if computed_cols:
+        select_expr += ", " + ", ".join(computed_cols)
+
+    where_str = ""
+    if where_clauses:
+        where_str = "\nWHERE " + "\n  AND ".join(where_clauses)
+
+    if has_dedup:
+        lines.append(f"-- Deduplication using ROW_NUMBER")
+        lines.append(f"INSERT INTO `{sink_id}`")
+        lines.append(f"SELECT {select_expr}")
+        lines.append(f"FROM (")
+        lines.append(f"  SELECT {select_expr},")
+        lines.append(f"    ROW_NUMBER() OVER (PARTITION BY `{src_pks[0] if src_pks else 'id'}` ORDER BY PROCTIME() DESC) AS rn")
+        lines.append(f"  FROM `{primary_src}`{where_str}")
+        lines.append(f") WHERE rn = 1;")
+    elif has_window:
+        pk_col = src_pks[0] if src_pks else "id"
+        lines.append(f"INSERT INTO `{sink_id}`")
+        lines.append(f"SELECT {pk_col}, COUNT(*) AS event_count, TUMBLE_END(proc_time, INTERVAL '1' MINUTE) AS window_end")
+        lines.append(f"FROM TABLE(TUMBLE(TABLE `{primary_src}`, DESCRIPTOR(proc_time), INTERVAL '1' MINUTE)){where_str}")
+        lines.append(f"GROUP BY {pk_col}, TUMBLE(proc_time, INTERVAL '1' MINUTE);")
+    else:
+        lines.append(f"INSERT INTO `{sink_id}`")
+        lines.append(f"SELECT {select_expr}")
+        lines.append(f"FROM `{primary_src}`{where_str};")
+
+    # Quality rejects
+    if rej_nodes and quality_rule:
+        lines.append("")
+        lines.append(f"-- Quality rejects: rows failing rule '{quality_rule}'")
+        lines.append(f"INSERT INTO `{rej_sink_id}`")
+        lines.append(f"SELECT {select_expr}, '{quality_rule}' AS _reject_reason")
+        lines.append(f"FROM `{primary_src}`")
+        lines.append(f"WHERE NOT ({quality_rule});")
+
+    return "\n".join(lines)

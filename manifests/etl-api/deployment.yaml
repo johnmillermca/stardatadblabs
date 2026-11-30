@@ -1,0 +1,224 @@
+---
+# ──────────────────────────────────────────────────────────────────────────────
+# ETL API — Deployment + Service
+# Namespace: prod
+# Image: built from manifests/etl-api/Dockerfile
+# PostgreSQL DB: etl_api  on postgresql.prod.svc.cluster.local:5432
+# Flink SQL Gateway: flinksql-gateway.flink.svc.cluster.local:8083
+# SQLMesh: sqlmesh.prod.svc.cluster.local:8001
+# Doris proxy: stardata-api-proxy.prod.svc.cluster.local:8080
+# ──────────────────────────────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: etl-api
+  namespace: prod
+  labels:
+    app: etl-api
+    component: etl-studio
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: etl-api
+  template:
+    metadata:
+      labels:
+        app: etl-api
+        component: etl-studio
+    spec:
+      tolerations:
+        - key: "dedicated"
+          operator: "Equal"
+          value: "stardata"
+          effect: "NoSchedule"
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: In
+                    values:
+                      - worker2.local
+                      - worker3.local
+                      - worker4.local
+      containers:
+        - name: etl-api
+          image: 192.168.1.50:30500/stardata/etl-api:latest
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 8000
+              name: http
+          env:
+            # ── PostgreSQL ──────────────────────────────────────────────────
+            # DATABASE_URL is composed in-pod via env var interpolation.
+            # K8s only interpolates $(VAR) when the referenced var is a plain
+            # value: entry. So we expose the password as ETL_PG_PASS (plain
+            # valueFrom) and build the URL referencing it.
+            - name: ETL_PG_PASS
+              valueFrom:
+                secretKeyRef:
+                  name: postgresql-credentials
+                  key: postgres-password
+            - name: DATABASE_URL
+              value: "postgresql+asyncpg://postgres:$(ETL_PG_PASS)@postgresql.prod.svc.cluster.local:5432/etl_api"
+
+            # ── Flink SQL Gateway ───────────────────────────────────────────
+            - name: FLINK_GATEWAY_URL
+              value: "http://flinksql-gateway.flink.svc.cluster.local:8083"
+            - name: FLINK_REST_URL
+              value: "http://flinksql-gateway.flink.svc.cluster.local:8081"
+
+            # ── Doris (via stardata-api-proxy) ──────────────────────────────
+            # The doris_client reads DORIS_API_URL; keep both names for safety.
+            - name: DORIS_API_URL
+              value: "http://stardata-api-proxy.prod.svc.cluster.local:8080"
+            - name: DORIS_PROXY_URL
+              value: "http://stardata-api-proxy.prod.svc.cluster.local:8080"
+            # Doris auth is handled by the stardata-api-proxy init container.
+            # ETL API just calls the proxy URL — no credentials needed here.
+
+            # ── SQLMesh ─────────────────────────────────────────────────────
+            - name: SQLMESH_PROJECT_DIR
+              value: "/app/models"
+            - name: SQLMESH_CONFIG
+              value: "/app/config/config.yaml"
+            - name: SQLMESH_BIN
+              value: "sqlmesh"
+
+            # ── Oracle source ───────────────────────────────────────────────
+            - name: ORACLE_HOST
+              value: "oracle-xe.prod.svc.cluster.local"
+            - name: ORACLE_PORT
+              value: "1521"
+            # Both ORACLE_SID and ORACLE_PDB point to the same PDB value.
+            - name: ORACLE_SID
+              value: "XEPDB1"
+            - name: ORACLE_PDB
+              value: "XEPDB1"
+            - name: ORACLE_USER
+              value: "system"
+            # secret key is oracle-password
+            - name: ORACLE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: oracle-credentials
+                  key: oracle-password
+            - name: ORACLE_PASS
+              valueFrom:
+                secretKeyRef:
+                  name: oracle-credentials
+                  key: oracle-password
+
+            # ── MongoDB source ──────────────────────────────────────────────
+            - name: MONGODB_HOST
+              value: "mongodb.prod.svc.cluster.local"
+            - name: MONGODB_PORT
+              value: "27017"
+            - name: MONGODB_USER
+              value: "root"
+            # secret key is mongodb-root-password
+            - name: MONGODB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: mongodb-credentials
+                  key: mongodb-root-password
+            # sql_generator.py reads MONGO_PASS
+            - name: MONGO_PASS
+              valueFrom:
+                secretKeyRef:
+                  name: mongodb-credentials
+                  key: mongodb-root-password
+
+            # ── PostgreSQL source ───────────────────────────────────────────
+            - name: PG_HOST
+              value: "postgresql.prod.svc.cluster.local"
+            - name: PG_PORT
+              value: "5432"
+            - name: PG_USER
+              value: "postgres"
+            - name: PG_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgresql-credentials
+                  key: postgres-password
+            # sql_generator.py reads PG_PASS
+            - name: PG_PASS
+              valueFrom:
+                secretKeyRef:
+                  name: postgresql-credentials
+                  key: postgres-password
+            - name: PG_DB
+              value: "cache_testing"
+            - name: PG_DATABASE
+              value: "cache_testing"
+
+            # ── Polaris Iceberg REST catalog ────────────────────────────────
+            - name: POLARIS_REST_URL
+              value: "http://polaris-rest.prod.svc.cluster.local:8181"
+            - name: POLARIS_WAREHOUSE
+              value: "s3://xdatatoiceberg1/warehouse"
+
+            # ── Kafka (Flink CDC schema history) ───────────────────────────
+            - name: KAFKA_BOOTSTRAP
+              value: "strimzi-kafka-kafka-bootstrap.prod.svc.cluster.local:9092"
+
+            # ── Log level ──────────────────────────────────────────────────
+            - name: LOG_LEVEL
+              value: "INFO"
+
+          volumeMounts:
+            - name: sqlmesh-models
+              mountPath: /app/models
+            - name: sqlmesh-config
+              mountPath: /app/config
+
+          readinessProbe:
+            httpGet:
+              path: /api/etl/health
+              port: 8000
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+
+          livenessProbe:
+            httpGet:
+              path: /api/etl/health
+              port: 8000
+            initialDelaySeconds: 20
+            periodSeconds: 30
+            timeoutSeconds: 5
+
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "512Mi"
+            limits:
+              cpu: "1000m"
+              memory: "1Gi"
+
+      volumes:
+        - name: sqlmesh-models
+          persistentVolumeClaim:
+            claimName: sqlmesh-models
+        - name: sqlmesh-config
+          configMap:
+            name: sqlmesh-config
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: etl-api
+  namespace: prod
+  labels:
+    app: etl-api
+spec:
+  selector:
+    app: etl-api
+  ports:
+    - name: http
+      port: 8000
+      targetPort: 8000
+  type: ClusterIP
