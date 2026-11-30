@@ -73,7 +73,7 @@ async def query(db: str, stmt: str, limit: int = 10_000) -> dict[str, Any]:
     # Append LIMIT only for SELECT-like statements; DDL/DML must not have it.
     _stmt = stmt.strip()
     _upper = _stmt.upper()
-    is_select = _upper.startswith("SELECT") or _upper.startswith("SHOW") or _upper.startswith("DESC")
+    is_select = _upper.startswith("SELECT")
     if is_select and limit and "LIMIT" not in _upper:
         _stmt = f"{_stmt} LIMIT {limit}"
 

@@ -213,9 +213,9 @@ a:hover{color:#163BA6}
           </div>
           <span style="font:400 14px/1.5 Inter,sans-serif;color:#3A414D">Flink and SQLMesh canvases, CDC, schedules and document sources.</span>
           <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;padding:14px 0;border-top:1px solid #EEF1F5;border-bottom:1px solid #EEF1F5">
-            <div style="display:flex;flex-direction:column;gap:4px"><span class="mval">—</span><span class="mlabel">Pipelines running</span></div>
-            <div style="display:flex;flex-direction:column;gap:4px"><span class="mval">—</span><span class="mlabel">Failed runs (24h)</span></div>
-            <div style="display:flex;flex-direction:column;gap:4px"><span class="mval">—</span><span class="mlabel">Next run</span></div>
+            <div style="display:flex;flex-direction:column;gap:4px"><span class="mval" id="home-etl-running">—</span><span class="mlabel">Pipelines running</span></div>
+            <div style="display:flex;flex-direction:column;gap:4px"><span class="mval" id="home-etl-failed">—</span><span class="mlabel">Failed runs (24h)</span></div>
+            <div style="display:flex;flex-direction:column;gap:4px"><span class="mval" id="home-etl-next">—</span><span class="mlabel">Next run</span></div>
           </div>
           <div style="margin-top:auto"><a class="btnp" href="#" onclick="goEtl(); return false;">Open ETL Studio</a></div>
         </div>
@@ -1151,6 +1151,7 @@ function goEtl() {
   document.querySelectorAll('.nav').forEach(function(a) { a.classList.remove('navon'); });
   var etlLink = document.querySelector('[data-nav="etl"]');
   if (etlLink) etlLink.classList.add('navon');
+  etlLoadStats();
 }
 
 function etlEnsureOdsCaching() {
@@ -1160,19 +1161,76 @@ function etlEnsureOdsCaching() {
   msg.style.background = '#EDF1FF';
   msg.style.border = '1px solid #A5B4FC';
   msg.style.color = '#1F3FB8';
-  dorisSQL('information_schema', "CREATE DATABASE IF NOT EXISTS ODS_CACHING")
-    .then(function() {
-      msg.textContent = '✓ ODS_CACHING database is ready in Doris.';
+  fetch('/api/etl/doris/ensure-ods-caching', { method: 'POST' })
+    .then(function(r) { return r.ok ? r.json() : Promise.reject(r.statusText); })
+    .then(function(d) {
+      msg.textContent = '✓ ' + (d.message || 'ODS_CACHING database is ready in Doris.');
       msg.style.background = '#ECFDF5';
       msg.style.border = '1px solid #A7F3D0';
       msg.style.color = '#065F46';
     })
     .catch(function(e) {
-      // Doris returns an error if already exists via this path — treat gracefully
-      msg.textContent = '✓ ODS_CACHING already exists or was just created. (' + e.message + ')';
+      msg.textContent = '⚠ Could not create ODS_CACHING: ' + e;
       msg.style.background = '#FFF4E5';
       msg.style.border = '1px solid #F9C860';
       msg.style.color = '#7C4A00';
+    });
+}
+
+// ============================================================
+// ETL STATS — populate home-page ETL tile + hub engine badges
+// ============================================================
+function etlLoadStats() {
+  fetch('/api/etl/stats')
+    .then(function(r) { return r.ok ? r.json() : Promise.reject(r.status); })
+    .then(function(d) {
+      var s = d.summary || {};
+      var cdc = d.cdc || {};
+      var fl  = d.flink || {};
+      var sm  = d.sqlmesh || {};
+
+      // ── Home page ETL tile ──────────────────────────────
+      var runEl = document.getElementById('home-etl-running');
+      var failEl = document.getElementById('home-etl-failed');
+      var nextEl = document.getElementById('home-etl-next');
+      if (runEl)  runEl.textContent  = s.pipelines_running != null ? s.pipelines_running : '—';
+      if (failEl) failEl.textContent = s.failed_24h != null ? s.failed_24h : '—';
+      if (nextEl) nextEl.textContent = s.next_run || '—';
+
+      // ── CDC engine tile on ETL hub ──────────────────────
+      var cdcBadge = document.getElementById('etl-cdc-badge');
+      var cdcJobs  = document.getElementById('etl-cdc-jobs');
+      if (cdcBadge) {
+        var runCnt = cdc.running || 0;
+        cdcBadge.textContent = runCnt + ' running';
+        cdcBadge.style.background = runCnt > 0 ? '#DCFCE7' : '#EEF1F5';
+        cdcBadge.style.color      = runCnt > 0 ? '#166534' : '#4F5866';
+      }
+      if (cdcJobs) cdcJobs.textContent = cdc.total != null ? cdc.total : '—';
+
+      // ── Flink ETL engine tile on ETL hub ────────────────
+      var flBadge = document.getElementById('etl-flink-badge');
+      var flJobs  = document.getElementById('etl-flink-jobs');
+      if (flBadge) {
+        var flRun = fl.running || 0;
+        flBadge.textContent = flRun + ' running';
+        flBadge.style.background = flRun > 0 ? '#DBEAFE' : '#EEF1F5';
+        flBadge.style.color      = flRun > 0 ? '#1E40AF' : '#4F5866';
+      }
+      if (flJobs) flJobs.textContent = fl.total != null ? fl.total : '—';
+
+      // ── SQLMesh engine tile on ETL hub ──────────────────
+      var smBadge  = document.getElementById('etl-sm-badge');
+      var smModels = document.getElementById('etl-sm-models');
+      if (smBadge) {
+        smBadge.textContent = (sm.total || 0) + ' models';
+        smBadge.style.background = sm.running > 0 ? '#FEF3C7' : '#EEF1F5';
+        smBadge.style.color      = sm.running > 0 ? '#92400E' : '#4F5866';
+      }
+      if (smModels) smModels.textContent = sm.total != null ? sm.total : '—';
+    })
+    .catch(function() {
+      // Silently fail — API may not be reachable yet; leave '—' placeholders
     });
 }
 
@@ -2231,7 +2289,9 @@ function doCreateIceberg() {
   renderCatalog();
   renderSnapshots();
   loadWarehouseKpis();
+  etlLoadStats();
   setInterval(function() { loadWarehouseKpis(); loadBackupHistory(); }, 30000);
+  setInterval(etlLoadStats, 60000);
 })();
 </script>
 

@@ -18,9 +18,10 @@ import os
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import select, text
 
-from app.database import get_engine, init_db
-from app.models import Base
+from app.database import get_engine, get_session_factory, init_db
+from app.models import Base, CdcPipeline, FlinkJob, RunHistory, SqlmeshModel
 from app.routers import cdc, doris_ddl, flink_etl, introspect, sqlmesh_etl
 
 logging.basicConfig(
@@ -78,6 +79,95 @@ async def on_startup() -> None:
 @app.get("/api/etl/health")
 async def health() -> dict:
     return {"status": "ok", "service": "etl-api"}
+
+
+# ─── Stats — single-call KPI summary for the home page tile ───
+@app.get("/api/etl/stats")
+async def stats() -> dict:
+    """
+    Return aggregate counts for the home-page ETL Studio KPI tile and the
+    ETL hub engine-tile counters.  All queries are cheap PG SELECTs against
+    the etl_api state DB.
+
+    Response:
+      {
+        "cdc":     { "total": N, "running": N, "error": N },
+        "flink":   { "total": N, "running": N, "error": N },
+        "sqlmesh": { "total": N, "running": N, "error": N,
+                     "last_run": "<ISO>" | null },
+        "summary": { "pipelines_running": N, "failed_24h": N,
+                     "next_run": "<cron>" | null }
+      }
+    """
+    factory = get_session_factory()
+    async with factory() as session:
+        # CDC
+        cdc_rows = (await session.execute(select(CdcPipeline.status))).scalars().all()
+        cdc_running = sum(1 for s in cdc_rows if s == "running")
+        cdc_error   = sum(1 for s in cdc_rows if s == "error")
+
+        # Flink ETL
+        flink_rows = (await session.execute(select(FlinkJob.status))).scalars().all()
+        flink_running = sum(1 for s in flink_rows if s == "running")
+        flink_error   = sum(1 for s in flink_rows if s == "error")
+
+        # SQLMesh
+        sm_rows = (await session.execute(
+            select(SqlmeshModel.status, SqlmeshModel.last_run, SqlmeshModel.cron)
+        )).all()
+        sm_running = sum(1 for r in sm_rows if r.status == "running")
+        sm_error   = sum(1 for r in sm_rows if r.status == "error")
+
+        # Latest successful run across all models
+        last_run_row = (await session.execute(
+            select(RunHistory.finished_at)
+            .where(RunHistory.status == "success")
+            .order_by(RunHistory.finished_at.desc())
+            .limit(1)
+        )).scalar_one_or_none()
+        last_run_str = last_run_row.isoformat() if last_run_row else None
+
+        # Next run: pick the cron from any model that is active / idle (first alphabetically)
+        next_cron: str | None = None
+        for r in sorted(sm_rows, key=lambda x: x.cron or ""):
+            if r.cron and r.status in ("idle", "ready", "applied"):
+                next_cron = r.cron
+                break
+
+        # Failed runs in the last 24 hours across all model types
+        failed_24h_row = (await session.execute(
+            text(
+                "SELECT COUNT(*) FROM run_history "
+                "WHERE status='error' "
+                "AND started_at > NOW() - INTERVAL '24 hours'"
+            )
+        )).scalar_one()
+
+    total_running = cdc_running + flink_running + sm_running
+
+    return {
+        "cdc": {
+            "total":   len(cdc_rows),
+            "running": cdc_running,
+            "error":   cdc_error,
+        },
+        "flink": {
+            "total":   len(flink_rows),
+            "running": flink_running,
+            "error":   flink_error,
+        },
+        "sqlmesh": {
+            "total":   len(sm_rows),
+            "running": sm_running,
+            "error":   sm_error,
+            "last_run": last_run_str,
+        },
+        "summary": {
+            "pipelines_running": total_running,
+            "failed_24h":        int(failed_24h_row or 0),
+            "next_run":          next_cron,
+        },
+    }
 
 
 @app.get("/api/etl/")
