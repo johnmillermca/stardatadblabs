@@ -46,7 +46,7 @@ a:hover{color:#163BA6}
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z"/></svg>
       Home
     </a>
-    <a class="nav" href="#">
+    <a class="nav" href="https://stardata.stardatadb.com">
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="5" r="2"/><circle cx="18" cy="19" r="2"/><path d="M6 7v4a4 4 0 0 0 4 4h4a4 4 0 0 1 4 2"/></svg>
       ETL Studio
     </a>
@@ -153,11 +153,11 @@ a:hover{color:#163BA6}
         </div>
         <span style="font:400 14px/1.5 Inter,sans-serif;color:#3A414D">Flink and SQLMesh canvases, CDC, schedules and document sources.</span>
         <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;padding:14px 0;border-top:1px solid #EEF1F5;border-bottom:1px solid #EEF1F5">
-          <div style="display:flex;flex-direction:column;gap:4px"><span class="mval">—</span><span class="mlabel">Pipelines running</span></div>
-          <div style="display:flex;flex-direction:column;gap:4px"><span class="mval">—</span><span class="mlabel">Failed runs (24h)</span></div>
-          <div style="display:flex;flex-direction:column;gap:4px"><span class="mval">—</span><span class="mlabel">Next run</span></div>
+          <div style="display:flex;flex-direction:column;gap:4px"><span class="mval" id="etl-running">—</span><span class="mlabel">Pipelines running</span></div>
+          <div style="display:flex;flex-direction:column;gap:4px"><span class="mval" id="etl-failed">—</span><span class="mlabel">Failed runs (24h)</span></div>
+          <div style="display:flex;flex-direction:column;gap:4px"><span class="mval" id="etl-next">—</span><span class="mlabel">Next run</span></div>
         </div>
-        <div style="margin-top:auto"><a class="btnp" href="#">Open ETL Studio</a></div>
+        <div style="margin-top:auto"><a class="btnp" href="https://stardata.stardatadb.com">Open ETL Studio</a></div>
       </div>
 
       <!-- Documents -->
@@ -242,5 +242,23 @@ a:hover{color:#163BA6}
   </div>
 
 </main>
+
+<script>
+(function() {
+  fetch('https://stardata.stardatadb.com/api/etl/stats', { credentials: 'include' })
+    .then(function(r) { return r.ok ? r.json() : Promise.reject(r.status); })
+    .then(function(d) {
+      var s = d.summary || {};
+      var el = document.getElementById('etl-running');
+      var ef = document.getElementById('etl-failed');
+      var en = document.getElementById('etl-next');
+      if (el) el.textContent = s.pipelines_running != null ? s.pipelines_running : '—';
+      if (ef) ef.textContent = s.failed_24h != null ? s.failed_24h : '—';
+      if (en) en.textContent = s.next_run || '—';
+    })
+    .catch(function() { /* leave '—' placeholders on error */ });
+})();
+</script>
+
 </body>
 </html>
