@@ -40,8 +40,10 @@ async def query(db: str, stmt: str, limit: int = 10_000) -> dict[str, Any]:
     """
     Execute a SQL statement against Doris and return parsed result.
     Returns {"rows": [[...], ...], "meta": [{"name":..,"type":..}, ...]}
+    The nginx proxy strips /api/doris/ prefix, so we route via that path
+    so Basic auth gets injected by the proxy init container.
     """
-    url = f"{DORIS_BASE}/api/query/default_cluster/{db}"
+    url = f"{DORIS_BASE}/api/doris/api/query/default_cluster/{db}"
     payload = {"stmt": stmt, "limit": limit}
     log.debug("doris query db=%s stmt=%.300s", db, stmt)
     async with httpx.AsyncClient(timeout=TIMEOUT) as client:
