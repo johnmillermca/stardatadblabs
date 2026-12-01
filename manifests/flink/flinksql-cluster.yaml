@@ -114,6 +114,9 @@ spec:
                 mountPath: /opt/flink/ha
                 subPath: ha
           # ── SQL Gateway sidecar — starts the REST endpoint on port 8083 ───
+          # The Flink operator mounts the cluster config at /opt/flink/conf in
+          # flink-main-container only.  We share that volume explicitly here and
+          # also pass the required address option on the command line as a fallback.
           - name: sql-gateway
             image: 192.168.1.50:30500/apache/flink:2.0.0-java17-kafka
             imagePullPolicy: IfNotPresent
@@ -126,7 +129,9 @@ spec:
                   echo "Waiting for JobManager..."; sleep 3;
                 done
                 echo "JobManager ready — starting SQL Gateway"
-                exec /opt/flink/bin/sql-gateway.sh start-foreground
+                exec /opt/flink/bin/sql-gateway.sh start-foreground \
+                  -Dsql-gateway.endpoint.rest.address=0.0.0.0 \
+                  -Dsql-gateway.endpoint.rest.port=8083
             env:
               - name: FLINK_CONF_DIR
                 value: /opt/flink/conf
