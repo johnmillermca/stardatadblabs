@@ -96,10 +96,14 @@ main{overflow:hidden;display:flex;flex-direction:column;height:100vh}
   font-size:14px;line-height:1;color:#9aa3b2;
   opacity:0;transition:opacity .15s,border-color .15s,background .15s,color .15s;
   pointer-events:none;
+  cursor:crosshair;
 }
 .cnode:hover .port-out,.cnode.sel .port-out{opacity:1;pointer-events:auto;}
-.port-out:hover{border-color:var(--acc);background:var(--acc);color:#fff;}
+.port-out:hover,.port-out.dragging{border-color:var(--acc);background:var(--acc);color:#fff;}
 .cv-area.connecting .port-out{opacity:1;pointer-events:auto;}
+/* highlight port-in targets while dragging a connection */
+.cv-area.connecting .port-in{border-color:var(--acc);background:var(--acc-bg);transform:translateY(-50%) scale(1.4);}
+.cv-area.connecting .port-in:hover{background:var(--acc);border-color:var(--acc);}
 /* SIDE PANEL */
 .side-panel{width:280px;flex-shrink:0;border-left:1px solid var(--line);background:#fff;overflow-y:auto;padding:12px}
 .side-empty{color:var(--faint);text-align:center;padding-top:60px;font-size:13px}
@@ -1154,7 +1158,14 @@ function renderCanvas(){
       po.dataset.node=n.id; po.dataset.role='out';
       po.textContent='→';
       po.title='Drag to connect';
+      // Click still works as a fallback
       po.onclick=function(e){e.stopPropagation(); portClick(n.id,'out');};
+      // Drag-to-connect: mousedown starts, mousemove draws wire, mouseup on port-in completes
+      po.onmousedown=function(e){
+        e.stopPropagation(); e.preventDefault();
+        po.classList.add('dragging');
+        portDragStart(n.id);
+      };
       div.appendChild(po);
     }
     div.appendChild(bar); div.appendChild(inner);
@@ -1246,9 +1257,10 @@ function canvasClick(e){
 }
 
 // ═══════════════════════════════════════════════════════════════
-// CONNECT NODES
+// CONNECT NODES  (click-to-connect + drag-to-connect)
 // ═══════════════════════════════════════════════════════════════
-var _connectFrom=null, _mousePos=null;
+var _connectFrom=null, _mousePos=null, _portDragging=false;
+
 document.addEventListener('mousemove', function(e){
   if(_connectFrom){
     var cv=document.getElementById('cv'); var r=cv.getBoundingClientRect();
@@ -1258,17 +1270,46 @@ document.addEventListener('mousemove', function(e){
     renderEdges();
   }
 });
+
+// Called from port-out onmousedown — starts a drag connection
+function portDragStart(fromId){
+  _connectFrom=fromId; _mousePos=null; _portDragging=true;
+  document.getElementById('cv').classList.add('connecting');
+}
+
+// Global mouseup — completes or cancels a drag connection
+document.addEventListener('mouseup', function(e){
+  if(!_portDragging) return;
+  // Clear dragging state on the arrow button
+  document.querySelectorAll('.port-out.dragging').forEach(function(el){ el.classList.remove('dragging'); });
+  _portDragging=false;
+
+  // Check if we released over a port-in element
+  var target=e.target;
+  // Walk up a couple levels in case the event landed on a child
+  for(var i=0;i<3;i++){
+    if(!target) break;
+    if(target.classList && target.classList.contains('port-in')){
+      var toId=target.dataset.node;
+      if(toId) { portClick(toId,'in'); return; }
+    }
+    target=target.parentElement;
+  }
+  // Released on canvas — cancel
+  if(_connectFrom){ _connectFrom=null; _mousePos=null; renderEdges(); document.getElementById('cv').classList.remove('connecting'); }
+});
+
 function portClick(id, role){
   if(role==='out'){
     _connectFrom=id; _mousePos=null;
     document.getElementById('cv').classList.add('connecting');
-    toast('Click the input port of another block to connect, or click canvas to cancel');
+    toast('Click or drag to the input port ● of another block to connect');
   } else if(role==='in'){
-    if(!_connectFrom){ toast('Click an output port first'); return; }
-    if(_connectFrom===id){ _connectFrom=null; return; }
+    if(!_connectFrom){ toast('Click an output port → first'); return; }
+    if(_connectFrom===id){ _connectFrom=null; document.getElementById('cv').classList.remove('connecting'); return; }
     // check for existing
     var exists=edges.some(function(e){ return e.from===_connectFrom && e.to===id; });
-    if(exists){ toast('Already connected'); _connectFrom=null; return; }
+    if(exists){ toast('Already connected'); _connectFrom=null; document.getElementById('cv').classList.remove('connecting'); return; }
     // link rules
     var fromNode=nodes.find(function(n){return n.id===_connectFrom;});
     var toNode=nodes.find(function(n){return n.id===id;});
