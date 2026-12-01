@@ -956,18 +956,18 @@ The canvas **auto-restores** from `localStorage` on page load. It will be exactl
 
 After clicking **Submit**, the canvas resets. Navigate to **History** (left nav) — your submitted pipelines are listed with their state, reviewer and timestamp.
 
-A **Load** button (coming soon) will re-import the canvas JSON back into the editor. Until then:
+Each submitted pipeline has a **Load** button. Click it to restore that pipeline's full canvas (all blocks, connections and configuration) back into the editor as a new Draft. From there:
 
-1. Open `pipelines/<job-name>.json` from the git repository
-2. Paste into the browser console:
-   ```js
-   var s = /* paste JSON object here */;
-   nodes = s.nodes; edges = s.edges; nodeSeq = s.nodeSeq;
-   document.getElementById('job-name').value = s.jobName;
-   renderCanvas();
-   ```
-3. Make changes on the canvas
-4. Submit for review again — a new PR is created with version `n+1`
+1. Make any changes on the canvas
+2. Submit for review again — a new PR is created with version `n+1`
+
+> **Note:** Only pipelines submitted from this session onwards have canvas data stored locally. Older entries that were saved before this feature was added will not show a Load button. To restore those, open `pipelines/<job-name>.json` from the git repository and paste the following into the browser console:
+> ```js
+> var s = /* paste JSON object here */;
+> nodes = s.nodes; edges = s.edges; nodeSeq = s.nodeSeq;
+> document.getElementById('job-name').value = s.jobName;
+> renderCanvas();
+> ```
 
 ### Deploying a changed job
 

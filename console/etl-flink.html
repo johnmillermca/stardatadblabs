@@ -943,7 +943,10 @@ function saveSubmittedJob(name, reviewer, nodes, edges){
     submittedAt: new Date().toLocaleString(),
     nodeCount: nodes.length,
     edgeCount: edges.length,
-    state: 'In review'
+    state: 'In review',
+    nodes: JSON.parse(JSON.stringify(nodes)),
+    edges: JSON.parse(JSON.stringify(edges)),
+    nodeSeq: JSON.parse(JSON.stringify(nodeSeq))
   });
   try { localStorage.setItem(LS_SUBMITTED, JSON.stringify(jobs.slice(0,50))); } catch(e){}
 }
@@ -1925,6 +1928,7 @@ function doSubmit(){
   historyLog.unshift({time:new Date().toLocaleString(),ev:'Submitted for review — reviewer: '+reviewer,user:'you',type:'submit'});
   nodes=[]; edges=[]; selNode=null; nodeSeq={}; undoStack=[];
   jobState='Draft';
+  resetMonLoad();
   document.getElementById('job-name').value='new_pipeline';
   document.getElementById('job-state-chip').className='chip draft';
   document.getElementById('job-state-chip').textContent='Draft';
@@ -1980,66 +1984,119 @@ function doDeploy(){
 // MONITOR (page 16)
 // ═══════════════════════════════════════════════════════════════
 var _monInt=null;
+// Stable simulated busy% per node — randomised once, persisted in memory across re-renders
+var _monLoad={};
+function getMonLoad(id){
+  if(_monLoad[id]==null) _monLoad[id]=Math.floor(Math.random()*75)+5;
+  return _monLoad[id];
+}
+// Reset load map when canvas changes so new nodes get fresh values
+function resetMonLoad(){ _monLoad={}; }
+
 function buildMonitorCanvas(){
   var svg=document.getElementById('mon-svg'); if(!svg) return;
   svg.innerHTML='<defs><marker id="marr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10z" fill="#9aa3b2"/></marker></defs>';
-  var load={'src_orders':12,'flt_valid':24,'tgt_orders':61};
-  var colors={0:'#2b8a3e',30:'#e67700',70:'#c92a2a'};
+
   function loadColor(pct){ return pct<30?'#ebfbee':pct<70?'#fff9db':'#fff0f0'; }
   function loadBorder(pct){ return pct<30?'#2b8a3e':pct<70?'#e67700':'#c92a2a'; }
-  var monNodes=[{id:'src_orders',x:40,y:95},{id:'flt_valid',x:240,y:95},{id:'tgt_orders',x:440,y:95}];
-  var monEdges=[{from:'src_orders',to:'flt_valid'},{from:'flt_valid',to:'tgt_orders'}];
-  // draw edges
-  monEdges.forEach(function(e){
-    var fn=monNodes.find(function(n){return n.id===e.from;});
-    var tn=monNodes.find(function(n){return n.id===e.to;});
-    if(!fn||!tn) return;
-    var x1=fn.x+148,y1=fn.y+30,x2=tn.x,y2=tn.y+30;
+
+  // ── Empty canvas state ──────────────────────────────────────────
+  if(!nodes.length){
+    var msg=document.createElementNS('http://www.w3.org/2000/svg','text');
+    msg.setAttribute('x','50%'); msg.setAttribute('y','50%');
+    msg.setAttribute('text-anchor','middle'); msg.setAttribute('dominant-baseline','middle');
+    msg.setAttribute('font-size','13'); msg.setAttribute('fill','#8a93a3');
+    msg.textContent='No pipeline on canvas — build one in Design view first.';
+    svg.appendChild(msg);
+    // button states
+    var sb=document.getElementById('mon-start-btn'), stb=document.getElementById('mon-stop-btn'), rb=document.getElementById('mon-restart-btn');
+    if(sb) sb.disabled=true; if(stb) stb.disabled=true; if(rb) rb.disabled=true;
+    return;
+  }
+
+  // ── Topological layout: assign column (depth) to each node ─────
+  // depth = longest path from any source to this node
+  var depth={};
+  function computeDepth(id, visited){
+    if(visited[id]) return depth[id]||0;
+    visited[id]=true;
+    var ups=edges.filter(function(e){return e.to===id;}).map(function(e){return e.from;});
+    if(!ups.length){ depth[id]=0; return 0; }
+    var maxUp=Math.max.apply(null, ups.map(function(uid){ return computeDepth(uid,visited); }));
+    depth[id]=maxUp+1;
+    return depth[id];
+  }
+  var visited={};
+  nodes.forEach(function(n){ computeDepth(n.id, visited); });
+
+  // Group nodes by column, sort within column by canvas Y position
+  var cols={};
+  nodes.forEach(function(n){
+    var c=depth[n.id]||0;
+    if(!cols[c]) cols[c]=[];
+    cols[c].push(n);
+  });
+  Object.keys(cols).forEach(function(c){
+    cols[c].sort(function(a,b){ return a.y-b.y; });
+  });
+
+  // Assign SVG coordinates
+  var NODE_W=152, NODE_H=58, COL_GAP=48, ROW_GAP=18, PAD_X=24, PAD_Y=20;
+  var colKeys=Object.keys(cols).map(Number).sort(function(a,b){return a-b;});
+  var pos={};  // id → {x,y}
+  var totalW=0;
+  colKeys.forEach(function(c,ci){
+    var colX=PAD_X + ci*(NODE_W+COL_GAP);
+    totalW=colX+NODE_W;
+    cols[c].forEach(function(n,ri){
+      pos[n.id]={ x:colX, y:PAD_Y + ri*(NODE_H+ROW_GAP) };
+    });
+  });
+  var maxRows=Math.max.apply(null, colKeys.map(function(c){return cols[c].length;}));
+  var totalH=PAD_Y*2 + maxRows*(NODE_H+ROW_GAP);
+  svg.setAttribute('viewBox','0 0 '+(totalW+PAD_X)+' '+Math.max(totalH,120));
+
+  // ── Draw edges ──────────────────────────────────────────────────
+  edges.forEach(function(e){
+    var fp=pos[e.from], tp=pos[e.to]; if(!fp||!tp) return;
+    var x1=fp.x+NODE_W, y1=fp.y+NODE_H/2, x2=tp.x, y2=tp.y+NODE_H/2;
     var p=document.createElementNS('http://www.w3.org/2000/svg','path');
-    p.setAttribute('d','M'+x1+' '+y1+' C'+((x1+x2)/2)+' '+y1+','+((x1+x2)/2)+' '+y2+','+x2+' '+y2);
-    p.setAttribute('fill','none'); p.setAttribute('stroke','#9aa3b2'); p.setAttribute('stroke-width','1.5'); p.setAttribute('marker-end','url(#marr)');
+    var mx=(x1+x2)/2;
+    p.setAttribute('d','M'+x1+' '+y1+' C'+mx+' '+y1+','+mx+' '+y2+','+x2+' '+y2);
+    p.setAttribute('fill','none'); p.setAttribute('stroke','#9aa3b2');
+    p.setAttribute('stroke-width','1.5'); p.setAttribute('marker-end','url(#marr)');
     svg.appendChild(p);
   });
-  // draw nodes
-  monNodes.forEach(function(mn){
-    var nn=nodes.find(function(x){return x.id===mn.id;});
-    var pct=load[mn.id]||Math.floor(Math.random()*80);
+
+  // ── Draw nodes ──────────────────────────────────────────────────
+  nodes.forEach(function(n){
+    var p=pos[n.id]; if(!p) return;
+    var pct=getMonLoad(n.id);
     var g=document.createElementNS('http://www.w3.org/2000/svg','g');
     g.style.cursor='pointer';
-    g.onclick=(function(id,p){ return function(){showMonDetail(id,p);}; })(mn.id,pct);
+    g.onclick=(function(id,pc){ return function(){showMonDetail(id,pc);}; })(n.id,pct);
     var rect=document.createElementNS('http://www.w3.org/2000/svg','rect');
-    rect.setAttribute('x',mn.x); rect.setAttribute('y',mn.y); rect.setAttribute('width',148); rect.setAttribute('height',58);
-    rect.setAttribute('rx',8); rect.setAttribute('fill',loadColor(pct)); rect.setAttribute('stroke',loadBorder(pct)); rect.setAttribute('stroke-width','1.8');
+    rect.setAttribute('x',p.x); rect.setAttribute('y',p.y);
+    rect.setAttribute('width',NODE_W); rect.setAttribute('height',NODE_H);
+    rect.setAttribute('rx',8); rect.setAttribute('fill',loadColor(pct));
+    rect.setAttribute('stroke',loadBorder(pct)); rect.setAttribute('stroke-width','1.8');
     var bar=document.createElementNS('http://www.w3.org/2000/svg','rect');
-    bar.setAttribute('x',mn.x); bar.setAttribute('y',mn.y); bar.setAttribute('width',4); bar.setAttribute('height',58);
-    bar.setAttribute('rx',3); bar.setAttribute('fill',NODE_COLORS[(nn&&nn.type)||'filter']||'#8a93a3');
-    var t1=document.createElementNS('http://www.w3.org/2000/svg','text');
-    t1.setAttribute('x',mn.x+12); t1.setAttribute('y',mn.y+22); t1.setAttribute('font-size',12); t1.setAttribute('font-weight','700'); t1.setAttribute('fill',loadBorder(pct)); t1.textContent=mn.id;
-    var t2=document.createElementNS('http://www.w3.org/2000/svg','text');
-    t2.setAttribute('x',mn.x+12); t2.setAttribute('y',mn.y+38); t2.setAttribute('font-size',10.5); t2.setAttribute('fill','#5d6676'); t2.textContent='busy: '+pct+'%'+(pct>60?' ⚠':'');
-    g.appendChild(rect); g.appendChild(bar); g.appendChild(t1); g.appendChild(t2); svg.appendChild(g);
-  });
-  // also add any other canvas nodes not in the predefined list
-  nodes.forEach(function(n,i){
-    if(monNodes.some(function(m){return m.id===n.id;})) return;
-    var x=40+((i%4)*180), y=170;
-    var pct=Math.floor(Math.random()*50)+5;
-    var g=document.createElementNS('http://www.w3.org/2000/svg','g');
-    g.style.cursor='pointer';
-    g.onclick=(function(id,p){ return function(){showMonDetail(id,p);}; })(n.id,pct);
-    var rect=document.createElementNS('http://www.w3.org/2000/svg','rect');
-    rect.setAttribute('x',x); rect.setAttribute('y',y); rect.setAttribute('width',148); rect.setAttribute('height',58);
-    rect.setAttribute('rx',8); rect.setAttribute('fill','#fff'); rect.setAttribute('stroke',pct>60?'#c92a2a':'#c4ccd8'); rect.setAttribute('stroke-width','1.5');
-    var bar=document.createElementNS('http://www.w3.org/2000/svg','rect');
-    bar.setAttribute('x',x); bar.setAttribute('y',y); bar.setAttribute('width',4); bar.setAttribute('height',58);
+    bar.setAttribute('x',p.x); bar.setAttribute('y',p.y);
+    bar.setAttribute('width',4); bar.setAttribute('height',NODE_H);
     bar.setAttribute('rx',3); bar.setAttribute('fill',NODE_COLORS[n.type]||'#8a93a3');
     var t1=document.createElementNS('http://www.w3.org/2000/svg','text');
-    t1.setAttribute('x',x+12); t1.setAttribute('y',y+22); t1.setAttribute('font-size',12); t1.setAttribute('font-weight','700'); t1.setAttribute('fill','#1d2330'); t1.textContent=n.id;
+    t1.setAttribute('x',p.x+12); t1.setAttribute('y',p.y+22);
+    t1.setAttribute('font-size',12); t1.setAttribute('font-weight','700');
+    t1.setAttribute('fill',loadBorder(pct)); t1.textContent=n.id;
     var t2=document.createElementNS('http://www.w3.org/2000/svg','text');
-    t2.setAttribute('x',x+12); t2.setAttribute('y',y+38); t2.setAttribute('font-size',10.5); t2.setAttribute('fill','#5d6676'); t2.textContent='busy: '+pct+'%';
-    g.appendChild(rect); g.appendChild(bar); g.appendChild(t1); g.appendChild(t2); svg.appendChild(g);
+    t2.setAttribute('x',p.x+12); t2.setAttribute('y',p.y+40);
+    t2.setAttribute('font-size',10.5); t2.setAttribute('fill','#5d6676');
+    t2.textContent='busy: '+pct+'%'+(pct>60?' ⚠':'');
+    g.appendChild(rect); g.appendChild(bar); g.appendChild(t1); g.appendChild(t2);
+    svg.appendChild(g);
   });
-  // live KPI ticker
+
+  // ── Live KPI ticker ─────────────────────────────────────────────
   if(_monInt) clearInterval(_monInt);
   if(jobState==='Running'){
     _monInt=setInterval(function(){
@@ -2048,7 +2105,8 @@ function buildMonitorCanvas(){
       var c=document.getElementById('kpi-ckpt'); if(c) c.textContent=Math.floor(Math.random()*30+10)+' s';
     },3000);
   }
-  // enable/disable start/stop buttons
+
+  // ── Enable/disable start/stop/restart ───────────────────────────
   var sb=document.getElementById('mon-start-btn'), stb=document.getElementById('mon-stop-btn'), rb=document.getElementById('mon-restart-btn');
   if(sb) sb.disabled=(jobState==='Running');
   if(stb) stb.disabled=(jobState!=='Running');
@@ -2093,16 +2151,23 @@ function buildHistory(){
   var submitted=getSubmittedJobs();
   if(submitted.length){
     html+='<div style="font-size:11px;font-weight:700;color:var(--faint);text-transform:uppercase;letter-spacing:.06em;margin-bottom:8px">Submitted pipelines</div>';
-    html+=submitted.map(function(j){
+    html+=submitted.map(function(j,idx){
       var stateCol=j.state==='In review'?'var(--acc)':j.state==='Approved'?'#6741d9':j.state==='Running'?'var(--ok)':'var(--mute)';
+      var hasCanvas=!!(j.nodes&&j.nodes.length);
+      var loadBtn=hasCanvas
+        ?'<button class="btn" style="font-size:11.5px;padding:3px 10px" onclick="loadJob('+idx+')">Load</button>'
+        :'<button class="btn" style="font-size:11.5px;padding:3px 10px;opacity:.4;cursor:not-allowed" disabled title="Canvas data not available — submitted before Load was supported. Use git repo JSON to restore.">Load</button>';
       return '<div class="hist-row" style="align-items:center">'
         +'<div style="flex:1">'
           +'<span class="hist-ev" style="font-size:13px">📤 '+j.name+'</span>'
           +'<div style="font-size:12px;color:var(--mute);margin-top:2px">'+j.nodeCount+' blocks · '+j.edgeCount+' connections · reviewer: '+j.reviewer+'</div>'
         +'</div>'
-        +'<div style="text-align:right;flex-shrink:0">'
-          +'<div style="font-size:12px;font-weight:700;color:'+stateCol+'">'+j.state+'</div>'
-          +'<div class="hist-time" style="margin-top:2px">'+j.submittedAt+'</div>'
+        +'<div style="display:flex;align-items:center;gap:10px;flex-shrink:0">'
+          +loadBtn
+          +'<div style="text-align:right">'
+            +'<div style="font-size:12px;font-weight:700;color:'+stateCol+'">'+j.state+'</div>'
+            +'<div class="hist-time" style="margin-top:2px">'+j.submittedAt+'</div>'
+          +'</div>'
         +'</div>'
       +'</div>';
     }).join('');
@@ -2139,6 +2204,25 @@ function showDiff(){
     '+  SELECT customer_id, COUNT(*) FROM `flt_valid` GROUP BY customer_id;'
   ].join('\n');
   toast('Showing SQL diff: version 6 → 7');
+}
+function loadJob(idx){
+  var jobs=getSubmittedJobs();
+  var j=jobs[idx];
+  if(!j||!j.nodes) { toast('No canvas data saved for this pipeline'); return; }
+  // Restore canvas state
+  nodes    = JSON.parse(JSON.stringify(j.nodes));
+  edges    = JSON.parse(JSON.stringify(j.edges||[]));
+  nodeSeq  = JSON.parse(JSON.stringify(j.nodeSeq||{}));
+  document.getElementById('job-name').value = j.name;
+  jobState = 'Draft';
+  selNode  = null;
+  undoStack = [];
+  resetMonLoad();
+  syncNames();
+  saveState();
+  renderCanvas();
+  showPage('canvas');
+  toast('Loaded "'+j.name+'" onto canvas — '+j.nodes.length+' blocks restored');
 }
 function restoreVersion(){
   toast('Version 6 restored as new draft');
