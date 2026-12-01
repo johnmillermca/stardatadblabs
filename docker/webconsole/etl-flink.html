@@ -1158,13 +1158,44 @@ function renderCanvas(){
       po.dataset.node=n.id; po.dataset.role='out';
       po.textContent='→';
       po.title='Drag to connect';
-      // Click still works as a fallback
-      po.onclick=function(e){e.stopPropagation(); portClick(n.id,'out');};
-      // Drag-to-connect: mousedown starts, mousemove draws wire, mouseup on port-in completes
+      // Unified pointer handler: mousedown starts drag; if mouse never moves it acts as a click.
       po.onmousedown=function(e){
         e.stopPropagation(); e.preventDefault();
+        var moved=false;
+        var startX=e.clientX, startY=e.clientY;
         po.classList.add('dragging');
         portDragStart(n.id);
+        function onMove(ev){
+          if(Math.abs(ev.clientX-startX)>3||Math.abs(ev.clientY-startY)>3) moved=true;
+        }
+        function onUp(ev){
+          document.removeEventListener('mousemove',onMove);
+          document.removeEventListener('mouseup',onUp);
+          po.classList.remove('dragging');
+          if(!moved){
+            // treated as click — stay in connect mode (wire follows cursor)
+            _portDragging=false;
+            return;
+          }
+          // drag release: check target
+          _portDragging=false;
+          document.querySelectorAll('.port-out.dragging').forEach(function(el){el.classList.remove('dragging');});
+          var target=ev.target;
+          for(var i=0;i<4;i++){
+            if(!target) break;
+            if(target.classList && target.classList.contains('port-in')){
+              var toId=target.dataset.node;
+              if(toId){ portClick(toId,'in'); return; }
+            }
+            target=target.parentElement;
+          }
+          // released on empty canvas — cancel
+          _connectFrom=null; _mousePos=null;
+          renderEdges();
+          document.getElementById('cv').classList.remove('connecting');
+        }
+        document.addEventListener('mousemove',onMove);
+        document.addEventListener('mouseup',onUp);
       };
       div.appendChild(po);
     }
@@ -1276,28 +1307,6 @@ function portDragStart(fromId){
   _connectFrom=fromId; _mousePos=null; _portDragging=true;
   document.getElementById('cv').classList.add('connecting');
 }
-
-// Global mouseup — completes or cancels a drag connection
-document.addEventListener('mouseup', function(e){
-  if(!_portDragging) return;
-  // Clear dragging state on the arrow button
-  document.querySelectorAll('.port-out.dragging').forEach(function(el){ el.classList.remove('dragging'); });
-  _portDragging=false;
-
-  // Check if we released over a port-in element
-  var target=e.target;
-  // Walk up a couple levels in case the event landed on a child
-  for(var i=0;i<3;i++){
-    if(!target) break;
-    if(target.classList && target.classList.contains('port-in')){
-      var toId=target.dataset.node;
-      if(toId) { portClick(toId,'in'); return; }
-    }
-    target=target.parentElement;
-  }
-  // Released on canvas — cancel
-  if(_connectFrom){ _connectFrom=null; _mousePos=null; renderEdges(); document.getElementById('cv').classList.remove('connecting'); }
-});
 
 function portClick(id, role){
   if(role==='out'){
