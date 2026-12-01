@@ -266,10 +266,13 @@ async def list_jobs() -> list[dict]:
 # High-level pipeline submission
 # ─────────────────────────────────────────────────────────────
 
-async def submit_sql_pipeline(statements: list[str]) -> list[str]:
+async def submit_sql_pipeline(statements: list[str]) -> tuple[str, list[str]]:
     """
-    Open a session, execute all DDL statements, submit all INSERT statements,
-    close session.  Returns list of Flink job IDs (one per INSERT).
+    Open a session, execute all DDL statements, submit all INSERT statements.
+    Does NOT close the session on success — the session must stay open for the
+    lifetime of the streaming jobs inside it.
+    Returns (session_handle, job_ids).
+    On failure the session is closed and the exception is re-raised.
     """
     sid = await open_session()
     job_ids: list[str] = []
@@ -287,7 +290,8 @@ async def submit_sql_pipeline(statements: list[str]) -> list[str]:
             log.info("Submitting INSERT: %s", ins[:120])
             _, job_id = await submit_insert(sid, ins)
             job_ids.append(job_id)
-    finally:
+    except Exception:
         await close_session(sid)
+        raise
 
-    return job_ids
+    return sid, job_ids

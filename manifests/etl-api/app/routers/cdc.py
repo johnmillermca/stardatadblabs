@@ -326,11 +326,12 @@ async def start_pipeline(
     await session.commit()
 
     try:
-        job_ids = await fc.submit_sql_pipeline(statements)
+        session_handle, job_ids = await fc.submit_sql_pipeline(statements)
         p.flink_job_ids_json = json.dumps(job_ids)
+        p.flink_session_handle = session_handle
         p.status = "running"
         p.error_msg = None
-        log.info("CDC pipeline %d started, job_ids=%s", pipeline_id, job_ids)
+        log.info("CDC pipeline %d started, session=%s job_ids=%s", pipeline_id, session_handle, job_ids)
     except Exception as exc:
         log.error("CDC pipeline %d start failed: %s", pipeline_id, exc)
         p.status = "error"
@@ -353,13 +354,22 @@ async def stop_pipeline(
 ) -> CdcPipelineOut:
     """Cancel all Flink jobs for this pipeline."""
     p = await _get_or_404(session, pipeline_id)
-    job_ids = json.loads(p.flink_job_ids_json or "[]")
     errors: list[str] = []
-    for jid in job_ids:
+    # Closing the SQL Gateway session cancels all jobs inside it
+    if p.flink_session_handle:
         try:
-            await fc.cancel_job(jid)
+            await fc.close_session(p.flink_session_handle)
+            p.flink_session_handle = None
         except Exception as exc:
-            errors.append(f"{jid}: {exc}")
+            errors.append(f"session {p.flink_session_handle}: {exc}")
+    else:
+        # Fallback: cancel individual jobs via REST if session handle is unknown
+        job_ids = json.loads(p.flink_job_ids_json or "[]")
+        for jid in job_ids:
+            try:
+                await fc.cancel_job(jid)
+            except Exception as exc:
+                errors.append(f"{jid}: {exc}")
     p.status = "stopped"
     p.error_msg = "; ".join(errors) if errors else None
     p.updated_at = datetime.utcnow()
