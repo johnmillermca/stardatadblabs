@@ -1,7 +1,7 @@
 """
 Flink SQL Gateway REST client.
 Service: flinksql-gateway.flink.svc.cluster.local:8083
-API version: v2 (Flink 2.0 SQL Gateway REST API)
+API version: v3 (Flink 2.0 SQL Gateway REST API — sessions at /v3/sessions)
 """
 from __future__ import annotations
 
@@ -37,7 +37,7 @@ class FlinkError(Exception):
 
 async def open_session(session_name: str = "etl-api") -> str:
     """Open a SQL Gateway session, return session_handle."""
-    url = f"{FLINK_GATEWAY}/v2/sessions"
+    url = f"{FLINK_GATEWAY}/v3/sessions"
     payload = {"sessionName": session_name, "properties": {}}
     async with httpx.AsyncClient(timeout=TIMEOUT) as client:
         r = await client.post(url, json=payload)
@@ -52,7 +52,7 @@ async def open_session(session_name: str = "etl-api") -> str:
 
 async def close_session(session_handle: str) -> None:
     """Close a SQL Gateway session."""
-    url = f"{FLINK_GATEWAY}/v2/sessions/{session_handle}"
+    url = f"{FLINK_GATEWAY}/v3/sessions/{session_handle}"
     try:
         async with httpx.AsyncClient(timeout=TIMEOUT) as client:
             await client.delete(url)
@@ -70,7 +70,7 @@ async def execute_statement(session_handle: str, statement: str) -> str:
     Submit a SQL statement to an open session.
     Returns operation_handle.
     """
-    url = f"{FLINK_GATEWAY}/v2/sessions/{session_handle}/statements"
+    url = f"{FLINK_GATEWAY}/v3/sessions/{session_handle}/statements"
     payload = {"statement": statement}
     async with httpx.AsyncClient(timeout=TIMEOUT) as client:
         r = await client.post(url, json=payload)
@@ -88,7 +88,7 @@ async def wait_for_operation(session_handle: str, operation_handle: str) -> str:
     Poll operation status until FINISHED, RUNNING, or FAILED.
     Returns final status string.
     """
-    url = f"{FLINK_GATEWAY}/v2/sessions/{session_handle}/operations/{operation_handle}/status"
+    url = f"{FLINK_GATEWAY}/v3/sessions/{session_handle}/operations/{operation_handle}/status"
     for _ in range(POLL_MAX):
         async with httpx.AsyncClient(timeout=TIMEOUT) as client:
             r = await client.get(url)
@@ -103,7 +103,7 @@ async def wait_for_operation(session_handle: str, operation_handle: str) -> str:
 
 async def fetch_result(session_handle: str, operation_handle: str) -> dict:
     """Fetch the first page of results for a finished operation."""
-    url = f"{FLINK_GATEWAY}/v2/sessions/{session_handle}/operations/{operation_handle}/result/0"
+    url = f"{FLINK_GATEWAY}/v3/sessions/{session_handle}/operations/{operation_handle}/result/0"
     async with httpx.AsyncClient(timeout=TIMEOUT) as client:
         r = await client.get(url)
     r.raise_for_status()
