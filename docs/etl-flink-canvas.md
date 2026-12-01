@@ -7,17 +7,21 @@
 ## Contents
 
 1. [Canvas Basics](#canvas-basics)
-2. [Use Cases](#use-cases)
-   - [UC-1 Mirror a CDC table into Doris (simplest possible pipeline)](#uc-1-mirror-a-cdc-table-into-doris)
-   - [UC-2 Clean and validate orders before landing](#uc-2-clean-and-validate-orders-before-landing)
-   - [UC-3 Enrich orders with customer name and email](#uc-3-enrich-orders-with-customer-name-and-email)
-   - [UC-4 Per-minute revenue dashboard](#uc-4-per-minute-revenue-dashboard)
-   - [UC-5 Top-5 customers by spend (live leaderboard)](#uc-5-top-5-customers-by-spend-live-leaderboard)
-   - [UC-6 Order + payment reconciliation](#uc-6-order--payment-reconciliation)
-   - [UC-7 7-day moving average order value per customer](#uc-7-7-day-moving-average-order-value-per-customer)
-   - [UC-8 Multi-source union audit log](#uc-8-multi-source-union-audit-log)
-   - [UC-9 PII masking with a UDF](#uc-9-pii-masking-with-a-udf)
+2. [Use Cases](#use-cases) — all 30 ETL blocks covered across 14 scenarios
+   - [UC-1  Mirror a CDC table into Doris](#uc-1-mirror-a-cdc-table-into-doris)
+   - [UC-2  Clean and validate orders before landing](#uc-2-clean-and-validate-orders-before-landing)
+   - [UC-3  Enrich orders with customer name and email](#uc-3-enrich-orders-with-customer-name-and-email)
+   - [UC-4  Per-minute revenue dashboard](#uc-4-per-minute-revenue-dashboard)
+   - [UC-5  Top-5 customers by spend (live leaderboard)](#uc-5-top-5-customers-by-spend-live-leaderboard)
+   - [UC-6  Order + payment reconciliation](#uc-6-order--payment-reconciliation)
+   - [UC-7  7-day moving average order value per customer](#uc-7-7-day-moving-average-order-value-per-customer)
+   - [UC-8  Multi-source union audit log](#uc-8-multi-source-union-audit-log)
+   - [UC-9  PII masking with a UDF](#uc-9-pii-masking-with-a-udf)
    - [UC-10 Landing files from S3 into Doris](#uc-10-landing-files-from-s3-into-doris)
+   - [UC-11 Load testing + windowed top-N + windowed dedup](#uc-11-load-testing--windowed-top-n--windowed-dedup)
+   - [UC-12 Flatten product tags + fraud pattern detection](#uc-12-flatten-product-tags--fraud-pattern-detection)
+   - [UC-13 Exchange-rate enrichment and cross-stream joins](#uc-13-exchange-rate-enrichment-and-cross-stream-joins)
+   - [UC-14 Product embeddings for semantic search (AI pipeline)](#uc-14-product-embeddings-for-semantic-search-ai-pipeline)
 3. [How a Job is Submitted](#how-a-job-is-submitted)
 4. [Opening and Editing an Existing Job](#opening-and-editing-an-existing-job)
 5. [Lifecycle Reference](#lifecycle-reference)
@@ -517,6 +521,367 @@ has_amount: value IS NOT NULL AND value > 0
 ```
 
 **Target:** Doris **Append** — file landing is insert-only. Use Upsert only if the files contain updates to existing records with a stable key.
+
+---
+
+### UC-11 PostgreSQL CDC — customer churn early warning
+
+**Goal:** Stream customer updates from PostgreSQL, detect customers who have not placed an order in 30 days using a Stream Join with TTL, and write flagged customers to a Doris churn-watch table.
+
+**When to use:** Churn prediction feeds, CRM alerting, marketing suppression lists.
+
+**Blocks introduced:** `PostgreSQL CDC Source`, `Stream Join`, `Catalog Source`, `Window Dedup`
+
+**Canvas:**
+```
+[CDC Source: PG CUSTOMERS]  ─┐
+                               └──► [Stream Join: left join orders, 30-day TTL]
+[CDC Source: PG ORDERS]     ─┘        └──► [Filter: last_order IS NULL]
+                                              └──► [Window Dedup: 1h, key=CUSTOMER_ID, keep last]
+                                                     └──► [Doris Upsert: ODS_CACHING.churn_watch]
+```
+
+**Configuration:**
+
+**CDC Source — Customers (PostgreSQL):**
+| Field | Value |
+|-------|-------|
+| Database type | `PostgreSQL` |
+| Connection | `pg_cache_testing` |
+| Table | `CACHE_TESTING.CUSTOMERS` |
+| Primary key | `CUSTOMER_ID` |
+| Event time | `CREATED_AT`, watermark `5 s` |
+
+**CDC Source — Orders (PostgreSQL):**
+| Field | Value |
+|-------|-------|
+| Database type | `PostgreSQL` |
+| Connection | `pg_cache_testing` |
+| Table | `CACHE_TESTING.ORDERS` |
+| Primary key | `ORDER_ID` |
+| Event time | `ORDER_DATE`, watermark `5 s` |
+
+**Stream Join block:**
+| Field | Value |
+|-------|-------|
+| Join type | `LEFT` |
+| Condition | `left.CUSTOMER_ID = right.CUSTOMER_ID` |
+| State retention | `30 days` |
+
+A LEFT join keeps all customers even when there is no matching order. `right.ORDER_ID` will be `NULL` for customers with no orders in the state window.
+
+**Filter block** — Keep rows where:
+```sql
+right.ORDER_ID IS NULL
+```
+This keeps only customers with no order activity in the last 30 days.
+
+**Window Dedup block** — deduplicate within a 1-hour window so the same customer is not written repeatedly:
+| Field | Value |
+|-------|-------|
+| Window size | `1 hour` |
+| Key | `CUSTOMER_ID` |
+| Keep | `Last row` |
+
+**Target:** Doris **Upsert** — keyed on `CUSTOMER_ID` so each customer has exactly one row in the churn-watch table.
+
+> **PostgreSQL vs Oracle CDC:** PostgreSQL uses logical replication (`pgoutput` or `decoderbufs`) instead of Oracle LogMiner. The connector is `postgres-cdc`. Watermark and event-time configuration are identical in the canvas — only the connection dropdown changes.
+
+---
+
+### UC-12 MongoDB CDC — product catalog sync + tag expansion
+
+**Goal:** Stream product changes from MongoDB, flatten the `tags` array field into individual rows using Unnest, then write expanded rows to Doris for tag-based search indexing.
+
+**When to use:** Any document store with array/nested fields that need to be normalised into a relational table.
+
+**Blocks introduced:** `MongoDB CDC Source`, `Unnest`, `Pattern`
+
+**Canvas:**
+```
+[CDC Source: MongoDB PRODUCTS]
+  └──► [Filter: STATUS = 'ACTIVE']
+         └──► [Unnest: tags array → tag]
+                └──► [Doris Append: ODS_CACHING.product_tags]
+```
+
+**Configuration:**
+
+**CDC Source — Products (MongoDB):**
+| Field | Value |
+|-------|-------|
+| Database type | `MongoDB` |
+| Connection | `mongo_cache_testing` |
+| Table | `cache_testing.products` |
+| Primary key | `PRODUCT_ID` |
+| Event time | `UPDATED_AT`, watermark `5 s` |
+
+> MongoDB CDC uses the `mongodb-cdc` connector which reads from the MongoDB oplog/change stream. The canvas handles this automatically when you select MongoDB as the database type.
+
+**Unnest block:**
+| Field | Value |
+|-------|-------|
+| Array column | `tags` |
+| Output column name | `tag` |
+
+Unnest applies `CROSS JOIN UNNEST(tags)` — each product row is multiplied by the number of tags. A product with 3 tags produces 3 rows, each with one `tag` value.
+
+**Generated SQL (key part):**
+```sql
+CREATE VIEW `unn_1` AS
+SELECT p.PRODUCT_ID, p.NAME, p.CATEGORY, p.PRICE, tag
+FROM `flt_1` AS p
+CROSS JOIN UNNEST(p.tags) AS t(tag);
+```
+
+**Result in Doris:**
+| PRODUCT_ID | NAME | CATEGORY | tag |
+|------------|------|----------|-----|
+| 101 | Laptop Pro | Electronics | wireless |
+| 101 | Laptop Pro | Electronics | ultrabook |
+| 101 | Laptop Pro | Electronics | 4k-display |
+
+---
+
+**Bonus: add Pattern detection for rapid price changes**
+
+Extend the same pipeline to detect products whose price drops more than 20% twice within 10 minutes — a signal for a pricing mistake:
+
+```
+[CDC Source: MongoDB PRODUCTS]
+  └──► [Pattern: detect double price-drop within 10 min]
+         └──► [Doris Append: ODS_CACHING.price_anomalies]
+```
+
+**Pattern block** — MATCH_RECOGNIZE SQL:
+```sql
+MATCH_RECOGNIZE (
+  PARTITION BY PRODUCT_ID
+  ORDER BY UPDATED_AT
+  MEASURES
+    FIRST(A.PRICE) AS original_price,
+    LAST(B.PRICE)  AS final_price,
+    A.UPDATED_AT   AS first_drop_at,
+    B.UPDATED_AT   AS second_drop_at
+  ONE ROW PER MATCH
+  AFTER MATCH SKIP TO NEXT ROW
+  PATTERN (A B+)
+  WITHIN INTERVAL '10' MINUTES
+  DEFINE
+    A AS PRICE < PREV(PRICE) * 0.8,
+    B AS PRICE < PREV(PRICE) * 0.8
+)
+```
+
+> **Pattern requires insert-only input.** MongoDB CDC is an updating stream — add a **Deduplicate** block (key: `PRODUCT_ID`, keep: Last row) before the Pattern block.
+
+---
+
+### UC-13 Exchange-rate enrichment and cross-stream joins
+
+**Goal:** Convert all order amounts to USD using a live exchange-rate dimension table (Temporal Join), then join orders and payments from different databases (PostgreSQL orders + Oracle payments) using a Window Join to match within the same 5-minute processing window.
+
+**When to use:** Multi-database pipelines, currency normalisation, cross-system event correlation.
+
+**Blocks introduced:** `Temporal Join`, `Window Join`, `Catalog Source`, `Test Data`
+
+#### Part A — Currency conversion with Temporal Join
+
+```
+[CDC Source: Oracle ORDERS]
+  └──► [Temporal Join: ODS_CACHING.fx_rates at ORDER_DATE]
+         └──► [Custom SQL: compute usd_amount]
+                └──► [Doris Upsert: ODS_CACHING.orders_usd]
+```
+
+**Temporal Join block:**
+| Field | Value |
+|-------|-------|
+| Dimension table | `ODS_CACHING.fx_rates` |
+| Join key | `PAYMENT_METHOD = currency` |
+| Left event-time | `ORDER_DATE` |
+
+The Temporal Join looks up the exchange rate that was **valid at the exact moment the order was placed** — not the current rate. If the USD/EUR rate was 1.08 at 14:00 when the order was placed but changed to 1.10 by the time Flink processes it at 14:03, the order gets 1.08 (correct).
+
+**Custom SQL block:**
+```sql
+SELECT *,
+  TOTAL_AMOUNT / rate AS usd_amount,
+  'USD' AS amount_currency
+FROM {input}
+```
+
+---
+
+#### Part B — Cross-database Window Join (PostgreSQL orders + Oracle payments)
+
+```
+[CDC Source: PG ORDERS]      ─┐
+                                └──► [Window Join: 5 min, CUSTOMER_ID match]
+[CDC Source: Oracle PAYMENTS] ─┘        └──► [Doris Append: ODS_CACHING.orders_payments_windowed]
+```
+
+**Window Join block:**
+| Field | Value |
+|-------|-------|
+| Window size | `5 minutes` |
+| Condition | `left.CUSTOMER_ID = right.ORDER_ID` |
+
+Window Join groups both streams into the same 5-minute tumble window and joins rows that fall in the same window. Unlike Stream Join (which holds state indefinitely) or Interval Join (which uses a time-range predicate), Window Join is fully bounded — when the window closes, the join is complete and state is released.
+
+| Join type | State bound | Use when |
+|-----------|-------------|----------|
+| Stream Join | TTL (manual) | Arbitrary join condition, no natural time boundary |
+| Interval Join | Time range | Events correlate within a known delay |
+| Window Join | Window boundary | Both streams naturally align to the same time window |
+
+---
+
+#### Part C — Catalog Source as a lookup baseline
+
+```
+[Catalog Source: polaris_iceberg / cache_testing / products]
+  └──► [Filter: STOCK_QTY < 10]
+         └──► [Doris Upsert: ODS_CACHING.low_stock_alerts]
+```
+
+**Catalog Source block:**
+| Field | Value |
+|-------|-------|
+| Catalog | `polaris_iceberg` |
+| Schema | `cache_testing` |
+| Table | `products` |
+
+Use the Catalog Source when the data is already in an Iceberg/Paimon table (not a live transactional database). This is ideal for reading processed/curated data from the data lake rather than raw CDC from a source system. The connector DDL must be completed manually in the generated SQL — the canvas marks this section with a `-- Configure catalog connector manually` comment.
+
+---
+
+### UC-14 Load test + AI product embeddings (all remaining blocks)
+
+**Goal:** Generate synthetic product data at high throughput for load testing, then enrich real products with AI vector embeddings for semantic search. Covers the last four uncovered blocks: `Test Data`, `Window Top-N`, `Model`, `Vectorize`, `Subflow`.
+
+**Blocks introduced:** `Test Data`, `Window Top-N`, `Model`, `Vectorize`, `Subflow`
+
+#### Part A — Load test with Test Data + Window Top-N
+
+```
+[Test Data: 1000 rows/s]
+  └──► [Window Aggregate: tumble 1 min, group by category]
+         └──► [Window Top-N: top 3 categories by revenue per hour]
+                └──► [Doris Append: ODS_CACHING.top_categories_1h]
+```
+
+**Test Data block:**
+| Field | Value |
+|-------|-------|
+| Rows per second | `1000` |
+| Columns | see below |
+
+```
+product_id   INT
+category     VARCHAR
+amount       DECIMAL(10,2)
+event_time   TIMESTAMP(3)
+```
+
+Use Test Data for load testing before connecting a live CDC source, or during development when the source database is unavailable.
+
+**Window Top-N block** — top 3 categories by revenue in a 1-hour window:
+| Field | Value |
+|-------|-------|
+| Window size | `1 hour` |
+| Partition by | *(empty — global ranking)* |
+| Order by | `revenue DESC` |
+| N | `3` |
+
+> **Window Top-N vs Top-N:** Regular Top-N (UC-5) maintains a continuously-updating ranking over all history. Window Top-N computes the top-N **within each window** and emits a final insert-only result when the window closes — no state beyond the current window is kept.
+
+---
+
+#### Part B — AI embeddings with Vectorize + Model
+
+```
+[CDC Source: Oracle PRODUCTS]
+  └──► [Columns: build text for embedding]
+         └──► [Vectorize: embed product_text → embedding vector]
+                └──► [Doris Upsert: ODS_CACHING.products_with_embeddings]
+```
+
+**Columns block** — build a rich text string to embed:
+```sql
+CONCAT(NAME, ' ', CATEGORY, ' price:', CAST(PRICE AS VARCHAR)) AS product_text
+```
+
+**Vectorize block:**
+| Field | Value |
+|-------|-------|
+| Text column | `product_text` |
+| Model | `text-embedding-3-small` |
+| Output column | `product_embedding` |
+
+This calls the embedding model API for every row. Each product update re-generates the embedding. Use this to power semantic search ("find products similar to running shoes") in the Star Catalog.
+
+> ⚠ Every row is one model API call. At high throughput this can be expensive and slow. Only run this on a filtered, deduplicated stream — not on a raw CDC source with every minor update.
+
+The **Model block** (without Vectorize) is used when you need to pass the full row to an LLM for classification, summarisation or enrichment rather than generating a fixed-dimension vector. Requires Flink 2.1+.
+
+---
+
+#### Part C — Subflow reuse
+
+```
+[CDC Source: Oracle CUSTOMERS]
+  └──► [Subflow: validate_customer_v1]
+         └──► [Doris Upsert: ODS_CACHING.validated_customers]
+```
+
+**Subflow block:**
+| Field | Value |
+|-------|-------|
+| Subflow | `validate_customer_v1` |
+
+A Subflow is a **saved and named group of blocks** — for example, the Filter + Quality Rules + Rejects pattern from UC-2 saved as `validate_customer_v1`. Once saved, you drop a single Subflow block instead of rebuilding those 3 blocks every time. Any pipeline that processes customer data can reuse the same validation logic without duplicating it.
+
+---
+
+## Block Coverage Summary
+
+All **30 ETL blocks** are covered across the 14 use cases:
+
+| Block | Covered in |
+|-------|-----------|
+| CDC Source (Oracle) | UC-1, 2, 3, 4, 5, 6, 7, 8, 9, 13, 14 |
+| CDC Source (PostgreSQL) | UC-11, 13 |
+| CDC Source (MongoDB) | UC-12 |
+| Catalog Source | UC-13 |
+| File Source | UC-10 |
+| Test Data | UC-14 |
+| Filter | UC-2, 4, 5, 10, 11, 12 |
+| Columns | UC-3, 6, 13, 14 |
+| Deduplicate | UC-7 |
+| Top-N | UC-5 |
+| Running Calc (OVER) | UC-7 |
+| Unnest | UC-12 |
+| Pattern (MATCH_RECOGNIZE) | UC-12 |
+| Union | UC-8 |
+| Custom SQL | UC-8, 13 |
+| Lookup | UC-3 |
+| Stream Join | UC-11 |
+| Interval Join | UC-6 |
+| Temporal Join | UC-13 |
+| Window Join | UC-13 |
+| Window Aggregate | UC-4, 14 |
+| Group Aggregate | UC-5 |
+| Window Top-N | UC-14 |
+| Window Dedup | UC-11 |
+| Quality Rules | UC-2, 10 |
+| Rejects | UC-2, 10 |
+| Doris Upsert | UC-1, 2, 3, 5, 6, 9, 11, 13, 14 |
+| Doris Append | UC-4, 7, 8, 10, 12, 13, 14 |
+| Function (UDF) | UC-9 |
+| Model | UC-14 |
+| Vectorize | UC-14 |
+| Subflow | UC-14 |
 
 ---
 
