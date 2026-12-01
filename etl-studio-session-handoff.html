@@ -1,0 +1,350 @@
+
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>ETL Studio — Session Handoff</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:#f7f8fa;font-family:-apple-system,"Segoe UI",system-ui,sans-serif;font-size:14px;line-height:1.6;color:#1f2328;padding:32px 20px 64px}
+.wrap{max-width:900px;margin:0 auto;display:flex;flex-direction:column;gap:24px}
+h1{font-size:24px;font-weight:700}
+h2{font-size:15px;font-weight:700;margin-bottom:10px}
+h3{font-size:11px;font-weight:700;color:#57606a;text-transform:uppercase;letter-spacing:.06em;margin-bottom:8px;padding-bottom:5px;border-bottom:1px solid #e5e7eb}
+.card{background:#fff;border:1px solid #e5e7eb;border-radius:10px;padding:20px}
+.badge{display:inline-flex;align-items:center;gap:4px;padding:2px 9px;border-radius:999px;font-size:11px;font-weight:700}
+.green{background:#dcfce7;color:#166534}
+.blue{background:#dbeafe;color:#1e40af}
+.orange{background:#fef3c7;color:#92400e}
+.red{background:#fee2e2;color:#991b1b}
+.grey{background:#f1f5f9;color:#475569}
+.purple{background:#ede9fe;color:#5b21b6}
+table{width:100%;border-collapse:collapse}
+th{padding:7px 10px;text-align:left;font-size:11px;font-weight:700;color:#57606a;text-transform:uppercase;border-bottom:1px solid #e5e7eb;background:#f7f8fa}
+td{padding:8px 10px;border-bottom:1px solid #f1f5f9;font-size:13px;vertical-align:top}
+tr:last-child td{border-bottom:none}
+code{background:#f1f5f9;padding:1px 6px;border-radius:4px;font-family:ui-monospace,monospace;font-size:12px}
+pre{background:#0d1117;color:#e6edf3;padding:14px 16px;border-radius:8px;font:400 12px/1.65 ui-monospace,monospace;overflow-x:auto;white-space:pre}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.three{display:grid;grid-template-columns:1fr 1fr 1fr;gap:16px}
+ul{padding-left:18px;display:flex;flex-direction:column;gap:4px}
+li{font-size:13px}
+.row{display:flex;align-items:center;gap:8px}
+.dot{width:8px;height:8px;border-radius:50%;display:inline-block}
+.dot-g{background:#22c55e}.dot-o{background:#f59e0b}.dot-r{background:#ef4444}.dot-b{background:#3b82f6}
+hr{border:none;border-top:1px solid #e5e7eb}
+.step{display:flex;gap:12px;padding:10px 0;border-bottom:1px solid #f1f5f9}
+.step:last-child{border-bottom:none}
+.step-num{width:24px;height:24px;border-radius:50%;background:#3b82d4;color:#fff;font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:center;flex-shrink:0;margin-top:1px}
+.step-num.done{background:#22c55e}
+.step-num.blocked{background:#f59e0b}
+.step-body{flex:1}
+.step-title{font-weight:600;font-size:13px}
+.step-desc{color:#57606a;font-size:12px;margin-top:3px}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  
+  <div>
+    <div style="display:flex;align-items:center;gap:12px;margin-bottom:6px">
+      <svg width="28" height="28"><rect width="32" height="32" rx="8" fill="#14171C"></rect><path d="M16 7l2.6 5.6 6.1.7-4.5 4.1 1.2 6-5.4-3-5.4 3 1.2-6-4.5-4.1 6.1-.7z" fill="#fff"></path></svg>
+      <h1>ETL Studio — Session Handoff</h1>
+    </div>
+    <p style="color:#57606a;font-size:13px">
+      Session ended: <strong>2026-12-01 00:35 UTC</strong>  | 
+      Repo: <code>github.com/johnmillermca/stardatadblabs</code>  | 
+      Branch: <code>main</code>  | 
+      Latest commit: <code>7c2292b</code>
+    </p>
+  </div>
+
+  
+  <div class="card">
+    <h2>🟢 Live right now</h2>
+    <table style="margin-top:10px">
+      <thead><tr><th>Component</th><th>State</th><th>Note</th></tr></thead>
+      <tbody>
+        <tr><td><code>etl-api</code> (prod ns)</td><td><span class="badge green">2/2 Running</span></td><td>Rebuilt &amp; pushed this session — v3 Flink client baked in</td></tr>
+        <tr><td><code>stardata-spa</code> (access ns)</td><td><span class="badge green">3/3 Running</span></td><td>Serves <code>index.html</code> as root ✅</td></tr>
+        <tr><td><code>console-spa</code> (access ns)</td><td><span class="badge green">2/2 Running</span></td><td>ETL nav wired to stardata.stardatadb.com ✅</td></tr>
+        <tr><td>Flink SQL Gateway sidecar</td><td><span class="badge green">Running (port 8083)</span></td><td>Responds to <code>GET /v3/info → {"version":"2.0.0"}</code></td></tr>
+        <tr><td>Flink JobManager</td><td><span class="badge green">1/1 Running</span></td><td>0 TMs — TMs spawn on job submission</td></tr>
+        <tr><td>Doris MySQL (aiomysql)</td><td><span class="badge green">Connected</span></td><td><code>stardata-fe.prod.svc.cluster.local:9030</code> root/no-pw</td></tr>
+        <tr><td><code>ODS_CACHING</code> in Doris</td><td><span class="badge green">Exists</span></td><td>Table <code>cdc_orders</code> was auto-created this session ✅</td></tr>
+        <tr><td>CDC pipeline id=1</td><td><span class="badge orange">status=running (in PG)</span></td><td>Flink job submitted but TMs haven't picked it up yet — see blocker below</td></tr>
+        <tr><td>Source introspect</td><td><span class="badge green">oracle · mongodb · postgres all connected</span></td><td><code>GET /api/etl/introspect/sources</code> confirmed ✅</td></tr>
+        <tr><td>All ArgoCD apps</td><td><span class="badge green">Synced · Healthy</span></td><td>Revision <code>7c2292b</code> across etl-api, flink, stardata-spa, webconsole</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  
+  <div class="card" style="border-left:4px solid #f59e0b">
+    <h2>⚠️ The One Active Blocker — Flink SQL Gateway not routing jobs to session cluster</h2>
+    <p style="color:#57606a;font-size:13px;margin:8px 0 14px">
+      The SQL Gateway sidecar listens on 8083 and accepts SQL sessions/statements, but submitted jobs never reach the
+      JobManager (0 TMs, 0 jobs in <code>/overview</code>). Root cause: the sidecar uses the image's default
+      <code>flink-conf.yaml</code> (no <code>kubernetes.cluster-id</code>) instead of the operator-mounted
+      <code>config.yaml</code> which has <code>execution.target=kubernetes-session</code>.
+    </p>
+    <div class="two">
+      <div>
+        <h3>Current sidecar command (in Git — not yet redeployed)</h3>
+        <pre>exec /opt/flink/bin/sql-gateway.sh start-foreground \
+  -Dsql-gateway.endpoint.rest.address=0.0.0.0 \
+  -Dsql-gateway.endpoint.rest.port=8083 \
+  -Dexecution.target=kubernetes-session \
+  -Dkubernetes.cluster-id=flinksql-cluster \
+  -Dkubernetes.namespace=flink \
+  -Drest.address=localhost \
+  -Drest.port=8081</pre>
+        <p style="font-size:12px;color:#57606a;margin-top:6px">These -D flags were written to the manifest but ArgoCD has NOT synced them yet — they need a force-sync to roll the pod.</p>
+      </div>
+      <div>
+        <h3>What to do first in the new session</h3>
+        <pre># 1. Force ArgoCD sync to redeploy Flink with new -D flags
+kubectl -n argocd patch application flinksql-cluster \
+  --type merge \
+  -p '{"operation":{"initiatedBy":
+  {"username":"admin"},"sync":
+  {"revision":"HEAD"}}}'
+
+# 2. Watch the new pod come up 2/2
+kubectl -n flink get pod -w
+
+# 3. Check SQL gateway logs
+kubectl -n flink logs &lt;pod&gt; -c sql-gateway --tail=20
+
+# 4. Verify 0 → N taskmanagers after job runs
+kubectl exec deploy/etl-api -- python3 -c "
+import asyncio,httpx
+async def m():
+ async with httpx.AsyncClient(timeout=5) as c:
+  r=await c.get('http://flinksql-gateway.flink.svc.cluster.local:8081/overview')
+  print(r.text)
+asyncio.run(m())"</pre>
+      </div>
+    </div>
+  </div>
+
+  
+  <div class="card">
+    <h2>Git commits this session (oldest → newest)</h2>
+    <table style="margin-top:8px">
+      <thead><tr><th>Hash</th><th>Message</th><th>What it does</th></tr></thead>
+      <tbody>
+        <tr><td><code>df3ef0e</code></td><td>fix(flink): add SQL Gateway sidecar to JobManager pod</td><td>Adds <code>sql-gateway</code> container to FlinkDeployment podTemplate — first attempt, missing address</td></tr>
+        <tr><td><code>eccfc12</code></td><td>fix(flink): pass SQL Gateway address/port via -D flags</td><td>Fixes "address missing" crash — gateway now starts and listens on :8083</td></tr>
+        <tr><td><code>7c2292b</code></td><td>fix(flink-client): use v3 API path for Flink 2.0</td><td><strong>Critical</strong> — flink_client.py was using <code>/v2/sessions</code>; Flink 2.0 gateway is at <code>/v3/sessions</code></td></tr>
+      </tbody>
+    </table>
+    <p style="font-size:12px;color:#57606a;margin-top:8px">⚠️ The routing -D flags (execution.target, kubernetes.cluster-id) were written to the manifest file this session but were NOT committed yet. Commit before syncing ArgoCD.</p>
+    <pre style="margin-top:10px">cd /home/star_master/k8s-platform
+git add manifests/flink/flinksql-cluster.yaml
+git commit -m "fix(flink): route SQL Gateway jobs to session cluster via -D execution flags"
+git push</pre>
+  </div>
+
+  
+  <div class="card">
+    <h2>✅ What was proven to work this session</h2>
+    <div class="three" style="margin-top:8px">
+      <div>
+        <h3>Doris (aiomysql)</h3>
+        <ul>
+          <li>12 databases listed live</li>
+          <li><code>ODS_CACHING</code> exists</li>
+          <li><code>cdc_orders</code> table auto-created with correct Oracle column schema</li>
+          <li><code>DESCRIBE cdc_orders</code> verified 14 columns</li>
+        </ul>
+      </div>
+      <div>
+        <h3>ETL API endpoints</h3>
+        <ul>
+          <li><code>/api/etl/health</code> → 200</li>
+          <li><code>/api/etl/stats</code> → live counts</li>
+          <li><code>/api/etl/introspect/sources</code> → all 3 connected</li>
+          <li><code>/api/etl/introspect/tables?source=oracle</code> → 7 tables</li>
+          <li><code>/api/etl/cdc/compile-preview</code> → real SQL from Oracle schema</li>
+          <li><code>POST /api/etl/cdc/pipelines</code> → pipeline id=1 created</li>
+          <li><code>POST /api/etl/cdc/pipelines/1/start</code> → submitted (gateway accepted)</li>
+        </ul>
+      </div>
+      <div>
+        <h3>Flink SQL Gateway</h3>
+        <ul>
+          <li><code>GET /v3/info</code> → 200 version 2.0.0</li>
+          <li>Session open/close cycle works</li>
+          <li><code>SHOW DATABASES</code> via gateway works</li>
+          <li>INSERT submitted and returned status=RUNNING from gateway</li>
+          <li>⚠️ Jobs not reaching JM yet (routing fix needed)</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+
+  
+  <div class="card">
+    <h2>🔲 Ordered steps for the new session</h2>
+    <div style="margin-top:8px">
+
+      <div class="step">
+        <div class="step-num blocked">1</div>
+        <div class="step-body">
+          <div class="step-title">Commit + sync the Flink routing fix</div>
+          <div class="step-desc">The -D flags (execution.target=kubernetes-session etc.) are already in the file but not committed. Commit, push, ArgoCD sync, verify TMs spawn when pipeline starts.</div>
+          <pre style="margin-top:6px;font-size:11px">git add manifests/flink/flinksql-cluster.yaml
+git commit -m "fix(flink): route SQL Gateway jobs to session cluster"
+git push
+kubectl -n argocd patch application flinksql-cluster --type merge \
+  -p '{"operation":{"initiatedBy":{"username":"admin"},"sync":{"revision":"HEAD"}}}'
+sleep 30 &amp;&amp; kubectl -n flink get pod -w</pre>
+        </div>
+      </div>
+
+      <div class="step">
+        <div class="step-num">2</div>
+        <div class="step-body">
+          <div class="step-title">Fix job ID extraction in flink_client.py</div>
+          <div class="step-desc">INSERT returns job_id="unknown" because the result shape changed in Flink 2.0. Check <code>/v3/sessions/{sid}/operations/{op}/result/0</code> response after a real INSERT and fix <code>_extract_job_id()</code> in <code>manifests/etl-api/app/flink_client.py</code>.</div>
+          <pre style="margin-top:6px;font-size:11px"># The result JSON for a streaming INSERT contains "jobID" in results.data[0].fields
+# Update _extract_job_id() to look for a 32-char hex string in fields[0]</pre>
+        </div>
+      </div>
+
+      <div class="step">
+        <div class="step-num">3</div>
+        <div class="step-body">
+          <div class="step-title">Re-start CDC pipeline 1 (oracle-orders-cdc) + verify TMs spawn</div>
+          <div class="step-desc">Stop pipeline 1 (cleanup), then start it again with the fixed gateway. Watch <code>kubectl -n flink get pods -w</code> for TM pods to appear. Confirm rows flow: <code>SELECT COUNT(*) FROM ODS_CACHING.cdc_orders</code> in Doris increases.</div>
+        </div>
+      </div>
+
+      <div class="step">
+        <div class="step-num">4</div>
+        <div class="step-body">
+          <div class="step-title">Create CUSTOMERS + ORDER_ITEMS CDC pipeline (Oracle → ODS_CACHING)</div>
+          <div class="step-desc">Use <code>POST /api/etl/cdc/pipelines</code> with tables=["CUSTOMERS","ORDER_ITEMS"]. Start and verify both Flink jobs running.</div>
+        </div>
+      </div>
+
+      <div class="step">
+        <div class="step-num">5</div>
+        <div class="step-body">
+          <div class="step-title">End-to-end SQLMesh ETL model</div>
+          <div class="step-desc">Open <code>etl-sqlmesh.html</code>. Create model from PostgreSQL source → ODS_CACHING. Run plan + apply. Verify transformed table in Doris.</div>
+        </div>
+      </div>
+
+      <div class="step">
+        <div class="step-num">6</div>
+        <div class="step-body">
+          <div class="step-title">Wire home-page KPI tiles to live data</div>
+          <div class="step-desc">The <code>/api/etl/stats</code> endpoint is live and returns real counts. Confirm <code>index.html</code> KPI tiles are polling it correctly and showing non-zero values in the browser.</div>
+        </div>
+      </div>
+
+      <div class="step">
+        <div class="step-num">7</div>
+        <div class="step-body">
+          <div class="step-title">Iceberg table creation test via Polaris</div>
+          <div class="step-desc">Create a CDC pipeline with <code>table_type=iceberg</code>. Verify Polaris REST at <code>polaris-rest.prod.svc.cluster.local:8181</code> creates the table in ODS_CACHING namespace.</div>
+        </div>
+      </div>
+
+    </div>
+  </div>
+
+  
+  <div class="card">
+    <h2>Key config facts</h2>
+    <div class="two" style="margin-top:10px">
+      <div>
+        <h3>Doris</h3>
+        <ul>
+          <li>Host: <code>stardata-fe.prod.svc.cluster.local:9030</code> (MySQL wire)</li>
+          <li>User: <code>root</code> / password: <em>empty</em></li>
+          <li>NodePort: <code>32530</code></li>
+          <li>ODS_CACHING: <span class="badge green">exists</span> — has <code>cdc_orders</code></li>
+        </ul>
+        <h3 style="margin-top:14px">Flink</h3>
+        <ul>
+          <li>JM pod: <code>flinksql-cluster-7ccd9c7545-txfkl</code> on worker6</li>
+          <li>SQL Gateway: <code>flinksql-gateway.flink.svc.cluster.local:8083</code></li>
+          <li>REST: <code>flinksql-gateway.flink.svc.cluster.local:8081</code></li>
+          <li>API version: <code>v3</code> (all /v3/sessions paths)</li>
+          <li>TMs: reactive — 0 until first job, then 3 × 4 slots</li>
+        </ul>
+      </div>
+      <div>
+        <h3>ETL API</h3>
+        <ul>
+          <li>Service: <code>etl-api.prod.svc.cluster.local:8000</code></li>
+          <li>External: <code>https://stardata.stardatadb.com/api/etl/</code></li>
+          <li>Image: <code>192.168.1.50:30500/stardata/etl-api:latest</code></li>
+          <li>Docs: <code>/api/etl/docs</code></li>
+        </ul>
+        <h3 style="margin-top:14px">Sources (read-only via Doris external catalogs)</h3>
+        <ul>
+          <li>Oracle: <code>oracle-xe.prod.svc.cluster.local:1521</code> PDB=XEPDB1 schema=CACHE_TESTING</li>
+          <li>MongoDB: <code>mongodb.prod.svc.cluster.local:27017</code> db=cache_testing</li>
+          <li>PostgreSQL: <code>postgresql.prod.svc.cluster.local:5432</code> db=cache_testing</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+
+  
+  <div class="card">
+    <h2>Copy-paste block for new session</h2>
+    <pre style="margin-top:10px">I am continuing the StarData ETL Studio project.
+
+CURRENT STATE (2026-12-01 00:35 UTC):
+- Workspace: /home/star_master/k8s-platform
+- Repo: github.com/johnmillermca/stardatadblabs  branch: main  commit: 7c2292b
+- ETL API (FastAPI): 2/2 Running prod ns — image 192.168.1.50:30500/stardata/etl-api:latest
+- Flink SQL Gateway: RUNNING on sidecar port 8083 — Flink 2.0, API path /v3/sessions (fixed)
+- ODS_CACHING database: EXISTS in Doris, table cdc_orders auto-created
+- CDC pipeline id=1 (oracle-orders-cdc, table ORDERS): status=running in PG but
+  Flink TMs haven't spawned yet — gateway not routing to session cluster
+
+IMMEDIATE BLOCKER (fix this first):
+manifests/flink/flinksql-cluster.yaml has -D routing flags written but NOT committed.
+Run:
+  cd /home/star_master/k8s-platform
+  git add manifests/flink/flinksql-cluster.yaml
+  git commit -m "fix(flink): route SQL Gateway jobs to session cluster via -D flags"
+  git push
+  kubectl -n argocd patch application flinksql-cluster --type merge \
+    -p '{"operation":{"initiatedBy":{"username":"admin"},"sync":{"revision":"HEAD"}}}'
+Then watch: kubectl -n flink get pod -w  (expect 2/2 on JM pod)
+Then re-start pipeline 1: POST /api/etl/cdc/pipelines/1/stop then /start
+Watch TMs spawn: kubectl -n flink get pods (expect 3 taskmanager pods)
+
+KEY API PATHS (all confirmed working):
+  GET  /api/etl/health
+  GET  /api/etl/stats
+  GET  /api/etl/introspect/sources          (oracle/mongodb/postgres all connected)
+  GET  /api/etl/introspect/tables?source=oracle
+  POST /api/etl/cdc/compile-preview         (SQL preview without DB writes)
+  POST /api/etl/cdc/pipelines               (create + auto-create Doris table)
+  POST /api/etl/cdc/pipelines/{id}/start    (submit to Flink)
+  POST /api/etl/cdc/pipelines/{id}/stop
+
+FLINK GATEWAY (from inside etl-api pod):
+  base = http://flinksql-gateway.flink.svc.cluster.local:8083
+  POST {base}/v3/sessions  {"sessionName":"x","properties":{}}  → {"sessionHandle":"..."}
+  POST {base}/v3/sessions/{sid}/statements  {"statement":"..."}  → {"operationHandle":"..."}
+  GET  {base}/v3/sessions/{sid}/operations/{op}/status
+  GET  {base}/v3/sessions/{sid}/operations/{op}/result/0
+
+SOURCES (Oracle schema has: CUSTOMERS, ORDERS, ORDER_ITEMS, PRODUCTS, INVENTORY_EVENTS, DML_TEST, +1)
+TARGET: Doris ODS_CACHING  (aiomysql → stardata-fe.prod.svc.cluster.local:9030 root/no-pw)</pre>
+  </div>
+
+  <hr />
+  <p style="text-align:center;font-size:12px;color:#57606a;padding-top:16px">Made with IBM Bob</p>
+</div>
+</body>
+</html>

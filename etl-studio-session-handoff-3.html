@@ -1,0 +1,387 @@
+
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>ETL Studio — Session Handoff #3</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:#f7f8fa;font-family:-apple-system,"Segoe UI",system-ui,sans-serif;font-size:14px;line-height:1.6;color:#1f2328;padding:32px 20px 64px}
+.wrap{max-width:940px;margin:0 auto;display:flex;flex-direction:column;gap:24px}
+h1{font-size:22px;font-weight:700}
+h2{font-size:15px;font-weight:700;margin-bottom:10px}
+h3{font-size:11px;font-weight:700;color:#57606a;text-transform:uppercase;letter-spacing:.06em;margin-bottom:8px;padding-bottom:5px;border-bottom:1px solid #e5e7eb}
+.card{background:#fff;border:1px solid #e5e7eb;border-radius:10px;padding:20px}
+.badge{display:inline-flex;align-items:center;gap:4px;padding:2px 9px;border-radius:999px;font-size:11px;font-weight:700}
+.green{background:#dcfce7;color:#166534}
+.orange{background:#fef3c7;color:#92400e}
+.red{background:#fee2e2;color:#991b1b}
+.blue{background:#dbeafe;color:#1e40af}
+table{width:100%;border-collapse:collapse}
+th{padding:7px 10px;text-align:left;font-size:11px;font-weight:700;color:#57606a;text-transform:uppercase;border-bottom:1px solid #e5e7eb;background:#f7f8fa}
+td{padding:8px 10px;border-bottom:1px solid #f1f5f9;font-size:13px;vertical-align:top}
+tr:last-child td{border-bottom:none}
+code{background:#f1f5f9;padding:1px 6px;border-radius:4px;font-family:ui-monospace,monospace;font-size:12px}
+pre{background:#0d1117;color:#e6edf3;padding:14px 16px;border-radius:8px;font:400 12px/1.65 ui-monospace,monospace;overflow-x:auto;white-space:pre}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.three{display:grid;grid-template-columns:1fr 1fr 1fr;gap:16px}
+ul{padding-left:18px;display:flex;flex-direction:column;gap:4px}
+li{font-size:13px}
+.step{display:flex;gap:12px;padding:10px 0;border-bottom:1px solid #f1f5f9}
+.step:last-child{border-bottom:none}
+.sn{width:24px;height:24px;border-radius:50%;color:#fff;font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:center;flex-shrink:0;margin-top:1px}
+.sn.done{background:#22c55e}.sn.hot{background:#f59e0b}.sn.pending{background:#94a3b8}
+.step-title{font-weight:600;font-size:13px}
+.step-desc{color:#57606a;font-size:12px;margin-top:3px}
+hr{border:none;border-top:1px solid #e5e7eb}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div>
+    <div style="display:flex;align-items:center;gap:12px;margin-bottom:6px">
+      <svg width="28" height="28"><rect width="32" height="32" rx="8" fill="#14171C"></rect><path d="M16 7l2.6 5.6 6.1.7-4.5 4.1 1.2 6-5.4-3-5.4 3 1.2-6-4.5-4.1 6.1-.7z" fill="#fff"></path></svg>
+      <h1>ETL Studio — Session Handoff #3</h1>
+    </div>
+    <p style="color:#57606a;font-size:13px">
+      Session ended: <strong>2026-12-01 02:54 UTC</strong>  | 
+      Repo: <code>github.com/johnmillermca/stardatadblabs</code>  | 
+      Branch: <code>main</code>  | 
+      Latest commit: <code>72acff5</code>
+    </p>
+  </div>
+
+  
+  <div class="card">
+    <h2>🟢 Live right now</h2>
+    <table style="margin-top:8px">
+      <thead><tr><th>Component</th><th>State</th><th>Note</th></tr></thead>
+      <tbody>
+        <tr><td>Flink JM pod</td><td><span class="badge green">2/2 Running</span></td><td><code>flinksql-cluster-7c968b9bb8-xb9vf</code> — Flink 1.20.1-java17-cdc</td></tr>
+        <tr><td>Flink TM</td><td><span class="badge green">1/1 Running</span></td><td><code>flinksql-cluster-taskmanager-1-10</code> — fresh JVM, no stale JMX</td></tr>
+        <tr><td>Flink job <code>7978d174</code></td><td><span class="badge orange">RUNNING (failing fast)</span></td><td>Pipeline 11 — still hitting "db history missing" immediately</td></tr>
+        <tr><td>ETL API</td><td><span class="badge green">2/2 Running</span></td><td><code>etl-api-78dc4fd576-*</code> — latest image with all fixes</td></tr>
+        <tr><td>Oracle <code>C##DBZUSER</code></td><td><span class="badge green">Created &amp; granted</span></td><td>LOGMINING + all LogMiner views. Password: <code>Priya1982</code></td></tr>
+        <tr><td>CDC pipeline id=11</td><td><span class="badge orange">status=running (in PG)</span></td><td>Flink job submitted but Debezium errors immediately — see blocker below</td></tr>
+        <tr><td>Doris <code>cdc_orders</code></td><td><span class="badge green">Table exists</span></td><td>0 rows — no successful CDC flush yet</td></tr>
+        <tr><td>Oracle ORDERS</td><td><span class="badge green">5 rows inserted</span></td><td>ORDER_ID 1001–1005 inserted this session for testing</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  
+  <div class="card" style="border-left:4px solid #f59e0b">
+    <h2>⚠️ One Active Blocker — Debezium snapshot never runs; history always "missing"</h2>
+    <div class="two" style="margin-top:12px">
+      <div>
+        <h3>Root cause (confirmed from JM logs)</h3>
+        <pre style="font-size:11px">SnapshotSplitAssigner is turn into finished status.
+Assign StreamSplit{isSnapshotCompleted=true, scn=0}
+→ Debezium tries to open schema history
+→ history file is empty (snapshot never ran)
+→ DebeziumException: db history topic missing</pre>
+        <p style="font-size:12px;color:#57606a;margin-top:8px">
+          The <strong>JdbcSourceChunkSplitter never logs "Start splitting table ORDERS"</strong>
+          with <code>database-name=XE</code> (CDB root). It silently returns 0 snapshot chunks,
+          so the enumerator marks isSnapshotCompleted=true immediately — before Debezium
+          has written a single DDL record to the history file. The stream phase then
+          fails reading an empty history.
+        </p>
+        <p style="font-size:12px;color:#57606a;margin-top:6px">
+          The chunk splitter connects via JDBC to the CDB root and runs
+          <code>SELECT MIN/MAX FROM CACHE_TESTING.ORDERS</code> — but
+          <code>CACHE_TESTING.ORDERS</code> is a PDB table, not visible from CDB root
+          without a container-qualified view. The splitter gets nothing, returns 0 chunks,
+          and the enumerator considers the snapshot "done".
+        </p>
+      </div>
+      <div>
+        <h3>What was fixed this session (committed)</h3>
+        <pre style="font-size:11px">commit 5c09afa — session-close bug (original blocker)
+  submit_sql_pipeline: no longer closes session on success
+  Returns (session_handle, job_ids)
+  cdc.py: persists session_handle, stop uses close_session()
+
+commit 6ce1e78 — ORA-65040 fix
+  ORACLE_USER=C##DBZUSER (CDB common user, LOGMINING granted)
+  ORACLE_CDB=XE (CDB root service for LogMiner)
+  Supplemental logging enabled on Oracle XE CDB level
+
+commit 72acff5 — schema-name + history fixes
+  schema-name: 'XEPDB1.CACHE_TESTING' → 'CACHE_TESTING'
+  history: Kafka → FileDatabaseHistory on JM PVC
+  checkpointing: SET interval=30s added to pipeline SQL</pre>
+        <p style="font-size:12px;color:#57606a;margin-top:6px">
+          All three are committed &amp; pushed. ETL API rebuilt and deployed.
+          Current pipeline SQL is correct — the problem is purely the chunk splitter
+          not seeing the PDB table from the CDB JDBC connection.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  
+  <div class="card">
+    <h2>🔍 Full diagnosis chain this session</h2>
+    <table style="margin-top:8px">
+      <thead><tr><th>#</th><th>Error</th><th>Root cause</th><th>Fix / status</th></tr></thead>
+      <tbody>
+        <tr>
+          <td>1</td>
+          <td><code>InterruptedException at StreamingJobGraphGenerator</code></td>
+          <td><code>submit_sql_pipeline()</code> closed session in <code>finally</code> 4s after INSERT → killed in-flight job graph</td>
+          <td><span class="badge green">Fixed ✅</span> commit <code>5c09afa</code></td>
+        </tr>
+        <tr>
+          <td>2</td>
+          <td><code>ORA-65040: operation not allowed from within a pluggable database</code></td>
+          <td>LogMiner (<code>DBMS_LOGMNR</code>) must be called from CDB root, not PDB. Connector was connecting to <code>XEPDB1</code></td>
+          <td><span class="badge green">Fixed ✅</span> commit <code>6ce1e78</code> — <code>C##DBZUSER</code> + <code>database-name=XE</code></td>
+        </tr>
+        <tr>
+          <td>3</td>
+          <td><code>DebeziumException: db history topic … missing</code></td>
+          <td>Kafka schema history topic empty; <code>isSnapshotCompleted=true</code> set before snapshot ran because chunk splitter returned 0 chunks</td>
+          <td><span class="badge orange">In progress</span> — file history switched, schema-name fixed, still failing (see below)</td>
+        </tr>
+        <tr>
+          <td>4</td>
+          <td>Chunk splitter returns 0 for <code>CACHE_TESTING.ORDERS</code> from CDB root</td>
+          <td>CDB root JDBC cannot resolve <code>CACHE_TESTING.ORDERS</code> without PDB container context. Splitter fails silently.</td>
+          <td><span class="badge red">Active — next fix needed</span></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  
+  <div class="card">
+    <h2>🔲 Steps for the new session — in order</h2>
+    <div style="margin-top:8px">
+
+      <div class="step">
+        <div class="sn hot">1</div>
+        <div>
+          <div class="step-title">Stop pipeline 11, cancel job, clean HA state</div>
+          <div class="step-desc">Pipeline 11 is running but failing in a loop. Stop it cleanly before making any changes.</div>
+          <pre style="margin-top:6px;font-size:11px">kubectl exec -n prod deploy/etl-api -- python3 -c "
+import asyncio,httpx
+async def m():
+    async with httpx.AsyncClient(timeout=30) as c:
+        await c.post('http://localhost:8000/api/etl/cdc/pipelines/11/stop')
+        await c.delete('http://localhost:8000/api/etl/cdc/pipelines/11')
+        print('done')
+asyncio.run(m())"
+
+# Cancel the running Flink job at JM REST
+JID=$(kubectl exec -n flink flinksql-cluster-7c968b9bb8-xb9vf -c flink-main-container -- \
+  curl -s http://localhost:8081/jobs/overview | \
+  python3 -c "import sys,json; [print(j['jid']) for j in json.load(sys.stdin).get('jobs',[]) if j['state']=='RUNNING']")
+kubectl exec -n flink flinksql-cluster-7c968b9bb8-xb9vf -c flink-main-container -- \
+  curl -s -X PATCH "http://localhost:8081/jobs/${JID}?mode=cancel"
+
+# Wipe per-job HA configmap
+kubectl -n flink get configmaps -o name | grep -E "[0-9a-f]{32}" | xargs -r kubectl -n flink delete
+
+# Delete TM for fresh JVM
+kubectl delete pod -n flink -l component=taskmanager</pre>
+        </div>
+      </div>
+
+      <div class="step">
+        <div class="sn hot">2</div>
+        <div>
+          <div class="step-title">Fix: grant C##DBZUSER access to PDB tables from CDB root via container data link</div>
+          <div class="step-desc">
+            The chunk splitter connects to <code>XE</code> (CDB root) and runs snapshot queries against
+            <code>CACHE_TESTING.ORDERS</code>. From CDB root, PDB tables are only accessible via
+            <code>ALTER SESSION SET CONTAINER = XEPDB1</code> — which Debezium does internally for LogMiner,
+            but the Flink CDC chunk splitter does not. Two options:
+          </div>
+          <pre style="margin-top:6px;font-size:11px">-- OPTION A (recommended): Grant C##DBZUSER access to PDB via common object
+-- Connect as sysdba on CDB root
+ALTER SESSION SET CONTAINER = XEPDB1;
+GRANT SELECT ON CACHE_TESTING.ORDERS TO C##DBZUSER;  -- per table
+-- OR: grant role
+GRANT SELECT ANY TABLE TO C##DBZUSER CONTAINER=CURRENT;
+
+-- OPTION B: Use 'scan.startup.mode' = 'never' in connector
+-- 'never' skips the JDBC snapshot entirely; Debezium only does LogMiner
+-- streaming from current SCN. No chunk splitter runs at all.
+-- Set in sql_generator.py: startup_mode default = "never"
+-- Downside: existing rows in ORDERS won't be in Doris (only new changes)</pre>
+          <p style="font-size:12px;color:#57606a;margin-top:6px">
+            <strong>Recommended path</strong>: Try Option B first (<code>scan.startup.mode=never</code>) — it's
+            one line change, avoids the chunk splitter entirely, and gets end-to-end data flow proven fast.
+            Then come back and do Option A for a full historical snapshot.
+          </p>
+        </div>
+      </div>
+
+      <div class="step">
+        <div class="sn pending">3</div>
+        <div>
+          <div class="step-title">Rebuild → push → rollout → start pipeline → insert a row → verify in Doris</div>
+          <pre style="margin-top:6px;font-size:11px">cd /home/star_master/k8s-platform/manifests/etl-api
+podman build --tls-verify=false -t 192.168.1.50:30500/stardata/etl-api:latest .
+podman push --tls-verify=false 192.168.1.50:30500/stardata/etl-api:latest
+kubectl -n prod rollout restart deployment/etl-api
+kubectl -n prod rollout status deployment/etl-api --timeout=90s
+
+# Create + start pipeline
+kubectl exec -n prod deploy/etl-api -- python3 -c "
+import asyncio,httpx
+async def m():
+    b='http://localhost:8000'
+    async with httpx.AsyncClient(timeout=60) as c:
+        r=await c.post(f'{b}/api/etl/cdc/pipelines',json={
+            'name':'oracle-orders-cdc','src_type':'oracle',
+            'tables':['ORDERS'],'prefix':'cdc_',
+            'table_type':'native','change_mode':'upsert'})
+        pid=r.json().get('id'); print('id:',pid)
+        r2=await c.post(f'{b}/api/etl/cdc/pipelines/{pid}/start')
+        print(r2.json().get('status'),r2.json().get('error_msg'))
+asyncio.run(m())"
+
+# Wait 60s, then insert a row in Oracle and check Doris
+# Insert (from oracle pod as system/XEPDB1):
+# INSERT INTO CACHE_TESTING.ORDERS VALUES (9999,...); COMMIT;
+
+# Check Doris (wait ~35s for checkpoint flush):
+kubectl exec -n prod deploy/etl-api -- python3 -c "
+import asyncio
+from app import doris_client as dc
+async def m():
+    r=await dc.query('ODS_CACHING','SELECT COUNT(*) FROM cdc_orders')
+    print(r)
+asyncio.run(m())"</pre>
+        </div>
+      </div>
+
+      <div class="step">
+        <div class="sn pending">4</div>
+        <div>
+          <div class="step-title">Once streaming is proven: switch back to 'initial' + fix chunk splitter access</div>
+          <div class="step-desc">
+            After end-to-end streaming is confirmed with <code>never</code> mode, re-enable <code>initial</code>
+            snapshot. The chunk splitter fix (Option A above) requires granting <code>C##DBZUSER</code>
+            SELECT on PDB tables from within CDB context.
+          </div>
+        </div>
+      </div>
+
+      <div class="step">
+        <div class="sn pending">5</div>
+        <div>
+          <div class="step-title">Create CUSTOMERS + ORDER_ITEMS CDC pipelines</div>
+          <div class="step-desc">Once ORDERS is proven, repeat for other tables.</div>
+        </div>
+      </div>
+
+    </div>
+  </div>
+
+  
+  <div class="card">
+    <h2>Key config — current state</h2>
+    <div class="three" style="margin-top:10px">
+      <div>
+        <h3>Oracle CDC connector (current SQL)</h3>
+        <ul>
+          <li><code>connector = oracle-cdc</code></li>
+          <li><code>hostname = oracle-xe.prod…:1521</code></li>
+          <li><code>username = C##DBZUSER</code></li>
+          <li><code>password = Priya1982</code></li>
+          <li><code>database-name = XE</code> (CDB root)</li>
+          <li><code>schema-name = CACHE_TESTING</code></li>
+          <li><code>scan.startup.mode = initial</code> ← <strong>change to <code>never</code></strong></li>
+          <li><code>debezium.database.history = FileDatabaseHistory</code></li>
+          <li><code>history file = /opt/flink/ha/debezium-history-oracle-orders</code></li>
+          <li><code>debezium.log.mining.strategy = online_catalog</code></li>
+        </ul>
+      </div>
+      <div>
+        <h3>Flink cluster</h3>
+        <ul>
+          <li>Image: <code>192.168.1.50:30500/apache/flink:1.20.1-java17-cdc</code></li>
+          <li>JM: <code>flinksql-cluster-7c968b9bb8-xb9vf</code></li>
+          <li>SQL Gateway: <code>flinksql-gateway.flink:8083</code></li>
+          <li>REST: <code>flinksql-gateway.flink:8081</code></li>
+          <li>HA: Kubernetes ConfigMap-based</li>
+          <li>Checkpointing: 60s cluster-wide + 30s per-pipeline SET</li>
+          <li>State: RocksDB on JM PVC <code>flink-jobmanager-state</code></li>
+          <li><strong>flink-config-flinksql-cluster ConfigMap: manually recreated — do NOT delete it again</strong></li>
+        </ul>
+      </div>
+      <div>
+        <h3>ETL API &amp; infra</h3>
+        <ul>
+          <li>Image: <code>192.168.1.50:30500/stardata/etl-api:latest</code></li>
+          <li>Service: <code>etl-api.prod:8000</code></li>
+          <li>Oracle: <code>oracle-xe.prod:1521</code> PDB=XEPDB1</li>
+          <li>Doris: <code>stardata-fe.prod:9030</code> root/no-pw</li>
+          <li>ArgoCD: <code>selfHeal=true</code> on etl-api app — always commit changes to Git before applying</li>
+          <li>CDC pipeline in PG: id=11 (stop/delete it first)</li>
+          <li>Git: <code>main @ 72acff5</code></li>
+        </ul>
+      </div>
+    </div>
+  </div>
+
+  
+  <div class="card">
+    <h2>Copy-paste block for new session</h2>
+    <pre style="margin-top:10px;font-size:11px">I am continuing the StarData ETL Studio project.
+
+CURRENT STATE (2026-12-01 02:54 UTC):
+Repo: github.com/johnmillermca/stardatadblabs  branch: main  commit: 72acff5
+Workspace: /home/star_master/k8s-platform
+
+WHAT WORKS:
+- Flink 1.20.1 JM running (flinksql-cluster-7c968b9bb8-xb9vf, 2/2)
+- ETL API 2/2, image has all fixes
+- Oracle C##DBZUSER created with LOGMINING grants, password=Priya1982
+- flink_client.py: session kept open (fix 5c09afa)
+- cdc.py: session_handle persisted, stop uses close_session()
+- sql_generator.py oracle connector: database-name=XE, schema-name=CACHE_TESTING,
+  FileDatabaseHistory on JM PVC, checkpointing SET 30s
+
+ACTIVE BLOCKER:
+Pipeline 11 is running but Flink job 7978d174 fails immediately with:
+  "DebeziumException: db history topic … fully or partially missing"
+Root cause: JdbcSourceChunkSplitter (runs on JM via JDBC to CDB root XE)
+  cannot see CACHE_TESTING.ORDERS because it is a PDB table.
+  Returns 0 snapshot chunks → isSnapshotCompleted=true instantly →
+  stream phase starts → Debezium tries to read empty history file → fails.
+
+IMMEDIATE FIX (do first):
+1. Stop pipeline 11 + cancel Flink job + wipe per-job HA configmaps + delete TM pod
+2. In sql_generator.py oracle_cdc_source_ddl():
+   Change:  startup_mode: str = "initial"
+   To:      startup_mode: str = "never"
+   "never" skips the JDBC snapshot chunk splitter entirely.
+   Debezium goes straight to LogMiner at current SCN, writes schema history,
+   and streams new changes only.
+3. Rebuild ETL API image, push, rollout
+4. Create + start new pipeline, wait 60s, insert a row in Oracle, verify in Doris
+
+IMPORTANT — do NOT delete the flink-config-flinksql-cluster ConfigMap in flink namespace.
+It was accidentally deleted and had to be manually recreated from the JM pod.
+ArgoCD selfHeal=true on etl-api — always commit to Git before applying k8s changes.
+
+SOURCES:
+  Oracle: oracle-xe.prod.svc.cluster.local:1521  PDB=XEPDB1  CDB=XE
+    C##DBZUSER / Priya1982 (CDB common user with LOGMINING)
+    system / Priya1982 (PDB user for introspection via Doris catalog)
+    Tables: ORDERS (5 rows inserted), CUSTOMERS, ORDER_ITEMS, PRODUCTS, etc.
+  MongoDB: mongodb.prod.svc.cluster.local:27017
+  PostgreSQL: postgresql.prod.svc.cluster.local:5432
+TARGET: Doris ODS_CACHING (stardata-fe.prod.svc.cluster.local:9030 root/no-pw)
+  cdc_orders table exists, 0 rows</pre>
+  </div>
+
+  <hr />
+  <p style="text-align:center;font-size:12px;color:#57606a;padding-top:16px;border-top:1px solid #e5e7eb;margin-top:8px">Made with IBM Bob</p>
+</div>
+</body>
+</html>

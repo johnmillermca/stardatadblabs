@@ -85,7 +85,12 @@ alertmanager:
       limits:
         cpu: 500m
         memory: 512Mi
-    # General pool (workers 6-10)
+    # General pool + kafka pool (alertmanager PVC resides on worker7/kafka node)
+    tolerations:
+      - key: "dedicated"
+        operator: "Equal"
+        value: "kafka"
+        effect: "NoSchedule"
     affinity:
       nodeAffinity:
         requiredDuringSchedulingIgnoredDuringExecution:
@@ -95,6 +100,7 @@ alertmanager:
                   operator: In
                   values:
                     - general
+                    - kafka
   service:
     type: NodePort
     nodePort: 30993

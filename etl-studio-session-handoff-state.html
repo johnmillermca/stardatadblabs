@@ -1,0 +1,323 @@
+
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>ETL Studio — Session Handoff</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:#f7f8fa;font-family:-apple-system,"Segoe UI",system-ui,sans-serif;font-size:14px;line-height:1.6;color:#1f2328;padding:32px 20px 64px}
+.wrap{max-width:860px;margin:0 auto;display:flex;flex-direction:column;gap:28px}
+h1{font-size:26px;font-weight:700;color:#1f2328}
+h2{font-size:16px;font-weight:700;color:#1f2328;margin-bottom:10px}
+h3{font-size:13px;font-weight:700;color:#57606a;text-transform:uppercase;letter-spacing:.06em;margin-bottom:8px}
+.card{background:#fff;border:1px solid #e5e7eb;border-radius:12px;padding:22px}
+.badge{display:inline-flex;align-items:center;gap:5px;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:700;white-space:nowrap}
+.green{background:#dcfce7;color:#166534}
+.blue{background:#dbeafe;color:#1e40af}
+.orange{background:#fef3c7;color:#92400e}
+.red{background:#fee2e2;color:#991b1b}
+.grey{background:#f1f5f9;color:#475569}
+table{width:100%;border-collapse:collapse}
+th{padding:8px 12px;text-align:left;font-size:11px;font-weight:700;color:#57606a;text-transform:uppercase;letter-spacing:.05em;border-bottom:1px solid #e5e7eb;background:#f7f8fa}
+td{padding:9px 12px;border-bottom:1px solid #f1f5f9;font-size:13px;vertical-align:top}
+tr:last-child td{border-bottom:none}
+code{background:#f1f5f9;padding:1px 6px;border-radius:4px;font-family:ui-monospace,monospace;font-size:12px;color:#1f2328}
+pre{background:#11151c;color:#dce3ee;padding:14px 16px;border-radius:8px;font:400 12px/1.6 ui-monospace,monospace;overflow-x:auto;white-space:pre}
+.dot{width:8px;height:8px;border-radius:50%;display:inline-block;flex-shrink:0}
+.dot-g{background:#22c55e}.dot-o{background:#f59e0b}.dot-r{background:#ef4444}
+.row{display:flex;align-items:center;gap:8px}
+.section-label{font-size:11px;font-weight:700;color:#57606a;text-transform:uppercase;letter-spacing:.06em;padding:0 0 6px;border-bottom:1px solid #e5e7eb;margin-bottom:12px}
+ul{padding-left:18px;display:flex;flex-direction:column;gap:4px}
+li{font-size:13px}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+@media(max-width:600px){.two{grid-template-columns:1fr}}
+hr{border:none;border-top:1px solid #e5e7eb}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  
+  <div>
+    <div style="display:flex;align-items:center;gap:12px;margin-bottom:6px">
+      <svg width="28" height="28"><rect width="32" height="32" rx="8" fill="#14171C"></rect><path d="M16 7l2.6 5.6 6.1.7-4.5 4.1 1.2 6-5.4-3-5.4 3 1.2-6-4.5-4.1 6.1-.7z" fill="#fff"></path></svg>
+      <h1>ETL Studio — Session Handoff</h1>
+    </div>
+    <p style="color:#57606a;font-size:13px">Session ended: 2026-11-30 23:16 UTC  |  Repo: <code>github.com/johnmillermca/stardatadblabs</code>  |  Branch: <code>main</code>  |  Latest commit: <code>3600df7</code></p>
+  </div>
+
+  
+  <div class="card">
+    <h2>🟢 Everything currently running &amp; healthy</h2>
+    <table style="margin-top:12px">
+      <thead><tr><th>Component</th><th>Kind</th><th>Namespace</th><th>Status</th></tr></thead>
+      <tbody>
+        <tr><td><code>etl-api</code> (2 replicas)</td><td>Deployment</td><td>prod</td><td><span class="badge green">Running 2/2</span></td></tr>
+        <tr><td><code>etl-api</code> ArgoCD App</td><td>Application</td><td>argocd</td><td><span class="badge green">Synced · Healthy</span></td></tr>
+        <tr><td><code>stardata-spa</code> (3 replicas)</td><td>Deployment</td><td>access</td><td><span class="badge green">Running 3/3</span></td></tr>
+        <tr><td><code>console-spa</code> (2 replicas)</td><td>Deployment</td><td>access</td><td><span class="badge green">Running 2/2</span></td></tr>
+        <tr><td><code>stardata-api-proxy</code></td><td>Deployment</td><td>prod</td><td><span class="badge green">Running 1/1</span></td></tr>
+        <tr><td><code>stardata-spa</code> ArgoCD App</td><td>Application</td><td>argocd</td><td><span class="badge green">Synced · Healthy</span></td></tr>
+        <tr><td><code>webconsole</code> ArgoCD App</td><td>Application</td><td>argocd</td><td><span class="badge green">Synced · Healthy</span></td></tr>
+        <tr><td><code>stardata</code> ArgoCD App</td><td>Application</td><td>argocd</td><td><span class="badge green">Synced · Healthy</span></td></tr>
+        <tr><td>ETL API health endpoint</td><td>HTTP</td><td>—</td><td><span class="badge green">{"status":"ok"}</span></td></tr>
+        <tr><td>Doris MySQL (aiomysql)</td><td>port 9030</td><td>—</td><td><span class="badge green">12 DBs returned live</span></td></tr>
+        <tr><td>Source introspection (3 sources)</td><td>API</td><td>—</td><td><span class="badge green">oracle · mongodb · postgres all connected</span></td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  
+  <div class="card">
+    <h2>What was built this session</h2>
+    <div class="section-label" style="margin-top:12px">Backend — <code>manifests/etl-api/</code></div>
+    <table>
+      <thead><tr><th>File</th><th>Purpose</th></tr></thead>
+      <tbody>
+        <tr><td><code>app/main.py</code></td><td>FastAPI entrypoint — 5 routers, CORS, DB auto-create on startup</td></tr>
+        <tr><td><code>app/database.py</code></td><td>Async SQLAlchemy / asyncpg — reads <code>DATABASE_URL</code> env var</td></tr>
+        <tr><td><code>app/models.py</code></td><td>ORM: CdcPipeline, FlinkJob, SqlmeshModel, RunHistory, AuditResult</td></tr>
+        <tr><td><code>app/schemas.py</code></td><td>Pydantic schemas for all endpoints</td></tr>
+        <tr><td><code>app/doris_client.py</code></td><td><strong>aiomysql — connects directly to Doris FE port 9030</strong> (no HTTP proxy). query(), execute(), ensure_ods_caching(), list_databases(), create_ods_table_native(), create_iceberg_table() (Polaris REST)</td></tr>
+        <tr><td><code>app/flink_client.py</code></td><td>Flink SQL Gateway v2 REST client (sessions, DDL, INSERT, status)</td></tr>
+        <tr><td><code>app/sql_generator.py</code></td><td>Flink SQL generator for CDC / ETL canvas jobs</td></tr>
+        <tr><td><code>app/sqlmesh_runner.py</code></td><td>SQLMesh CLI runner (plan, apply, run, backfill, audit)</td></tr>
+        <tr><td><code>app/routers/introspect.py</code></td><td>GET /sources · /tables · /columns — with static fallback</td></tr>
+        <tr><td><code>app/routers/doris_ddl.py</code></td><td>ensure-ods-caching, create-table (native + Iceberg), databases, tables</td></tr>
+        <tr><td><code>app/routers/cdc.py</code></td><td>Full CRUD + start/stop/status/delete + compile-preview endpoint</td></tr>
+        <tr><td><code>app/routers/flink_etl.py</code></td><td>Full CRUD + canvas + SQL + start/stop/delete + Iceberg create</td></tr>
+        <tr><td><code>app/routers/sqlmesh_etl.py</code></td><td>Full CRUD + plan/apply/run/backfill/audit + run history</td></tr>
+        <tr><td><code>requirements.txt</code></td><td>fastapi, uvicorn, sqlalchemy, asyncpg, pydantic, httpx, aiomysql</td></tr>
+        <tr><td><code>Dockerfile</code></td><td>python:3.11-slim, installs deps + sqlmesh 0.99.0</td></tr>
+        <tr><td><code>deployment.yaml</code></td><td>2 replicas, stardata node toleration+affinity, all env vars wired</td></tr>
+        <tr><td><code>init-db-job.yaml</code></td><td>One-shot job — created etl_api DB in PostgreSQL (already completed)</td></tr>
+        <tr><td><code>argocd-app.yaml</code></td><td>ArgoCD Application — auto-sync from manifests/etl-api/</td></tr>
+      </tbody>
+    </table>
+
+    <div class="section-label" style="margin-top:20px">Frontend — <code>console/</code> + <code>docker/webconsole/</code></div>
+    <table>
+      <thead><tr><th>File</th><th>Purpose</th></tr></thead>
+      <tbody>
+        <tr><td><code>console/etl-cdc.html</code></td><td>Flink CDC pipeline UI — full CRUD, source picker, table type toggle (Iceberg / native), validation with SQL preview, start/stop, auto-refresh 15s</td></tr>
+        <tr><td><code>console/etl-flink.html</code></td><td>Flink ETL canvas UI — SVG drag canvas, node palette, edge rendering, start/stop, real API wired</td></tr>
+        <tr><td><code>console/etl-sqlmesh.html</code></td><td>SQLMesh ETL UI — model CRUD, plan/apply/backfill/audit, KPI bar, run history, auto-refresh 30s</td></tr>
+        <tr><td><code>console/index.html</code></td><td>Patched — ETL Studio nav wired via <code>goEtl()</code>; inline <code>page-etl</code> hub with 3 engine tiles + "Create ODS_CACHING" button</td></tr>
+        <tr><td><code>docker/webconsole/</code></td><td>All 4 HTML files copied here + Dockerfile updated with COPY lines → baked into <code>192.168.1.50:30500/webconsole:latest</code></td></tr>
+      </tbody>
+    </table>
+
+    <div class="section-label" style="margin-top:20px">Infrastructure changes</div>
+    <table>
+      <thead><tr><th>File</th><th>Change</th></tr></thead>
+      <tbody>
+        <tr><td><code>manifests/access/stardata-spa.yaml</code></td><td>Added <code>location /api/etl/</code> nginx proxy block → <code>etl-api.prod.svc.cluster.local:8000</code>; changed <code>try_files</code> for .html to <code>=404</code> so ETL pages serve directly</td></tr>
+        <tr><td><code>manifests/stardata/stardata-api-proxy.yaml</code></td><td>Added <code>location /api/etl/</code> proxy block (alternative path)</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  
+  <div class="card">
+    <h2>Architecture — how it all connects</h2>
+    <pre style="margin-top:10px">
+Browser → https://stardata.stardatadb.com
+         → oauth2-proxy (Pocket ID auth)
+         → stardata-spa nginx (access ns)
+              /               → stardata.html (index via try_files)
+              /etl-cdc.html   → etl-cdc.html  (served directly)
+              /etl-flink.html → etl-flink.html (served directly)
+              /etl-sqlmesh.html → etl-sqlmesh.html (served directly)
+              /api/doris/     → Doris FE HTTP :8030  (Basic auth hardcoded)
+              /api/etl/       → etl-api.prod:8000    (FastAPI)
+
+ETL API (FastAPI, prod ns, 2 pods)
+  ├─ Doris    → aiomysql → stardata-fe.prod:9030   (MySQL protocol, root / no-pw)
+  ├─ Flink    → httpx    → flinksql-gateway.flink:8083 (SQL Gateway REST v2)
+  ├─ Polaris  → httpx    → polaris-rest.prod:8181  (Iceberg REST catalog)
+  ├─ SQLMesh  → subprocess sqlmesh CLI on /app/models PVC
+  └─ State DB → asyncpg  → postgresql.prod:5432  db=etl_api  (async SQLAlchemy)
+
+Sources (read-only, Doris external catalogs):
+  oracle_cache_testing  → Oracle XE XEPDB1 schema CACHE_TESTING
+  pg_cache_testing      → PostgreSQL cache_testing db schema public
+  mongodb               → MongoDB cache_testing db
+
+Target (Doris, write):
+  ODS_CACHING database — native UNIQUE KEY (MoW) or Iceberg via Polaris
+    </pre>
+  </div>
+
+  
+  <div class="card">
+    <h2>Key configuration facts (save these for next session)</h2>
+    <div class="two">
+      <div>
+        <div class="section-label">Doris MySQL</div>
+        <ul>
+          <li>Host: <code>stardata-fe.prod.svc.cluster.local</code></li>
+          <li>Port: <code>9030</code> (MySQL wire protocol)</li>
+          <li>User: <code>root</code> / password: <em>empty</em></li>
+          <li>NodePort: <code>32530</code> (external access)</li>
+          <li>ODS_CACHING: <strong>not yet created</strong> in Doris</li>
+        </ul>
+      </div>
+      <div>
+        <div class="section-label">ETL API</div>
+        <ul>
+          <li>Service: <code>etl-api.prod.svc.cluster.local:8000</code></li>
+          <li>Image: <code>192.168.1.50:30500/stardata/etl-api:latest</code></li>
+          <li>DB: PostgreSQL <code>etl_api</code> (tables auto-created ✅)</li>
+          <li>ArgoCD path: <code>manifests/etl-api/</code></li>
+          <li>Health: <code>GET /api/etl/health → {"status":"ok"}</code></li>
+        </ul>
+      </div>
+      <div>
+        <div class="section-label">Secrets (all in prod ns)</div>
+        <ul>
+          <li><code>oracle-credentials</code> key: <code>oracle-password</code></li>
+          <li><code>mongodb-credentials</code> key: <code>mongodb-root-password</code></li>
+          <li><code>postgresql-credentials</code> key: <code>postgres-password</code></li>
+          <li><code>stardata-credentials</code> key: <code>admin-password</code> (empty)</li>
+        </ul>
+      </div>
+      <div>
+        <div class="section-label">Frontend URLs (oauth-protected)</div>
+        <ul>
+          <li><code>https://stardata.stardatadb.com</code> → hub (index)</li>
+          <li><code>.../etl-cdc.html</code> → Flink CDC</li>
+          <li><code>.../etl-flink.html</code> → Flink ETL canvas</li>
+          <li><code>.../etl-sqlmesh.html</code> → SQLMesh ETL</li>
+          <li>ETL nav in sidebar → opens inline <code>page-etl</code> hub</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+
+  
+  <div class="card">
+    <h2>🔲 Remaining work for next session</h2>
+    <table>
+      <thead><tr><th>#</th><th>Task</th><th>Priority</th><th>Notes</th></tr></thead>
+      <tbody>
+        <tr>
+          <td>1</td>
+          <td>Create <code>ODS_CACHING</code> database in Doris</td>
+          <td><span class="badge orange">High</span></td>
+          <td>Hit "Create ODS_CACHING in Doris" button on the ETL Studio hub page, or call <code>POST /api/etl/doris/ensure-ods-caching</code></td>
+        </tr>
+        <tr>
+          <td>2</td>
+          <td>ArgoCD auto-sync lag for latest commit (<code>3600df7</code>)</td>
+          <td><span class="badge orange">High</span></td>
+          <td>ArgoCD still shows <code>cc72ad6</code> as synced revision. Needs hard refresh or wait ~3 min for auto-sync to pick up aiomysql changes</td>
+        </tr>
+        <tr>
+          <td>3</td>
+          <td>End-to-end CDC pipeline test</td>
+          <td><span class="badge orange">High</span></td>
+          <td>Open <code>etl-cdc.html</code>, create pipeline Oracle→ODS_CACHING, verify Flink job starts and table is auto-created</td>
+        </tr>
+        <tr>
+          <td>4</td>
+          <td>End-to-end Flink ETL canvas test</td>
+          <td><span class="badge orange">High</span></td>
+          <td>Open <code>etl-flink.html</code>, drag Oracle source → transform → Doris sink, start job</td>
+        </tr>
+        <tr>
+          <td>5</td>
+          <td>End-to-end SQLMesh ETL test</td>
+          <td><span class="badge orange">High</span></td>
+          <td>Open <code>etl-sqlmesh.html</code>, create model from PostgreSQL → ODS_CACHING, run plan + apply</td>
+        </tr>
+        <tr>
+          <td>6</td>
+          <td>Iceberg table creation test</td>
+          <td><span class="badge blue">Medium</span></td>
+          <td>When creating a pipeline, select "Iceberg" table type — verify Polaris REST creates table in <code>ODS_CACHING</code> namespace</td>
+        </tr>
+        <tr>
+          <td>7</td>
+          <td>ETL Studio KPI tiles on home page</td>
+          <td><span class="badge blue">Medium</span></td>
+          <td>The home page ETL tile shows "—" for Pipelines running / Failed runs / Next run. Wire to real API (<code>/api/etl/cdc/pipelines</code> etc.)</td>
+        </tr>
+        <tr>
+          <td>8</td>
+          <td>SQLMesh PVC write permissions</td>
+          <td><span class="badge blue">Medium</span></td>
+          <td><code>sqlmesh-models</code> PVC is on worker2 (stardata taint). ETL API uses same PVC. Verify SQLMesh CLI can write models there</td>
+        </tr>
+        <tr>
+          <td>9</td>
+          <td>Fix <code>stardata-autobackup</code> ImagePullBackOff</td>
+          <td><span class="badge grey">Low</span></td>
+          <td>Unrelated pod failing. Image <code>stardata-autobackup</code> can't be pulled from registry</td>
+        </tr>
+        <tr>
+          <td>10</td>
+          <td>Flink CDC Kafka schema-history topic</td>
+          <td><span class="badge blue">Medium</span></td>
+          <td>CDC SQL needs a Kafka topic for schema history. Topic name pattern: <code>etl.cdc.schema-history.{pipeline_id}</code> — verify Kafka ACLs allow ETL API to auto-create topics</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  
+  <div class="card">
+    <h2>Git commits this session</h2>
+    <table>
+      <thead><tr><th>Hash</th><th>Message</th></tr></thead>
+      <tbody>
+        <tr><td><code>3600df7</code></td><td>refactor(etl-api): replace HTTP API with native MySQL (aiomysql) for Doris</td></tr>
+        <tr><td><code>cc72ad6</code></td><td>fix(etl-api): route Doris queries via /api/doris/ proxy prefix</td></tr>
+        <tr><td><code>528ecfc</code></td><td>feat: add ETL Studio — Flink CDC, Flink ETL, SQLMesh ETL (32 files, +10k lines)</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  
+  <div class="card">
+    <h2>How to continue in a new session</h2>
+    <p style="margin-bottom:12px;color:#57606a">Paste the following block at the start of your new chat:</p>
+    <pre>
+I am continuing the ETL Studio project for stardata.stardatadb.com.
+
+CURRENT STATE (as of 2026-11-30):
+- ETL API (FastAPI) is DEPLOYED and RUNNING in prod namespace (2 pods healthy)
+- Uses aiomysql to connect to Doris FE port 9030 (MySQL protocol) directly
+- 3 frontend pages deployed: etl-cdc.html, etl-flink.html, etl-sqlmesh.html
+- All 4 ArgoCD apps are Synced+Healthy: etl-api, stardata-spa, webconsole, stardata
+- Latest git commit: 3600df7 on main branch
+- Repo: github.com/johnmillermca/stardatadblabs
+- Workspace: /home/star_master/k8s-platform
+
+WHAT NEEDS TO BE DONE NEXT:
+1. Create ODS_CACHING database in Doris
+   curl -X POST http://etl-api.prod.svc.cluster.local:8000/api/etl/doris/ensure-ods-caching
+2. End-to-end test: CDC pipeline (Oracle CACHE_TESTING → ODS_CACHING)
+3. End-to-end test: Flink ETL canvas job
+4. End-to-end test: SQLMesh model plan/apply
+5. Wire ETL Studio KPI tiles on the home page (index.html) to real API data
+6. Test Iceberg table creation via Polaris REST catalog
+
+SOURCES:
+- Oracle: oracle-xe.prod.svc.cluster.local:1521 PDB=XEPDB1 schema=CACHE_TESTING
+- MongoDB: mongodb.prod.svc.cluster.local:27017 db=cache_testing user=root
+- PostgreSQL: postgresql.prod.svc.cluster.local:5432 db=cache_testing user=postgres
+
+DORIS:
+- MySQL: stardata-fe.prod.svc.cluster.local:9030  user=root  password=(empty)
+- Target DB: ODS_CACHING (needs to be created first)
+
+ETL API base URL (internal): http://etl-api.prod.svc.cluster.local:8000
+ETL API base URL (external): https://stardata.stardatadb.com/api/etl/
+    </pre>
+  </div>
+
+  <hr />
+  <p style="text-align:center;font-size:12px;color:#57606a;padding-top:16px">Made with IBM Bob</p>
+</div>
+</body>
+</html>

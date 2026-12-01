@@ -1,0 +1,381 @@
+
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>ETL Studio — Session Handoff #2</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:#f7f8fa;font-family:-apple-system,"Segoe UI",system-ui,sans-serif;font-size:14px;line-height:1.6;color:#1f2328;padding:32px 20px 64px}
+.wrap{max-width:920px;margin:0 auto;display:flex;flex-direction:column;gap:24px}
+h1{font-size:22px;font-weight:700}
+h2{font-size:15px;font-weight:700;margin-bottom:10px}
+h3{font-size:11px;font-weight:700;color:#57606a;text-transform:uppercase;letter-spacing:.06em;margin-bottom:8px;padding-bottom:5px;border-bottom:1px solid #e5e7eb}
+.card{background:#fff;border:1px solid #e5e7eb;border-radius:10px;padding:20px}
+.badge{display:inline-flex;align-items:center;gap:4px;padding:2px 9px;border-radius:999px;font-size:11px;font-weight:700}
+.green{background:#dcfce7;color:#166534}
+.orange{background:#fef3c7;color:#92400e}
+.red{background:#fee2e2;color:#991b1b}
+.blue{background:#dbeafe;color:#1e40af}
+table{width:100%;border-collapse:collapse}
+th{padding:7px 10px;text-align:left;font-size:11px;font-weight:700;color:#57606a;text-transform:uppercase;border-bottom:1px solid #e5e7eb;background:#f7f8fa}
+td{padding:8px 10px;border-bottom:1px solid #f1f5f9;font-size:13px;vertical-align:top}
+tr:last-child td{border-bottom:none}
+code{background:#f1f5f9;padding:1px 6px;border-radius:4px;font-family:ui-monospace,monospace;font-size:12px}
+pre{background:#0d1117;color:#e6edf3;padding:14px 16px;border-radius:8px;font:400 12px/1.65 ui-monospace,monospace;overflow-x:auto;white-space:pre}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.three{display:grid;grid-template-columns:1fr 1fr 1fr;gap:16px}
+ul{padding-left:18px;display:flex;flex-direction:column;gap:4px}
+li{font-size:13px}
+.step{display:flex;gap:12px;padding:10px 0;border-bottom:1px solid #f1f5f9}
+.step:last-child{border-bottom:none}
+.step-num{width:24px;height:24px;border-radius:50%;background:#3b82d4;color:#fff;font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:center;flex-shrink:0;margin-top:1px}
+.step-num.done{background:#22c55e}
+.step-num.hot{background:#f59e0b}
+.step-body{flex:1}
+.step-title{font-weight:600;font-size:13px}
+.step-desc{color:#57606a;font-size:12px;margin-top:3px}
+hr{border:none;border-top:1px solid #e5e7eb}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div>
+    <div style="display:flex;align-items:center;gap:12px;margin-bottom:6px">
+      <svg width="28" height="28"><rect width="32" height="32" rx="8" fill="#14171C"></rect><path d="M16 7l2.6 5.6 6.1.7-4.5 4.1 1.2 6-5.4-3-5.4 3 1.2-6-4.5-4.1 6.1-.7z" fill="#fff"></path></svg>
+      <h1>ETL Studio — Session Handoff #2</h1>
+    </div>
+    <p style="color:#57606a;font-size:13px">
+      Session ended: <strong>2026-12-01 01:16 UTC</strong>  | 
+      Repo: <code>github.com/johnmillermca/stardatadblabs</code>  | 
+      Branch: <code>main</code>  | 
+      Latest commit: <code>c23b4b5</code>
+    </p>
+  </div>
+
+  
+  <div class="card">
+    <h2>🔧 What changed this session (oldest → newest)</h2>
+    <table style="margin-top:8px">
+      <thead><tr><th>Commit</th><th>Message</th><th>Effect</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><code>49b8f4a</code></td>
+          <td>fix(flink): route SQL Gateway jobs to session cluster via -D flags</td>
+          <td>Committed the routing flags that were already written last session. ArgoCD synced. Pod rolled 2/2 on Flink <strong>2.0</strong>.</td>
+        </tr>
+        <tr>
+          <td><code>4ff2b90</code></td>
+          <td>feat(flink): upgrade to Flink 1.20.1 with CDC 3.7.0 connectors</td>
+          <td>
+            New image <code>192.168.1.50:30500/apache/flink:1.20.1-java17-cdc</code> built &amp; pushed.<br />
+            Connectors in <code>/opt/flink/lib/</code>: oracle-cdc 3.7.0-1.20, postgres-cdc 3.7.0-1.20, mongodb 2.0.0-1.20.0, kafka 3.4.0-1.20, doris 26.3.0, ojdbc11.<br />
+            Supplemental RBAC <code>flink-rbac-patch.yaml</code> added — grants <code>flink</code> SA get/list on <code>services</code> (required by KubernetesClusterDescriptor).<br />
+            ArgoCD synced. Pod <code>flinksql-cluster-7c968b9bb8-xb9vf</code> running 2/2 on Flink 1.20.1.
+          </td>
+        </tr>
+        <tr>
+          <td><code>c23b4b5</code></td>
+          <td>fix(etl-api): raise doris sink.buffer-flush.max-rows to 10000</td>
+          <td>Doris connector 26.3.0 hard-validates ≥ 10000 at DDL compile time. Was 500 → now 10000, interval 1000ms → 5000ms. ETL API rebuilt &amp; redeployed 2/2.</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  
+  <div class="card">
+    <h2>🟢 Live right now</h2>
+    <table style="margin-top:8px">
+      <thead><tr><th>Component</th><th>State</th><th>Note</th></tr></thead>
+      <tbody>
+        <tr><td>Flink JM pod</td><td><span class="badge green">2/2 Running</span></td><td><code>flinksql-cluster-7c968b9bb8-xb9vf</code> — Flink 1.20.1-java17-cdc on worker6</td></tr>
+        <tr><td>SQL Gateway sidecar</td><td><span class="badge green">Running :8083</span></td><td>Flink 1.20.1, oracle-cdc connector loads cleanly (confirmed in logs)</td></tr>
+        <tr><td>Flink TaskManagers</td><td><span class="badge orange">0 (pending job)</span></td><td>Reactive — TMs spawn once a streaming INSERT reaches the JM</td></tr>
+        <tr><td><code>etl-api</code> (prod)</td><td><span class="badge green">2/2 Running</span></td><td>Fresh image with 10000-row flush fix. <code>etl-api-57865c795f-*</code></td></tr>
+        <tr><td>CDC pipeline id=1</td><td><span class="badge orange">status=running (in PG)</span></td><td>Flink job submitted but killed by session close — see blocker below</td></tr>
+        <tr><td>Doris / ODS_CACHING</td><td><span class="badge green">Connected</span></td><td><code>cdc_orders</code> table exists with correct schema</td></tr>
+        <tr><td>RBAC patch</td><td><span class="badge green">Applied</span></td><td><code>flink-services-reader</code> Role + RoleBinding live in cluster</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  
+  <div class="card" style="border-left:4px solid #f59e0b">
+    <h2>⚠️ The One Active Blocker — flink_client.py closes session, killing streaming INSERT</h2>
+    <p style="color:#57606a;font-size:13px;margin:8px 0 14px">
+      <code>submit_sql_pipeline()</code> has a <code>finally: close_session(sid)</code> that fires immediately after the INSERT returns
+      <code>RUNNING</code>. Closing the SQL Gateway session cancels all jobs inside it — causing the
+      <code>InterruptedException</code> at <code>StreamingJobGraphGenerator</code>. The INSERT never reaches the JobManager and no TMs spawn.
+      The fix is <strong>already written in the working directory but NOT yet committed or deployed</strong>.
+    </p>
+    <div class="two">
+      <div>
+        <h3>Root cause (confirmed from gateway logs)</h3>
+        <pre>01:13:21 Session ab6e3a5c opened
+01:13:21 oracle-cdc connector configuration printed ✅
+01:13:25 InterruptedException at
+  StreamingJobGraphGenerator.createJobGraph()
+  ← session closed by finally block
+  while job graph was still serializing
+01:13:25 Session ab6e3a5c closed</pre>
+        <p style="font-size:12px;color:#57606a;margin-top:6px">Elapsed: 4 seconds — the entire lifecycle from open→submit→close.</p>
+      </div>
+      <div>
+        <h3>Fix already written — needs commit + deploy</h3>
+        <pre style="font-size:11px"># manifests/etl-api/app/flink_client.py
+# Changes:
+# 1. submit_sql_pipeline() does NOT close session on success
+#    — returns (session_handle, job_ids) instead of just job_ids
+# 2. _extract_job_id → _resolve_job_id_from_jm()
+#    polls gateway result page then falls back to JM REST /jobs
+# 3. submit_insert() raises with error details on FAILED
+#
+# manifests/etl-api/app/routers/cdc.py
+# Changes needed (not yet written):
+# — persist session_handle to pipeline row
+# — stop_pipeline: call close_session(session_handle)
+#   instead of cancel_job (or both)</pre>
+      </div>
+    </div>
+  </div>
+
+  
+  <div class="card">
+    <h2>🔲 Ordered steps for the new session</h2>
+    <div style="margin-top:8px">
+
+      <div class="step">
+        <div class="step-num hot">1</div>
+        <div class="step-body">
+          <div class="step-title">Finish flink_client.py fix + update cdc.py + rebuild + deploy</div>
+          <div class="step-desc">The flink_client.py edits were partially written but NOT committed (apply_diff was interrupted). Complete the edit, update cdc.py to persist session_handle, rebuild the ETL API image, push, rollout.</div>
+          <pre style="margin-top:6px;font-size:11px"># flink_client.py — submit_sql_pipeline() must:
+#   1. NOT call close_session() in finally on success
+#   2. return (session_handle, job_ids)
+#   3. Only close session in except block (failed submission)
+
+# cdc.py — start_pipeline() must:
+#   session_handle, job_ids = await fc.submit_sql_pipeline(statements)
+#   p.session_handle = session_handle   # add column to model
+#   OR store it alongside flink_job_ids_json
+
+# cdc.py — stop_pipeline() must:
+#   if p.session_handle: await fc.close_session(p.session_handle)
+
+# Then:
+cd /home/star_master/k8s-platform/manifests/etl-api
+podman build --tls-verify=false -t 192.168.1.50:30500/stardata/etl-api:latest .
+podman push --tls-verify=false 192.168.1.50:30500/stardata/etl-api:latest
+kubectl -n prod rollout restart deployment/etl-api
+git add manifests/etl-api/app/flink_client.py manifests/etl-api/app/routers/cdc.py
+git commit -m "fix(flink-client): keep session open for streaming INSERT jobs"
+git push</pre>
+        </div>
+      </div>
+
+      <div class="step">
+        <div class="step-num">2</div>
+        <div class="step-body">
+          <div class="step-title">Stop + restart pipeline 1, watch TMs spawn</div>
+          <div class="step-desc">With the session-close fix deployed, re-submit pipeline 1 and watch kubectl -n flink get pods — 3 TaskManager pods should appear as the job requests slots.</div>
+          <pre style="margin-top:6px;font-size:11px">kubectl exec -n prod deploy/etl-api -- python3 -c "
+import asyncio, httpx
+async def m():
+    b = 'http://localhost:8000'
+    async with httpx.AsyncClient(timeout=30) as c:
+        await c.post(f'{b}/api/etl/cdc/pipelines/1/stop')
+        r = await c.post(f'{b}/api/etl/cdc/pipelines/1/start')
+        import json; d=r.json()
+        print('status:', d.get('status'), '| job_ids:', d.get('flink_job_ids'))
+asyncio.run(m())"
+
+# Then watch:
+kubectl -n flink get pods -w</pre>
+        </div>
+      </div>
+
+      <div class="step">
+        <div class="step-num">3</div>
+        <div class="step-body">
+          <div class="step-title">Verify rows flowing into Doris cdc_orders</div>
+          <div class="step-desc">Once TMs are running, confirm data is arriving in Doris.</div>
+          <pre style="margin-top:6px;font-size:11px">kubectl exec -n prod deploy/etl-api -- python3 -c "
+import asyncio
+from app import doris_client as dc
+async def m():
+    rows = await dc.query('SELECT COUNT(*) as n FROM ODS_CACHING.cdc_orders')
+    print('rows:', rows)
+asyncio.run(m())"</pre>
+        </div>
+      </div>
+
+      <div class="step">
+        <div class="step-num">4</div>
+        <div class="step-body">
+          <div class="step-title">Create CUSTOMERS + ORDER_ITEMS CDC pipelines</div>
+          <div class="step-desc">Use POST /api/etl/cdc/pipelines with tables=["CUSTOMERS","ORDER_ITEMS"] and start them.</div>
+        </div>
+      </div>
+
+      <div class="step">
+        <div class="step-num">5</div>
+        <div class="step-body">
+          <div class="step-title">End-to-end SQLMesh ETL model</div>
+          <div class="step-desc">Open etl-sqlmesh.html. Create a model from PostgreSQL source → ODS_CACHING. Run plan + apply. Verify transformed table in Doris.</div>
+        </div>
+      </div>
+
+    </div>
+  </div>
+
+  
+  <div class="card">
+    <h2>Key config facts</h2>
+    <div class="three" style="margin-top:10px">
+      <div>
+        <h3>Flink (upgraded this session)</h3>
+        <ul>
+          <li>Image: <code>192.168.1.50:30500/apache/flink:1.20.1-java17-cdc</code></li>
+          <li>flinkVersion: <code>v1_20</code></li>
+          <li>Dockerfile: <code>docker/flink-cdc/Dockerfile</code></li>
+          <li>JM pod: <code>flinksql-cluster-7c968b9bb8-xb9vf</code></li>
+          <li>SQL Gateway: <code>flinksql-gateway.flink.svc.cluster.local:8083</code></li>
+          <li>REST: <code>flinksql-gateway.flink.svc.cluster.local:8081</code></li>
+          <li>API path: <code>/v3/sessions</code></li>
+        </ul>
+      </div>
+      <div>
+        <h3>Connectors (all in /opt/flink/lib/)</h3>
+        <ul>
+          <li><code>flink-cdc-runtime 3.7.0-1.20</code></li>
+          <li><code>flink-cdc-pipeline-connector-oracle 3.7.0-1.20</code></li>
+          <li><code>flink-cdc-pipeline-connector-postgres 3.7.0-1.20</code></li>
+          <li><code>flink-connector-mongodb 2.0.0-1.20.0</code></li>
+          <li><code>flink-sql-connector-kafka 3.4.0-1.20</code></li>
+          <li><code>flink-doris-connector-1.20 26.3.0</code></li>
+          <li><code>ojdbc11</code> (Oracle JDBC)</li>
+        </ul>
+      </div>
+      <div>
+        <h3>ETL API &amp; Sources</h3>
+        <ul>
+          <li>Service: <code>etl-api.prod.svc.cluster.local:8000</code></li>
+          <li>Image: <code>192.168.1.50:30500/stardata/etl-api:latest</code></li>
+          <li>Oracle: <code>oracle-xe.prod.svc.cluster.local:1521</code> PDB=XEPDB1</li>
+          <li>MongoDB: <code>mongodb.prod.svc.cluster.local:27017</code></li>
+          <li>PostgreSQL: <code>postgresql.prod.svc.cluster.local:5432</code></li>
+          <li>Doris: <code>stardata-fe.prod.svc.cluster.local:9030</code> root/no-pw</li>
+          <li>Doris HTTP: <code>:8030</code> (stream load fenodes)</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+
+  
+  <div class="card">
+    <h2>🔍 Diagnosis chain this session (for context)</h2>
+    <table style="margin-top:8px">
+      <thead><tr><th>#</th><th>Error observed</th><th>Root cause</th><th>Fix</th></tr></thead>
+      <tbody>
+        <tr>
+          <td>1</td>
+          <td><code>KubernetesClientException: get Service flinksql-cluster-rest failed</code></td>
+          <td>flink Role had no <code>services</code> permission — KubernetesClusterDescriptor can't look up the JM REST service</td>
+          <td><code>flink-rbac-patch.yaml</code> applied live + committed ✅</td>
+        </tr>
+        <tr>
+          <td>2</td>
+          <td><code>Cannot discover a connector 'oracle-cdc'</code></td>
+          <td>Flink 2.0 has no CDC connectors published for it; image only had kafka</td>
+          <td>Upgraded to Flink 1.20.1 + bundled CDC 3.7.0-1.20 connectors ✅</td>
+        </tr>
+        <tr>
+          <td>3</td>
+          <td><code>bufferFlushMaxRows must be ≥ 10000</code></td>
+          <td>Doris connector 26.3.0 hard-validates at DDL compile time. Old value was 500.</td>
+          <td><code>sql_generator.py</code>: 500→10000 rows, 1000→5000ms interval. DB row regenerated. ✅</td>
+        </tr>
+        <tr>
+          <td>4</td>
+          <td><code>InterruptedException at StreamingJobGraphGenerator</code></td>
+          <td><code>submit_sql_pipeline()</code> closes the session in <code>finally</code> immediately after INSERT returns RUNNING — kills the in-flight job graph serialization</td>
+          <td>Remove <code>close_session</code> from finally; keep session open for life of streaming job. <strong>Fix written, NOT yet committed.</strong></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  
+  <div class="card">
+    <h2>Copy-paste block for new session</h2>
+    <pre style="margin-top:10px">I am continuing the StarData ETL Studio project.
+
+CURRENT STATE (2026-12-01 01:16 UTC):
+- Workspace: /home/star_master/k8s-platform
+- Repo: github.com/johnmillermca/stardatadblabs  branch: main  commit: c23b4b5
+- Flink: UPGRADED to 1.20.1 (image: 192.168.1.50:30500/apache/flink:1.20.1-java17-cdc)
+  Connectors in /opt/flink/lib/: oracle-cdc 3.7.0-1.20, postgres-cdc 3.7.0-1.20,
+  mongodb 2.0.0-1.20.0, kafka 3.4.0-1.20, doris 26.3.0, ojdbc11
+- Flink pod: flinksql-cluster-7c968b9bb8-xb9vf  2/2 Running (Flink 1.20.1)
+- ETL API: 2/2 Running, image rebuilt with doris flush fix (10000 rows)
+- CDC pipeline id=1 (oracle-orders-cdc, table ORDERS): status=running in PG
+  BUT Flink job is NOT actually running — killed by session close bug (see below)
+
+IMMEDIATE BLOCKER (fix this first — highest priority):
+manifests/etl-api/app/flink_client.py has a bug:
+  submit_sql_pipeline() calls close_session(sid) in a finally block.
+  This kills the streaming INSERT job 4 seconds after submission.
+  The job never reaches the JobManager → 0 TMs spawn.
+
+THE FIX:
+  1. In submit_sql_pipeline():
+     - Remove "finally: await close_session(sid)"
+     - Only close session in the except block (failed submissions)
+     - Return (session_handle, job_ids) instead of just job_ids
+
+  2. In routers/cdc.py start_pipeline():
+     - Unpack: session_handle, job_ids = await fc.submit_sql_pipeline(statements)
+     - Persist session_handle (add field to pipeline model or alongside job_ids_json)
+
+  3. In routers/cdc.py stop_pipeline():
+     - Add: if p.session_handle: await fc.close_session(p.session_handle)
+
+  4. Rebuild + push + rollout:
+     cd /home/star_master/k8s-platform/manifests/etl-api
+     podman build --tls-verify=false -t 192.168.1.50:30500/stardata/etl-api:latest .
+     podman push --tls-verify=false 192.168.1.50:30500/stardata/etl-api:latest
+     kubectl -n prod rollout restart deployment/etl-api
+
+  5. After deploy, stop+start pipeline 1 and watch kubectl -n flink get pods -w
+     Expect 3 TaskManager pods to appear as the job requests slots.
+
+KEY API PATHS (all confirmed working):
+  GET  /api/etl/health
+  GET  /api/etl/stats
+  GET  /api/etl/introspect/sources          (oracle/mongodb/postgres all connected)
+  POST /api/etl/cdc/pipelines               (create + auto-create Doris table)
+  POST /api/etl/cdc/pipelines/{id}/start    (submit to Flink)
+  POST /api/etl/cdc/pipelines/{id}/stop
+
+FLINK GATEWAY (from inside etl-api pod):
+  base = http://flinksql-gateway.flink.svc.cluster.local:8083
+  POST {base}/v3/sessions  {"sessionName":"x","properties":{}}
+  POST {base}/v3/sessions/{sid}/statements  {"statement":"..."}
+  GET  {base}/v3/sessions/{sid}/operations/{op}/status
+  GET  {base}/v3/sessions/{sid}/operations/{op}/result/0
+  DELETE {base}/v3/sessions/{sid}   ← only call this to STOP a pipeline
+
+SOURCES:
+  Oracle: oracle-xe.prod.svc.cluster.local:1521  PDB=XEPDB1  schema=CACHE_TESTING
+    Tables: CUSTOMERS, ORDERS, ORDER_ITEMS, PRODUCTS, INVENTORY_EVENTS, DML_TEST, +1
+  MongoDB: mongodb.prod.svc.cluster.local:27017  db=cache_testing
+  PostgreSQL: postgresql.prod.svc.cluster.local:5432  db=cache_testing
+TARGET: Doris ODS_CACHING (aiomysql → stardata-fe.prod.svc.cluster.local:9030 root/no-pw)</pre>
+  </div>
+
+  <hr />
+  <p style="text-align:center;font-size:12px;color:#57606a;padding-top:16px">Made with IBM Bob</p>
+</div>
+</body>
+</html>
