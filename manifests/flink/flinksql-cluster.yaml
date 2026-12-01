@@ -113,6 +113,44 @@ spec:
               - name: flink-state
                 mountPath: /opt/flink/ha
                 subPath: ha
+          # ── SQL Gateway sidecar — starts the REST endpoint on port 8083 ───
+          - name: sql-gateway
+            image: 192.168.1.50:30500/apache/flink:2.0.0-java17-kafka
+            imagePullPolicy: IfNotPresent
+            command:
+              - /bin/bash
+              - -c
+              - |
+                # Wait until the JobManager REST port (8081) is ready
+                until wget -qO- http://localhost:8081/overview >/dev/null 2>&1; do
+                  echo "Waiting for JobManager..."; sleep 3;
+                done
+                echo "JobManager ready — starting SQL Gateway"
+                exec /opt/flink/bin/sql-gateway.sh start-foreground
+            env:
+              - name: FLINK_CONF_DIR
+                value: /opt/flink/conf
+            ports:
+              - name: sql-gateway
+                containerPort: 8083
+                protocol: TCP
+            volumeMounts:
+              - name: flink-state
+                mountPath: /opt/flink/checkpoints
+                subPath: checkpoints
+              - name: flink-state
+                mountPath: /opt/flink/savepoints
+                subPath: savepoints
+              - name: flink-state
+                mountPath: /opt/flink/ha
+                subPath: ha
+            resources:
+              requests:
+                memory: "512Mi"
+                cpu: "0.25"
+              limits:
+                memory: "768Mi"
+                cpu: "0.5"
         volumes:
           - name: flink-state
             persistentVolumeClaim:
