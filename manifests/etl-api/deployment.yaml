@@ -94,24 +94,26 @@ spec:
               value: "oracle-xe.prod.svc.cluster.local"
             - name: ORACLE_PORT
               value: "1521"
-            # Both ORACLE_SID and ORACLE_PDB point to the same PDB value.
+            # CDB root service (required for LogMiner — ORA-65040 fix)
+            - name: ORACLE_CDB
+              value: "XE"
             - name: ORACLE_SID
               value: "XEPDB1"
             - name: ORACLE_PDB
               value: "XEPDB1"
+            # C##DBZUSER is the common CDB user with LOGMINING grant
             - name: ORACLE_USER
-              value: "system"
-            # secret key is oracle-password
+              value: "C##DBZUSER"
             - name: ORACLE_PASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: oracle-credentials
-                  key: oracle-password
+                  name: oracle-dbz-credentials
+                  key: oracle-dbz-password
             - name: ORACLE_PASS
               valueFrom:
                 secretKeyRef:
-                  name: oracle-credentials
-                  key: oracle-password
+                  name: oracle-dbz-credentials
+                  key: oracle-dbz-password
 
             # ── MongoDB source ──────────────────────────────────────────────
             - name: MONGODB_HOST

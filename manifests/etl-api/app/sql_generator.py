@@ -14,9 +14,12 @@ DORIS_PASS = os.getenv("DORIS_PASS", "")
 
 ORACLE_HOST = os.getenv("ORACLE_HOST", "oracle-xe.prod.svc.cluster.local")
 ORACLE_PORT = os.getenv("ORACLE_PORT", "1521")
-ORACLE_PDB = os.getenv("ORACLE_PDB", "XEPDB1")
-ORACLE_USER = os.getenv("ORACLE_USER", "CACHE_TESTING")
-ORACLE_PASS = os.getenv("ORACLE_PASS", "")
+# LogMiner requires a CDB root connection — connect to service XE (the CDB),
+# not XEPDB1 (the PDB).  ORA-65040 fires when DBMS_LOGMNR is started from a PDB.
+ORACLE_CDB   = os.getenv("ORACLE_CDB",  "XE")       # CDB root service name
+ORACLE_PDB   = os.getenv("ORACLE_PDB",  "XEPDB1")   # kept for schema resolution
+ORACLE_USER  = os.getenv("ORACLE_USER", "C##DBZUSER")
+ORACLE_PASS  = os.getenv("ORACLE_PASS", "Priya1982")
 
 MONGO_URI = os.getenv(
     "MONGO_URI",
@@ -78,6 +81,9 @@ def oracle_cdc_source_ddl(
 ) -> str:
     col_defs = _columns_to_flink_ddl(columns, primary_keys)
     src_id = f"src_oracle_{table_name}"
+    # database-name must be the CDB name (XE), not the PDB (XEPDB1).
+    # Debezium LogMiner requires a CDB root connection; ORA-65040 fires otherwise.
+    # schema-name is qualified as PDB.SCHEMA so Debezium can locate the table.
     return f"""CREATE TABLE IF NOT EXISTS `{src_id}` (
 {col_defs}
 ) WITH (
@@ -86,12 +92,13 @@ def oracle_cdc_source_ddl(
   'port'               = '{ORACLE_PORT}',
   'username'           = '{ORACLE_USER}',
   'password'           = '{ORACLE_PASS}',
-  'database-name'      = '{ORACLE_PDB}',
-  'schema-name'        = 'CACHE_TESTING',
+  'database-name'      = '{ORACLE_CDB}',
+  'schema-name'        = '{ORACLE_PDB}.CACHE_TESTING',
   'table-name'         = '{table_name}',
   'scan.startup.mode'  = '{startup_mode}',
+  'debezium.log.mining.strategy'            = 'online_catalog',
   'debezium.database.history.kafka.bootstrap.servers' = 'strimzi-kafka-kafka-bootstrap.prod.svc.cluster.local:9092',
-  'debezium.database.history.kafka.topic' = 'schema-history.oracle.{table_name.lower()}'
+  'debezium.database.history.kafka.topic'   = 'schema-history.oracle.{table_name.lower()}'
 );"""
 
 
