@@ -77,7 +77,7 @@ def oracle_cdc_source_ddl(
     table_name: str,
     columns: list[dict],
     primary_keys: list[str],
-    startup_mode: str = "initial",
+    startup_mode: str = "never",
 ) -> str:
     col_defs = _columns_to_flink_ddl(columns, primary_keys)
     src_id = f"src_oracle_{table_name}"

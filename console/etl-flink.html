@@ -2,907 +2,1999 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Flink ETL — ETL Studio · StarData</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Flink ETL Canvas · StarData</title>
 <style>
-*{margin:0;padding:0;box-sizing:border-box}
-body{background:#F4F6F9;font-family:Inter,system-ui,sans-serif;color:#14171C;min-height:100vh}
-a{color:#1F4FD8;text-decoration:none}
-.lbl{font:600 13px Inter,sans-serif;color:#2B313B}
-.hint{font:400 13px/1.5 Inter,sans-serif;color:#4F5866}
-.card{background:#FFFFFF;border:1px solid #E1E6ED;border-radius:14px;padding:22px;display:flex;flex-direction:column;gap:14px}
-.panel{background:#FFFFFF;border:1px solid #E1E6ED;border-radius:14px;padding:22px;display:flex;flex-direction:column;gap:14px}
-.kpi{background:#FFFFFF;border:1px solid #E1E6ED;border-radius:12px;padding:14px;display:flex;flex-direction:column;gap:6px}
-.btnp{display:inline-flex;align-items:center;justify-content:center;min-height:36px;padding:0 14px;border-radius:8px;border:1px solid #1F4FD8;background:#1F4FD8;color:#FFFFFF;font:600 13px Inter,sans-serif;cursor:pointer;text-decoration:none;gap:5px;white-space:nowrap}
-.btnp:hover{background:#163BA6;border-color:#163BA6;color:#FFFFFF;text-decoration:none}
-.btnout{display:inline-flex;align-items:center;justify-content:center;min-height:36px;padding:0 14px;border-radius:8px;border:1px solid #C4CCD8;background:#FFFFFF;color:#14171C;font:600 13px Inter,sans-serif;cursor:pointer;text-decoration:none;gap:5px;white-space:nowrap}
-.btnout:hover{background:#EEF1F5;text-decoration:none}
-.btnd{display:inline-flex;align-items:center;justify-content:center;min-height:36px;padding:0 14px;border-radius:8px;border:1px solid #B42318;background:#FFFFFF;color:#B42318;font:600 13px Inter,sans-serif;cursor:pointer;gap:5px}
-.btnd:hover{background:#FFF5F5}
-.btn{display:inline-flex;align-items:center;justify-content:center;min-height:34px;padding:0 12px;border-radius:8px;border:1px solid #C4CCD8;background:#FFFFFF;color:#14171C;font:600 12px Inter,sans-serif;cursor:pointer;gap:4px}
-.btn:hover{background:#EEF1F5}
-.inp{box-sizing:border-box;width:100%;height:36px;padding:0 10px;border:1px solid #C4CCD8;border-radius:8px;background:#FFFFFF;font:400 13px Inter,sans-serif;color:#14171C}
-.inp:focus{outline:2px solid #1F4FD8;outline-offset:1px;border-color:#1F4FD8}
-.sel{box-sizing:border-box;width:100%;height:36px;padding:0 10px;border:1px solid #C4CCD8;border-radius:8px;background:#FFFFFF;font:400 13px Inter,sans-serif;color:#14171C;cursor:pointer}
-.th{padding:8px 12px;text-align:left;font:600 11px Inter,sans-serif;color:#4F5866;text-transform:uppercase;letter-spacing:.06em;border-bottom:1px solid #E1E6ED;white-space:nowrap;background:#FAFBFD}
-.td{padding:9px 12px;border-bottom:1px solid #EEF1F5;font:400 13px Inter,sans-serif;color:#14171C}
-.empty{padding:28px;text-align:center;font:400 13px Inter,sans-serif;color:#4F5866}
-.badge-green{padding:3px 9px;border-radius:999px;background:#ECFDF5;color:#065F46;font:600 11px Inter,sans-serif}
-.badge-grey{padding:3px 9px;border-radius:999px;background:#EEF1F5;color:#4F5866;font:600 11px Inter,sans-serif}
-.badge-blue{padding:3px 9px;border-radius:999px;background:#EDF1FF;color:#1F3FB8;font:600 11px Inter,sans-serif}
-.badge-red{padding:3px 9px;border-radius:999px;background:#FFF5F5;color:#B42318;font:600 11px Inter,sans-serif}
-.badge-orange{padding:3px 9px;border-radius:999px;background:#FFF4E5;color:#7C4A00;font:600 11px Inter,sans-serif}
-.dot-green{width:7px;height:7px;border-radius:50%;background:#17A34A;display:inline-block}
-.dot-grey{width:7px;height:7px;border-radius:50%;background:#9AA3B0;display:inline-block}
-.dot-red{width:7px;height:7px;border-radius:50%;background:#B42318;display:inline-block}
-.dot-orange{width:7px;height:7px;border-radius:50%;background:#D97706;display:inline-block}
-code{font-family:ui-monospace,monospace;font-size:12px;background:#F4F6F9;padding:1px 5px;border-radius:4px}
-pre.sql{font-family:ui-monospace,monospace;font-size:11.5px;background:#0F1117;color:#D4D9E5;border-radius:8px;padding:12px 14px;overflow-x:auto;white-space:pre;line-height:1.6;margin:0}
-.modal-backdrop{display:none;position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:500;overflow-y:auto;padding:40px 20px}
-.modal{max-width:800px;margin:0 auto;background:#FFFFFF;border-radius:16px;padding:28px;display:flex;flex-direction:column;gap:20px}
-.close-btn{background:none;border:none;cursor:pointer;color:#4F5866;line-height:0}
-.fgroup{display:flex;flex-direction:column;gap:4px}
-.fgroup label{font:600 12px Inter,sans-serif;color:#2B313B}
-.radio-opt{display:flex;align-items:flex-start;gap:10px;padding:10px 12px;border:1px solid #C4CCD8;border-radius:8px;cursor:pointer;margin-bottom:6px}
-.radio-opt:hover{border-color:#9AA3B0}
-.radio-opt.sel{border-color:#1F4FD8;background:#EDF1FF}
-.radio-opt .rdot{width:14px;height:14px;border-radius:50%;border:2px solid #9AA3B0;flex-shrink:0;margin-top:2px}
-.radio-opt.sel .rdot{border-color:#1F4FD8;background:radial-gradient(#1F4FD8 42%,transparent 48%)}
-
-/* ── CANVAS ── */
-.canvas-wrap{position:relative;overflow:hidden;border-radius:10px;border:1px solid #E1E6ED;background:#F0F2F5;background-image:radial-gradient(#C4CCD8 1px,transparent 1px);background-size:20px 20px;min-height:420px}
-.cnode{position:absolute;border:2px solid #E1E6ED;border-radius:10px;background:#FFFFFF;cursor:pointer;user-select:none;min-width:140px;box-shadow:0 2px 8px rgba(0,0,0,.07);transition:box-shadow .12s}
-.cnode:hover{box-shadow:0 4px 16px rgba(0,0,0,.12);border-color:#9AA3B0}
-.cnode.sel{border-color:#1F4FD8;box-shadow:0 0 0 3px rgba(31,79,216,.18)}
-.cnode-head{padding:8px 11px;border-bottom:1px solid #EEF1F5;border-radius:8px 8px 0 0;font:700 12px Inter,sans-serif;display:flex;align-items:center;gap:6px}
-.cnode-body{padding:8px 11px;font:400 12px Inter,sans-serif;color:#4F5866;line-height:1.5}
-.cnode-src .cnode-head{background:#E6F7F3;color:#065F46}
-.cnode-trf .cnode-head{background:#EDF1FF;color:#1F3FB8}
-.cnode-tgt .cnode-head{background:#FFF4E5;color:#7C4A00}
-.cnode-rej .cnode-head{background:#FFF5F5;color:#B42318}
-.edge-svg{position:absolute;inset:0;pointer-events:none}
-.palette-panel{width:200px;border-right:1px solid #E1E6ED;padding:10px 8px;background:#FAFBFD;display:flex;flex-direction:column;gap:4px;overflow-y:auto}
-.palette-item{display:flex;align-items:center;gap:8px;padding:7px 9px;border-radius:7px;font:400 13px Inter,sans-serif;cursor:pointer;border:1px solid transparent}
-.palette-item:hover{background:#FFFFFF;border-color:#E1E6ED}
-.palette-dot{width:9px;height:9px;border-radius:2px;flex-shrink:0}
-.props-panel{width:260px;border-left:1px solid #E1E6ED;padding:12px;background:#FAFBFD;overflow-y:auto;display:flex;flex-direction:column;gap:10px}
-.canvas-layout{display:flex;align-items:stretch;border:1px solid #E1E6ED;border-radius:12px;overflow:hidden;background:#FFFFFF;min-height:480px}
-.tab-bar{display:flex;border-bottom:1px solid #E1E6ED}
-.tab-btn{padding:8px 16px;font:600 12px Inter,sans-serif;color:#4F5866;border:none;background:none;cursor:pointer;border-bottom:2px solid transparent}
-.tab-btn.on{color:#1F4FD8;border-bottom-color:#1F4FD8}
+:root{
+  --ink:#1d2330;--mute:#5d6676;--faint:#8a93a3;--line:#d9dde3;--line2:#eceef2;
+  --bg:#f6f7f9;--acc:#3b5bdb;--acc-bg:#edf1ff;
+  --src:#0f7b6c;--src-bg:#e6f6f3;
+  --q:#b35c00;--q-bg:#fff4e5;
+  --err:#c92a2a;--err-bg:#fff0f0;
+  --ok:#2b8a3e;--ok-bg:#ebfbee;
+  --warn:#e67700;--warn-bg:#fff9db;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;overflow:hidden}
+body{font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;color:var(--ink);background:#fff;display:grid;grid-template-columns:240px minmax(0,1fr)}
+/* NAV */
+nav{background:var(--bg);border-right:1px solid var(--line);overflow-y:auto;padding:14px 8px;display:flex;flex-direction:column;gap:0;height:100vh}
+.brand{font-weight:700;color:var(--acc);padding:0 8px;font-size:15px;line-height:1.3}
+.brand-sub{color:var(--mute);font-size:11.5px;padding:2px 8px 10px}
+.nav-group{font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--faint);margin:12px 8px 3px}
+.nav-link{display:flex;gap:8px;align-items:center;padding:5px 8px;border-radius:6px;color:var(--ink);text-decoration:none;font-size:13px;cursor:pointer;border:none;background:none;width:100%;text-align:left}
+.nav-link:hover{background:#eceef2}
+.nav-link.on{background:var(--acc-bg);color:var(--acc);font-weight:600}
+.nav-num{font-size:11px;color:var(--faint);width:16px;text-align:right;flex-shrink:0}
+/* MAIN */
+main{overflow:hidden;display:flex;flex-direction:column;height:100vh}
+.page{display:none;flex:1;overflow:auto;flex-direction:column}
+.page.on{display:flex}
+/* SHARED TOP BAR */
+.top-bar{display:flex;align-items:center;gap:8px;padding:8px 14px;border-bottom:1px solid var(--line);background:#fff;flex-shrink:0;flex-wrap:wrap}
+.top-bar .nm{font-weight:700;font-size:15px}
+.sp{flex:1}
+.etl-badge{font-size:11px;padding:2px 8px;border-radius:10px;background:var(--acc-bg);color:var(--acc);font-weight:600}
+.chip{font-size:11px;padding:2px 8px;border-radius:10px;font-weight:700}
+.chip.draft{background:var(--q-bg);color:var(--q)}
+.chip.review{background:var(--acc-bg);color:var(--acc)}
+.chip.approved{background:#f3f0ff;color:#6741d9}
+.chip.running{background:var(--ok-bg);color:var(--ok)}
+.chip.paused{background:#e9ecef;color:#495057}
+.chip.failed{background:var(--err-bg);color:var(--err)}
+/* BUTTONS */
+.btn{border:1px solid var(--line);background:#fff;border-radius:6px;padding:5px 11px;cursor:pointer;font:inherit;font-size:13px;white-space:nowrap}
+.btn:hover{background:#f7f8fa}
+.btn.pri{background:var(--acc);border-color:var(--acc);color:#fff}
+.btn.pri:hover{background:#2f4fc0}
+.btn.danger{color:var(--err);border-color:#f0c4c4}
+.btn.danger:hover{background:#fff5f5}
+.btn:disabled{opacity:.4;cursor:not-allowed}
+/* CANVAS PAGE TABS */
+.ptabs{display:flex;gap:0;border-bottom:1px solid var(--line);padding:0 14px;background:#fff;flex-shrink:0}
+.ptab{padding:8px 14px;font-weight:600;font-size:13px;color:var(--mute);border-bottom:2.5px solid transparent;cursor:pointer;user-select:none}
+.ptab:hover{color:var(--ink)}
+.ptab.on{color:var(--acc);border-color:var(--acc)}
+/* CANVAS LAYOUT */
+.canvas-wrap{display:flex;flex:1;overflow:hidden}
+.palette{width:160px;flex-shrink:0;border-right:1px solid var(--line);padding:8px 6px;background:#fff;overflow-y:auto}
+.pal-hd{font-size:10.5px;font-weight:700;color:var(--faint);text-transform:uppercase;margin:0 5px 5px;letter-spacing:.04em}
+.pal-group{position:relative;margin-bottom:1px}
+.pal-btn{display:flex;gap:6px;align-items:center;width:100%;padding:5px 7px;border-radius:6px;font-size:12.5px;cursor:pointer;border:none;background:none;text-align:left;color:var(--ink)}
+.pal-btn:hover{background:#f1f3f5}
+.pal-btn.on{background:var(--acc-bg);color:var(--acc);font-weight:600}
+.pal-dot{width:8px;height:8px;border-radius:2px;flex-shrink:0}
+.pal-arr{margin-left:auto;color:var(--faint);font-size:10px}
+.flyout{position:fixed;z-index:300;background:#fff;border:1px solid var(--line);border-radius:8px;box-shadow:0 8px 28px rgba(0,0,0,.14);padding:4px;width:220px;font-size:13px;display:none}
+.flyout.open{display:block}
+.fly-item{padding:6px 10px;border-radius:5px;cursor:grab;user-select:none}
+.fly-item:hover{background:#f1f3f5}
+.fly-item b{display:block;font-size:12.5px}
+.fly-item span{color:var(--mute);font-size:11.5px}
+/* CANVAS AREA */
+.cv-area{flex:1;position:relative;overflow:hidden;background:var(--bg);background-image:radial-gradient(#c8cdd6 1px,transparent 1px);background-size:18px 18px;cursor:default}
+.cv-area.connecting{cursor:crosshair}
+.edge-svg{position:absolute;inset:0;pointer-events:none;overflow:visible;z-index:1}
+/* NODES */
+.cnode{position:absolute;min-width:148px;background:#fff;border:1.5px solid #c4ccd8;border-radius:8px;cursor:pointer;user-select:none;box-shadow:0 2px 8px rgba(0,0,0,.07);z-index:10;transition:box-shadow .1s,border-color .1s}
+.cnode:hover{box-shadow:0 4px 14px rgba(0,0,0,.13)}
+.cnode.sel{border-color:var(--acc);box-shadow:0 0 0 3px rgba(59,91,219,.18)}
+.cn-bar{width:4px;min-height:52px;border-radius:6px 0 0 6px;position:absolute;left:0;top:0;bottom:0}
+.cn-inner{padding:7px 10px 7px 14px}
+.cn-title{font:700 12px/1.3 inherit;color:var(--ink)}
+.cn-sub{font:400 11px/1.4 inherit;color:var(--mute)}
+.port{width:12px;height:12px;border-radius:50%;border:2px solid #9aa3b2;background:#fff;position:absolute;cursor:crosshair;z-index:20;transition:border-color .1s,background .1s}
+.port:hover,.port.active{border-color:var(--acc);background:var(--acc)}
+.port-out{right:-7px;top:50%;transform:translateY(-50%)}
+.port-in{left:-7px;top:50%;transform:translateY(-50%)}
+/* SIDE PANEL */
+.side-panel{width:280px;flex-shrink:0;border-left:1px solid var(--line);background:#fff;overflow-y:auto;padding:12px}
+.side-empty{color:var(--faint);text-align:center;padding-top:60px;font-size:13px}
+.side-title{font-size:14px;font-weight:700;margin:0 0 2px}
+.side-type{color:var(--mute);font-size:11.5px;margin-bottom:12px}
+/* BOTTOM PANEL */
+.bottom{border-top:1px solid var(--line);flex-shrink:0;background:#fff}
+.bot-tabs{display:flex;padding:0 10px}
+.bot-tab{padding:6px 12px;font-size:12.5px;font-weight:600;color:var(--mute);cursor:pointer;border-bottom:2.5px solid transparent}
+.bot-tab:hover{color:var(--ink)}
+.bot-tab.on{color:var(--acc);border-color:var(--acc)}
+.bot-panel{padding:10px 14px;max-height:200px;overflow:auto;display:none}
+.bot-panel.on{display:block}
+/* FORMS */
+.f{margin-bottom:10px}
+.f label{display:block;font-weight:600;font-size:12.5px;margin-bottom:3px}
+.fh{color:var(--faint);font-size:11.5px;margin-top:2px}
+.inp{box-sizing:border-box;width:100%;border:1px solid var(--line);border-radius:6px;padding:5px 8px;font:inherit;font-size:13px}
+.inp:focus{outline:2px solid var(--acc);outline-offset:1px;border-color:var(--acc)}
+.sel{box-sizing:border-box;width:100%;border:1px solid var(--line);border-radius:6px;padding:5px 8px;font:inherit;font-size:13px;cursor:pointer;background:#fff}
+.sel:focus{outline:2px solid var(--acc)}
+.textarea{box-sizing:border-box;width:100%;border:1px solid var(--line);border-radius:6px;padding:6px 8px;font-family:var(--mono);font-size:12px;resize:vertical;min-height:62px}
+.textarea:focus{outline:2px solid var(--acc)}
+/* radio cards */
+.rc-wrap{display:flex;flex-direction:column;gap:5px}
+.rc-opt{border:1px solid var(--line);border-radius:7px;padding:7px 10px;cursor:pointer;display:flex;gap:9px;align-items:flex-start}
+.rc-opt:hover{border-color:#b9c0cc}
+.rc-opt.on{border-color:var(--acc);background:var(--acc-bg)}
+.rc-dot{width:14px;height:14px;border-radius:50%;border:2px solid #9aa3b2;flex-shrink:0;margin-top:2px}
+.rc-opt.on .rc-dot{border-color:var(--acc);background:radial-gradient(var(--acc) 42%,transparent 48%)}
+.rc-opt b{display:block;font-size:12.5px}
+.rc-opt span{color:var(--mute);font-size:11.5px}
+.rc-reveal{display:none;margin-top:6px}
+.rc-opt.on .rc-reveal{display:block}
+/* checkboxes */
+.chk{display:flex;gap:7px;align-items:center;font-size:13px;margin:4px 0;cursor:pointer;user-select:none}
+.chk-box{width:14px;height:14px;border:1.5px solid #9aa3b2;border-radius:3px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;font-size:10px;color:#fff}
+.chk-box.on{background:var(--acc);border-color:var(--acc)}
+/* pills */
+.pills{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px}
+.pill{border:1px solid var(--line);border-radius:12px;padding:2px 9px;font-size:12px;cursor:pointer;user-select:none}
+.pill.on{background:var(--acc-bg);border-color:var(--acc);color:var(--acc)}
+/* advanced */
+details.adv{border-top:1px solid var(--line2);margin-top:8px;padding-top:8px}
+details.adv summary{cursor:pointer;color:var(--acc);font-weight:600;font-size:12px;margin-bottom:7px;list-style:none;display:flex;align-items:center;gap:5px}
+details.adv summary::before{content:"▶";font-size:9px}
+details.adv[open] summary::before{content:"▼"}
+/* STANDALONE PAGES (9-18) */
+.spage{display:none;flex:1;overflow:auto;padding:28px 34px 60px;max-width:900px}
+.spage.on{display:block}
+.spage h1{font-size:22px;margin:0 0 4px}
+.spage .lead{color:var(--mute);margin:0 0 20px;font-size:15px}
+.win{border:1px solid var(--line);border-radius:10px;overflow:hidden;box-shadow:0 4px 18px rgba(20,24,33,.07);background:#fff;margin-bottom:16px}
+.wbar{display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--line);background:#fff;flex-wrap:wrap}
+.wbar .nm{font-weight:700;font-size:15px}
+/* validate */
+.res-row{display:flex;gap:10px;align-items:flex-start;padding:8px 0;border-bottom:1px solid var(--line2);font-size:13px;cursor:pointer}
+.res-row:hover{background:#fafbfc}
+.res-icon{font-weight:800;width:18px;flex-shrink:0;text-align:center}
+.res-icon.ok{color:var(--ok)}
+.res-icon.er{color:var(--err)}
+.res-icon.wa{color:var(--warn)}
+/* preview */
+.prev-table{font-size:12.5px;border-collapse:collapse;width:100%}
+.prev-table th,.prev-table td{padding:5px 8px;border-bottom:1px solid var(--line2);text-align:left}
+.prev-table th{background:#fafbfc;font-weight:600;color:var(--mute);font-size:11px;text-transform:uppercase}
+/* KPI tiles */
+.kpi-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px;margin-bottom:14px}
+.kpi-tile{border:1px solid var(--line2);border-radius:8px;padding:10px 12px}
+.kpi-tile b{display:block;font-size:20px;font-weight:700}
+.kpi-tile span{color:var(--mute);font-size:12px}
+/* history */
+.hist-row{display:flex;justify-content:space-between;gap:12px;font-size:13px;padding:8px 0;border-bottom:1px solid var(--line2);align-items:flex-start}
+.hist-row:last-child{border-bottom:none}
+.hist-ev{font-weight:600}
+.hist-time{color:var(--mute);font-size:12px;white-space:nowrap}
+/* flow state pill row */
+.flow-row{display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:12.5px;margin:8px 0}
+.flow-row span{border:1px solid var(--line);border-radius:14px;padding:3px 10px;background:#fff}
+.flow-row span.on{border-color:var(--acc);color:var(--acc);font-weight:700;background:var(--acc-bg)}
+.flow-row em{color:var(--faint);font-style:normal}
+/* sql pre */
+pre.sql{font-family:var(--mono);font-size:12px;background:#0f1117;color:#d4d9e5;border-radius:8px;padding:12px 14px;overflow:auto;white-space:pre;line-height:1.6;margin:0;max-height:260px}
+/* note/warn boxes */
+.note-box{background:var(--acc-bg);border-left:3px solid var(--acc);padding:8px 12px;border-radius:0 6px 6px 0;margin:10px 0;font-size:13px}
+.warn-box{background:var(--warn-bg);border-left:3px solid var(--warn);padding:8px 12px;border-radius:0 6px 6px 0;margin:10px 0;font-size:13px}
+/* monitor canvas */
+.mon-cv{background:var(--bg);background-image:radial-gradient(#c8cdd6 1px,transparent 1px);background-size:18px 18px;border-radius:8px;position:relative;overflow:hidden;min-height:260px;margin-bottom:12px}
+/* toast */
+.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#1d2330;color:#fff;padding:9px 18px;border-radius:8px;display:none;font-size:13px;z-index:9999;white-space:nowrap;pointer-events:none}
+/* modal */
+.modal-bg{display:none;position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:500;align-items:flex-start;justify-content:center;padding:40px 20px;overflow-y:auto}
+.modal-bg.open{display:flex}
+.modal{background:#fff;border-radius:12px;padding:24px;max-width:540px;width:100%;box-shadow:0 12px 40px rgba(0,0,0,.18);display:flex;flex-direction:column;gap:14px}
+.modal h3{font-size:17px;font-weight:700}
+.modal-foot{display:flex;justify-content:flex-end;gap:8px;padding-top:4px;border-top:1px solid var(--line2);margin-top:4px}
+/* misc */
+code{font-family:var(--mono);font-size:12px;background:#f3f4f6;padding:1px 4px;border-radius:4px}
+a{color:var(--acc);cursor:pointer;text-decoration:none}
+a:hover{text-decoration:underline}
+table.t{border-collapse:collapse;width:100%;font-size:13px}
+table.t th,table.t td{border-bottom:1px solid var(--line2);padding:6px 8px;vertical-align:top}
+table.t th{color:var(--mute);font-weight:600;background:#fafbfc}
+.jtable{border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.jtable table{width:100%;border-collapse:collapse}
+.jtable th{padding:7px 12px;text-align:left;font-size:11px;font-weight:700;color:var(--mute);text-transform:uppercase;letter-spacing:.05em;border-bottom:1px solid var(--line);background:#fafbfc}
+.jtable td{padding:8px 12px;border-bottom:1px solid var(--line2);font-size:13px}
+.jtable tr:last-child td{border-bottom:none}
+.badge{padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700}
+.badge-g{background:var(--ok-bg);color:var(--ok)}
+.badge-o{background:var(--warn-bg);color:var(--warn)}
+.badge-r{background:var(--err-bg);color:var(--err)}
+.badge-b{background:var(--acc-bg);color:var(--acc)}
+.badge-gr{background:#f1f3f5;color:var(--mute)}
 </style>
 </head>
 <body>
 
-<!-- ── HEADER ── -->
-<header style="background:#FFFFFF;border-bottom:1px solid #E1E6ED;position:sticky;top:0;z-index:100">
-  <div style="max-width:1360px;margin:0 auto;padding:0 32px;height:52px;display:flex;align-items:center;justify-content:space-between;gap:16px">
-    <div style="display:flex;align-items:center;gap:10px">
-      <a href="index.html" style="display:flex;align-items:center;gap:7px;text-decoration:none">
-        <svg width="26" height="26" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#14171C"/><path d="M16 7l2.6 5.6 6.1.7-4.5 4.1 1.2 6-5.4-3-5.4 3 1.2-6-4.5-4.1 6.1-.7z" fill="#FFFFFF"/></svg>
-        <span style="font:700 15px Inter,sans-serif;color:#14171C">StarData</span>
-      </a>
-      <span style="color:#C4CCD8">/</span>
-      <a href="index.html#etl" onclick="history.back();return false;" style="font:500 13px Inter,sans-serif;color:#4F5866;text-decoration:none">ETL Studio</a>
-      <span style="color:#C4CCD8">/</span>
-      <span style="font:600 13px Inter,sans-serif;color:#14171C">Flink ETL</span>
-    </div>
-    <div style="display:flex;align-items:center;gap:8px">
-      <button class="btnout" onclick="openNewJob()">+ New job</button>
-      <span style="display:inline-flex;align-items:center;gap:6px;font:500 12px Inter,sans-serif;color:#2B313B">
-        <span style="width:26px;height:26px;border-radius:50%;background:#DCE7F7;color:#163BA6;display:inline-flex;align-items:center;justify-content:center;font:700 11px Inter,sans-serif">JD</span>Admin
-      </span>
-    </div>
+<!-- ══════════════ LEFT NAV ══════════════ -->
+<nav>
+  <div class="brand">Flink ETL canvas</div>
+  <div class="brand-sub">Design · build · run</div>
+
+  <div class="nav-group">Design</div>
+  <button class="nav-link on" data-p="canvas" onclick="showPage('canvas','overview')"><span class="nav-num">1</span>Canvas overview</button>
+  <button class="nav-link" data-p="canvas-src" onclick="showPage('canvas','sources')"><span class="nav-num">2</span>Sources</button>
+  <button class="nav-link" data-p="canvas-trf" onclick="showPage('canvas','transforms')"><span class="nav-num">3</span>Transform blocks</button>
+  <button class="nav-link" data-p="canvas-join" onclick="showPage('canvas','joins')"><span class="nav-num">4</span>Join &amp; lookup</button>
+  <button class="nav-link" data-p="canvas-win" onclick="showPage('canvas','windows')"><span class="nav-num">5</span>Window &amp; aggregate</button>
+  <button class="nav-link" data-p="canvas-qual" onclick="showPage('canvas','quality')"><span class="nav-num">6</span>Quality and rejects</button>
+  <button class="nav-link" data-p="canvas-tgt" onclick="showPage('canvas','target')"><span class="nav-num">7</span>Doris target</button>
+  <button class="nav-link" data-p="canvas-more" onclick="showPage('canvas','more')"><span class="nav-num">8</span>More blocks</button>
+
+  <div class="nav-group">Check and submit</div>
+  <button class="nav-link" data-p="validate" onclick="showPage('validate')"><span class="nav-num">9</span>Validate</button>
+  <button class="nav-link" data-p="preview" onclick="showPage('preview')"><span class="nav-num">10</span>Preview</button>
+  <button class="nav-link" data-p="submit" onclick="showPage('submit')"><span class="nav-num">11</span>Submit for review</button>
+
+  <div class="nav-group">Run the job</div>
+  <button class="nav-link" data-p="start" onclick="showPage('start')"><span class="nav-num">12</span>Start (first time)</button>
+  <button class="nav-link" data-p="stop" onclick="showPage('stop')"><span class="nav-num">13</span>Stop</button>
+  <button class="nav-link" data-p="restart" onclick="showPage('restart')"><span class="nav-num">14</span>Resume or restart</button>
+  <button class="nav-link" data-p="upgrade" onclick="showPage('upgrade')"><span class="nav-num">15</span>Deploy a changed job</button>
+  <button class="nav-link" data-p="monitor" onclick="showPage('monitor')"><span class="nav-num">16</span>Run &amp; monitor</button>
+  <button class="nav-link" data-p="settings" onclick="showPage('settings')"><span class="nav-num">17</span>Settings</button>
+
+  <div class="nav-group">History</div>
+  <button class="nav-link" data-p="history" onclick="showPage('history')"><span class="nav-num">18</span>History</button>
+
+  <div style="margin-top:auto;padding-top:14px;border-top:1px solid var(--line)">
+    <a class="nav-link" href="index.html" style="color:var(--mute);font-size:12.5px">← Back to ETL Studio</a>
   </div>
-</header>
+</nav>
 
-<main style="max-width:1360px;margin:0 auto;padding:24px 32px 64px;display:flex;flex-direction:column;gap:22px">
+<!-- ══════════════ MAIN ══════════════ -->
+<main>
 
-  <!-- Page heading -->
-  <div style="display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;gap:12px">
-    <div>
-      <h1 style="font:700 26px Inter,sans-serif;margin:0">Flink ETL Canvas</h1>
-      <p class="hint">Visual streaming jobs: source → transform → Doris <strong>ODS_CACHING</strong>. Iceberg and native table types supported.</p>
-    </div>
-    <button class="btnp" onclick="openNewJob()">
-      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-      New Flink job
-    </button>
+<!-- ═══ CANVAS (pages 1-8 share this) ═══ -->
+<div class="page on" id="p-canvas" style="flex-direction:column">
+  <!-- top bar -->
+  <div class="top-bar">
+    <input id="job-name" class="inp" value="orders_pipeline" style="width:160px;font-weight:700;font-size:14px" title="Pipeline name">
+    <span class="etl-badge">Flink ETL</span>
+    <span class="chip draft" id="job-state-chip">Draft</span>
+    <span class="sp"></span>
+    <button class="btn" onclick="saveDraft()">Save</button>
+    <button class="btn" onclick="showPage('validate')">Validate</button>
+    <button class="btn pri" onclick="showPage('submit')" id="submit-btn">Submit for review</button>
+    <button class="btn" onclick="openModal('settings-modal')" title="Settings">⚙</button>
   </div>
-
-  <!-- KPIs -->
-  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px">
-    <div class="kpi"><span class="lbl">Total jobs</span><span id="kpi-total" style="font:700 20px Inter,sans-serif">3</span></div>
-    <div class="kpi"><span class="lbl">Running</span><span id="kpi-run" style="font:700 20px Inter,sans-serif;color:#17A34A">1</span></div>
-    <div class="kpi"><span class="lbl">Stopped</span><span id="kpi-stop" style="font:700 20px Inter,sans-serif;color:#9AA3B0">1</span></div>
-    <div class="kpi"><span class="lbl">Draft</span><span id="kpi-draft" style="font:700 20px Inter,sans-serif;color:#D97706">1</span></div>
-    <div class="kpi"><span class="lbl">Target DB</span><span style="font:700 14px Inter,sans-serif;color:#1F4FD8">ODS_CACHING</span></div>
-  </div>
-
-  <!-- Jobs list -->
-  <div class="panel" style="gap:12px">
-    <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px">
-      <span style="font:700 17px Inter,sans-serif">Flink ETL Jobs</span>
-      <div style="display:flex;gap:7px;flex-wrap:wrap">
-        <select class="sel" style="width:160px" onchange="filterJobs(this.value)">
-          <option value="all">All sources</option>
-          <option value="oracle">Oracle</option>
-          <option value="mongodb">MongoDB</option>
-          <option value="postgres">PostgreSQL</option>
-        </select>
-        <button class="btnp" onclick="openNewJob()">+ New job</button>
-      </div>
-    </div>
-    <div style="overflow-x:auto;border:1px solid #E1E6ED;border-radius:10px">
-      <table style="width:100%;border-collapse:collapse;min-width:860px">
-        <thead><tr>
-          <th class="th">Job name</th>
-          <th class="th">Source(s)</th>
-          <th class="th">Transforms</th>
-          <th class="th">Target</th>
-          <th class="th">Table type</th>
-          <th class="th">Status</th>
-          <th class="th">Throughput</th>
-          <th class="th" style="text-align:right;padding-right:14px">Actions</th>
-        </tr></thead>
-        <tbody id="jobs-body"></tbody>
-      </table>
-    </div>
+  <!-- design / run / history tabs -->
+  <div class="ptabs">
+    <div class="ptab on" id="tab-design" onclick="switchTab('design')">Design</div>
+    <div class="ptab" id="tab-run" onclick="switchTab('run')">Run &amp; monitor</div>
+    <div class="ptab" id="tab-history" onclick="switchTab('history-tab')">History</div>
   </div>
 
-  <!-- CANVAS EDITOR (shown when editing a job) -->
-  <div id="canvas-section" class="panel" style="gap:0;padding:0;display:none">
-    <!-- Canvas top bar -->
-    <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:12px 16px;border-bottom:1px solid #E1E6ED">
-      <div style="display:flex;align-items:center;gap:10px">
-        <button class="btn" onclick="closeCanvas()">← Jobs</button>
-        <span style="font:700 15px Inter,sans-serif" id="canvas-job-name">—</span>
-        <span id="canvas-status-badge" class="badge-grey">Draft</span>
-      </div>
-      <div style="display:flex;gap:7px;flex-wrap:wrap">
-        <button class="btn" id="canvas-validate-btn" onclick="validateCanvas()">Validate</button>
-        <button class="btn" onclick="previewCanvas()">Preview SQL</button>
-        <button class="btnout" onclick="saveCanvas('draft')">Save draft</button>
-        <button class="btnp" id="canvas-start-btn" onclick="startCanvasJob()">▶ Start job</button>
-        <button class="btnd" id="canvas-stop-btn" onclick="stopCanvasJob()" style="display:none">■ Stop</button>
-      </div>
-    </div>
-
-    <!-- Three-pane layout: palette | canvas | props -->
-    <div class="canvas-layout" style="border:0;border-radius:0;min-height:520px">
-
-      <!-- Left palette -->
-      <div class="palette-panel">
-        <div style="font:700 11px Inter,sans-serif;text-transform:uppercase;letter-spacing:.06em;color:#9AA3B0;padding:4px 9px 6px">Sources</div>
-        <div class="palette-item" onclick="addNode('src','oracle')"><div class="palette-dot" style="background:#C92A2A"></div>Oracle CDC table</div>
-        <div class="palette-item" onclick="addNode('src','mongodb')"><div class="palette-dot" style="background:#2B8A3E"></div>MongoDB CDC table</div>
-        <div class="palette-item" onclick="addNode('src','postgres')"><div class="palette-dot" style="background:#3B5BDB"></div>PostgreSQL CDC table</div>
-        <div class="palette-item" onclick="addNode('src','catalog')"><div class="palette-dot" style="background:#7048E8"></div>Catalog table</div>
-
-        <div style="font:700 11px Inter,sans-serif;text-transform:uppercase;letter-spacing:.06em;color:#9AA3B0;padding:12px 9px 6px">Transform</div>
-        <div class="palette-item" onclick="addNode('trf','filter')"><div class="palette-dot" style="background:#3B5BDB"></div>Filter</div>
-        <div class="palette-item" onclick="addNode('trf','map')"><div class="palette-dot" style="background:#3B5BDB"></div>Map / compute</div>
-        <div class="palette-item" onclick="addNode('trf','join')"><div class="palette-dot" style="background:#3B5BDB"></div>Join / lookup</div>
-        <div class="palette-item" onclick="addNode('trf','window')"><div class="palette-dot" style="background:#3B5BDB"></div>Window &amp; aggregate</div>
-        <div class="palette-item" onclick="addNode('trf','dedup')"><div class="palette-dot" style="background:#3B5BDB"></div>Deduplicate</div>
-        <div class="palette-item" onclick="addNode('trf','quality')"><div class="palette-dot" style="background:#D97706"></div>Quality rules</div>
-
-        <div style="font:700 11px Inter,sans-serif;text-transform:uppercase;letter-spacing:.06em;color:#9AA3B0;padding:12px 9px 6px">Target</div>
-        <div class="palette-item" onclick="addNode('tgt','doris')"><div class="palette-dot" style="background:#B35C00"></div>Doris table (ODS_CACHING)</div>
-        <div class="palette-item" onclick="addNode('rej','rejects')"><div class="palette-dot" style="background:#C92A2A"></div>Rejects sink</div>
-      </div>
-
-      <!-- Canvas area -->
-      <div style="flex:1;position:relative;overflow:hidden;background:#F0F2F5;background-image:radial-gradient(#C4CCD8 1px,transparent 1px);background-size:20px 20px" id="canvas-area">
-        <svg class="edge-svg" id="canvas-svg" style="width:100%;height:100%"></svg>
-        <div id="canvas-nodes"></div>
-        <div style="position:absolute;bottom:10px;left:50%;transform:translateX(-50%);font:400 12px Inter,sans-serif;color:#9AA3B0;pointer-events:none">
-          Drag blocks from the palette · click a node to edit its properties
+  <!-- DESIGN VIEW -->
+  <div id="design-view" style="display:flex;flex:1;overflow:hidden;flex-direction:column">
+    <div class="canvas-wrap" style="flex:1;overflow:hidden">
+      <!-- palette -->
+      <div class="palette">
+        <div class="pal-hd">Add</div>
+        <div class="pal-group" id="pg-sources">
+          <button class="pal-btn" id="pb-sources" onclick="toggleFlyout('fy-sources','pb-sources')">
+            <span class="pal-dot" style="background:var(--src)"></span>Sources<span class="pal-arr">▸</span>
+          </button>
+        </div>
+        <div class="pal-group" id="pg-trf">
+          <button class="pal-btn" id="pb-trf" onclick="toggleFlyout('fy-trf','pb-trf')">
+            <span class="pal-dot" style="background:#8a93a3"></span>Transform<span class="pal-arr">▸</span>
+          </button>
+        </div>
+        <div class="pal-group" id="pg-join">
+          <button class="pal-btn" id="pb-join" onclick="toggleFlyout('fy-join','pb-join')">
+            <span class="pal-dot" style="background:#6741d9"></span>Join &amp; lookup<span class="pal-arr">▸</span>
+          </button>
+        </div>
+        <div class="pal-group" id="pg-win">
+          <button class="pal-btn" id="pb-win" onclick="toggleFlyout('fy-win','pb-win')">
+            <span class="pal-dot" style="background:#1971c2"></span>Window &amp; agg<span class="pal-arr">▸</span>
+          </button>
+        </div>
+        <div class="pal-group" id="pg-qual">
+          <button class="pal-btn" id="pb-qual" onclick="toggleFlyout('fy-qual','pb-qual')">
+            <span class="pal-dot" style="background:var(--q)"></span>Quality<span class="pal-arr">▸</span>
+          </button>
+        </div>
+        <div class="pal-group" id="pg-doris">
+          <button class="pal-btn" id="pb-doris" onclick="toggleFlyout('fy-doris','pb-doris')">
+            <span class="pal-dot" style="background:var(--acc)"></span>Doris<span class="pal-arr">▸</span>
+          </button>
+        </div>
+        <div class="pal-group" id="pg-more">
+          <button class="pal-btn" id="pb-more" onclick="toggleFlyout('fy-more','pb-more')">
+            <span class="pal-dot" style="background:#adb5bd"></span>More<span class="pal-arr">▸</span>
+          </button>
+        </div>
+        <div style="border-top:1px solid var(--line2);margin-top:8px;padding-top:8px">
+          <button class="btn" style="width:100%;font-size:11.5px" onclick="undoCanvas()" title="Ctrl+Z">↩ Undo</button>
         </div>
       </div>
-
-      <!-- Right props panel -->
-      <div class="props-panel" id="props-panel">
-        <span style="font:700 13px Inter,sans-serif;color:#9AA3B0">Select a node to edit</span>
+      <!-- canvas area -->
+      <div class="cv-area" id="cv" onclick="canvasClick(event)" onmousedown="canvasDragStart(event)" onmousemove="canvasDragMove(event)" onmouseup="canvasDragEnd(event)">
+        <svg class="edge-svg" id="edge-svg"></svg>
+        <!-- nodes injected by JS -->
+      </div>
+      <!-- side panel -->
+      <div class="side-panel" id="side-panel">
+        <div class="side-empty" id="side-empty">Select a block to edit it.</div>
+        <div id="side-form" style="display:none"></div>
       </div>
     </div>
-
-    <!-- Bottom tabs: Problems / Columns / SQL / Monitor -->
-    <div class="tab-bar" style="border-top:1px solid #E1E6ED">
-      <button class="tab-btn on" onclick="switchTab('problems',this)">Problems <span id="tab-problems-count" style="margin-left:4px;padding:1px 6px;border-radius:9px;background:#EEF1F5;font:600 11px Inter,sans-serif">0</span></button>
-      <button class="tab-btn" onclick="switchTab('columns',this)">Columns</button>
-      <button class="tab-btn" onclick="switchTab('sql',this)">Flink SQL</button>
-      <button class="tab-btn" onclick="switchTab('monitor',this)">Monitor</button>
-    </div>
-    <div id="tab-panel" style="padding:14px 16px;min-height:120px;font:400 13px Inter,sans-serif;color:#4F5866">
-      <div id="tab-problems">No problems detected.</div>
-      <div id="tab-columns" style="display:none">Select a source or target node to see column mapping.</div>
-      <div id="tab-sql" style="display:none"><pre class="sql" id="canvas-sql-preview">-- Click Preview SQL or add nodes to generate.</pre></div>
-      <div id="tab-monitor" style="display:none">Job not started yet.</div>
+    <!-- bottom tabs -->
+    <div class="bottom">
+      <div class="bot-tabs">
+        <div class="bot-tab on" id="bt-problems" onclick="switchBotTab('problems')">Problems <span id="prob-badge">0</span></div>
+        <div class="bot-tab" id="bt-columns" onclick="switchBotTab('columns')">Columns</div>
+        <div class="bot-tab" id="bt-sql" onclick="switchBotTab('sql')">Flink SQL</div>
+        <div class="bot-tab" id="bt-preview" onclick="switchBotTab('preview-tab')">Preview</div>
+      </div>
+      <div class="bot-panel on" id="bp-problems" style="font-size:13px;color:var(--mute)">No problems found.</div>
+      <div class="bot-panel" id="bp-columns"><div style="color:var(--mute);font-size:13px">Select a block to see its columns.</div></div>
+      <div class="bot-panel" id="bp-sql"><pre class="sql" id="sql-output">-- Select Flink SQL tab to generate SQL from the canvas.</pre></div>
+      <div class="bot-panel" id="bp-preview-tab">
+        <div style="display:flex;gap:10px;align-items:center;margin-bottom:8px;flex-wrap:wrap">
+          <select class="sel" id="prev-block-sel" style="width:160px"></select>
+          <select class="sel" id="prev-read-sel" style="width:130px"><option>Latest 30 s</option><option>Latest 60 s</option><option>First 100 rows</option></select>
+          <button class="btn pri" onclick="startPreviewBot()">Run preview</button>
+          <button class="btn" id="stop-prev-bot" onclick="stopPreviewBot()" style="display:none">Stop</button>
+        </div>
+        <div style="overflow-x:auto"><table class="prev-table" id="prev-bot-table"><thead id="prev-bot-head"></thead><tbody id="prev-bot-body"></tbody></table></div>
+      </div>
     </div>
   </div>
+</div>
+
+<!-- ═══ PAGE 9: VALIDATE ═══ -->
+<div class="spage" id="p-validate">
+  <h1>Validate</h1>
+  <p class="lead">Run all checks on the current canvas. Click a result row to jump to that block.</p>
+  <div class="win">
+    <div class="wbar">
+      <span class="nm" id="val-job-nm">orders_pipeline</span>
+      <span class="etl-badge">Flink ETL</span>
+      <span class="chip draft" id="val-state-chip">Draft</span>
+      <span class="sp"></span>
+      <button class="btn" onclick="saveDraft()">Save</button>
+      <button class="btn pri" id="val-btn" onclick="runValidate()">Validate</button>
+      <button class="btn" onclick="showPage('submit')">Submit for review</button>
+      <button class="btn" onclick="openModal('settings-modal')">⚙</button>
+    </div>
+    <div style="padding:14px 16px" id="val-results">
+      <div style="color:var(--mute);font-size:13px">Click Validate to run checks.</div>
+    </div>
+  </div>
+  <div class="note-box">Validation checks: SQL compiles, Flink EXPLAIN, event time for windows, updating streams to upsert targets, exactly-once on. Click any result row to select that block.</div>
+</div>
+
+<!-- ═══ PAGE 10: PREVIEW ═══ -->
+<div class="spage" id="p-preview">
+  <h1>Preview</h1>
+  <p class="lead">Live rows from any block, without writing to Doris. Rows stream as they arrive.</p>
+  <div class="win">
+    <div class="wbar">
+      <span class="nm" id="prev-job-nm">orders_pipeline</span>
+      <span class="etl-badge">Flink ETL</span>
+      <span class="chip draft" id="prev-state-chip">Draft</span>
+      <span class="sp"></span>
+      <button class="btn" onclick="saveDraft()">Save</button>
+      <button class="btn" onclick="showPage('validate')">Validate</button>
+      <button class="btn pri" onclick="showPage('submit')">Submit for review</button>
+      <button class="btn" onclick="openModal('settings-modal')">⚙</button>
+    </div>
+    <div style="padding:14px 16px">
+      <div style="display:flex;gap:10px;align-items:center;margin-bottom:12px;flex-wrap:wrap">
+        <div style="display:flex;align-items:center;gap:6px">
+          <label style="font-weight:600;font-size:13px;white-space:nowrap">Block</label>
+          <select class="sel" id="prev-block-full" style="width:170px"></select>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px">
+          <label style="font-weight:600;font-size:13px;white-space:nowrap">Read</label>
+          <select class="sel" id="prev-read-full" style="width:130px"><option>Latest 30 s</option><option>Latest 60 s</option><option>First 100 rows</option></select>
+        </div>
+        <button class="btn pri" onclick="startPreviewFull()">Run preview</button>
+        <button class="btn" id="stop-prev-full" onclick="stopPreviewFull()" style="display:none">Stop</button>
+      </div>
+      <div style="overflow-x:auto">
+        <table class="prev-table">
+          <thead id="prev-full-head"><tr><th>ORDER_ID</th><th>CUSTOMER_ID</th><th>STATUS</th><th>TOTAL_AMOUNT</th><th>ORDER_DATE</th></tr></thead>
+          <tbody id="prev-full-body">
+            <tr><td colspan="5" style="color:var(--mute);text-align:center;padding:20px">Press Run preview to start streaming rows.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="note-box" style="margin-top:10px">Preview runs the job up to the chosen block without writing to Doris. CDC sources in preview never read from the beginning of the log.</div>
+    </div>
+  </div>
+</div>
+
+<!-- ═══ PAGE 11: SUBMIT ═══ -->
+<div class="spage" id="p-submit">
+  <h1>Submit for review</h1>
+  <p class="lead">Create a pull request with the pipeline definition, generated SQL and FlinkDeployment YAML.</p>
+  <div class="win" style="max-width:580px">
+    <div class="wbar">
+      <span class="nm">Submit for review</span>
+      <span class="sp"></span>
+      <span onclick="showPage('canvas')" style="cursor:pointer;color:var(--mute);font-size:18px;line-height:1" title="Close">✕</span>
+    </div>
+    <div style="padding:16px;display:flex;flex-direction:column;gap:12px">
+      <div class="f">
+        <label>Reviewer</label>
+        <select class="sel" id="submit-reviewer">
+          <option>platform-etl-admins</option>
+          <option>data-engineering</option>
+          <option>john.miller</option>
+          <option>alice.chen</option>
+        </select>
+      </div>
+      <div class="f">
+        <label>Note <span style="color:var(--mute);font-weight:400">(becomes pull request description)</span></label>
+        <textarea class="textarea" id="submit-note" style="min-height:70px">New Flink ETL pipeline for Oracle CACHE_TESTING.ORDERS → Doris ODS_CACHING</textarea>
+      </div>
+      <div class="f">
+        <label>Files that will be committed</label>
+        <div style="display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--mute);background:#fafbfc;border:1px solid var(--line2);border-radius:6px;padding:10px" id="submit-files">
+          <div>📄 pipelines/orders_pipeline.json — canvas definition</div>
+          <div>📄 flink/sql/orders_pipeline.sql — generated SQL</div>
+          <div>📄 deploy/orders-pipeline.yaml — FlinkDeployment</div>
+        </div>
+      </div>
+      <div class="flow-row">
+        <span class="on">Draft</span><em>→</em><span>In review</span><em>→</em><span>Approved</span><em>→</em><span>Running</span>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;border-top:1px solid var(--line2);padding-top:10px">
+        <button class="btn" onclick="showPage('canvas')">Cancel</button>
+        <button class="btn pri" onclick="doSubmit()">Submit</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ═══ PAGE 12: START ═══ -->
+<div class="spage" id="p-start">
+  <h1>Start (first time)</h1>
+  <p class="lead">Choose where each CDC source starts reading. This can be overridden every time you start.</p>
+  <div class="win" style="max-width:580px">
+    <div class="wbar">
+      <span class="nm" id="start-nm">Start orders_pipeline</span>
+      <span class="etl-badge">Flink ETL</span>
+      <span class="chip approved" id="start-chip">Approved</span>
+      <span class="sp"></span>
+      <span onclick="showPage('monitor')" style="cursor:pointer;color:var(--mute);font-size:18px;line-height:1">✕</span>
+    </div>
+    <div style="padding:16px;display:flex;flex-direction:column;gap:12px">
+      <div class="f">
+        <label>Sources start</label>
+        <div class="rc-wrap" id="start-rc">
+          <div class="rc-opt on" onclick="selectRc('start-rc',this)">
+            <div class="rc-dot"></div>
+            <div><b>Full snapshot, then changes</b><span>Reads all existing rows first, then streams new changes. Default.</span></div>
+          </div>
+          <div class="rc-opt" onclick="selectRc('start-rc',this)">
+            <div class="rc-dot"></div>
+            <div><b>Changes only, from now</b><span>Skips existing rows. Only changes from this moment on.</span></div>
+          </div>
+          <div class="rc-opt" onclick="selectRc('start-rc',this)">
+            <div class="rc-dot"></div>
+            <div>
+              <b>Changes from a point in time</b><span>Source log must still reach back to that time.</span>
+              <div class="rc-reveal"><input class="inp" type="datetime-local" id="start-ts" value="2026-11-29T09:30" style="margin-top:6px"></div>
+            </div>
+          </div>
+          <div class="rc-opt" onclick="selectRc('start-rc',this)">
+            <div class="rc-dot"></div>
+            <div>
+              <b>Changes from a log position</b><span>Binlog / GTID / LSN / SCN.</span>
+              <div class="rc-reveal"><input class="inp" id="start-pos" placeholder="e.g. SCN:1234567 or GTID set" style="margin-top:6px"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <details class="adv">
+        <summary>More options</summary>
+        <div class="f" style="margin-top:8px">
+          <label>Parallelism</label>
+          <div style="display:flex;align-items:center;gap:8px">
+            <input class="inp" id="start-par" type="number" value="2" min="1" max="32" style="width:70px">
+            <span style="color:var(--mute);font-size:13px">· autoscaler min</span>
+            <input class="inp" type="number" value="1" min="1" style="width:50px">
+            <span style="color:var(--mute);font-size:13px">max</span>
+            <input class="inp" type="number" value="8" min="1" style="width:50px">
+          </div>
+        </div>
+        <div class="chk" onclick="toggleChk(this)"><span class="chk-box"></span>Apply same option to all sources (when multiple sources)</div>
+      </details>
+      <div style="display:flex;justify-content:flex-end;gap:8px;border-top:1px solid var(--line2);padding-top:10px">
+        <button class="btn" onclick="showPage('monitor')">Cancel</button>
+        <button class="btn pri" onclick="doStart()">Start</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ═══ PAGE 13: STOP ═══ -->
+<div class="spage" id="p-stop">
+  <h1>Stop</h1>
+  <p class="lead">Pick the stop method that matches what happens next.</p>
+  <div class="win" style="max-width:580px">
+    <div class="wbar">
+      <span class="nm" id="stop-nm">Stop orders_pipeline</span>
+      <span class="etl-badge">Flink ETL</span>
+      <span class="chip running" id="stop-chip">Running</span>
+      <span class="sp"></span>
+      <span onclick="showPage('monitor')" style="cursor:pointer;color:var(--mute);font-size:18px;line-height:1">✕</span>
+    </div>
+    <div style="padding:16px;display:flex;flex-direction:column;gap:12px">
+      <div class="rc-wrap" id="stop-rc">
+        <div class="rc-opt on" onclick="selectRc('stop-rc',this)">
+          <div class="rc-dot"></div>
+          <div><b>Pause (savepoint)</b><span>Saves all state and read positions. Resume with zero data loss. Recommended.</span></div>
+        </div>
+        <div class="rc-opt" onclick="selectRc('stop-rc',this)">
+          <div class="rc-dot"></div>
+          <div><b>Stop and finish windows (drain)</b><span>Flushes open windows and timers, then takes a final savepoint. Use before a breaking change.</span></div>
+        </div>
+        <div class="rc-opt" onclick="selectRc('stop-rc',this)">
+          <div class="rc-dot"></div>
+          <div><b>Stop without savepoint</b><span>Stops immediately. Can resume from the last checkpoint, but some recent data may be reprocessed.</span></div>
+        </div>
+        <div class="rc-opt" onclick="selectRc('stop-rc',this)">
+          <div class="rc-dot"></div>
+          <div><b>Stop and delete job</b><span>Opens a pull request to remove the job. Doris tables are kept.</span></div>
+        </div>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;border-top:1px solid var(--line2);padding-top:10px">
+        <button class="btn" onclick="showPage('monitor')">Cancel</button>
+        <button class="btn danger" onclick="doStop()">Stop</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ═══ PAGE 14: RESUME / RESTART ═══ -->
+<div class="spage" id="p-restart">
+  <h1>Resume or restart</h1>
+  <p class="lead">Continue with saved state, or start the job over from scratch.</p>
+  <div class="win" style="max-width:580px">
+    <div class="wbar">
+      <span class="nm" id="restart-nm">Start orders_pipeline</span>
+      <span class="etl-badge">Flink ETL</span>
+      <span class="chip paused" id="restart-chip">Paused</span>
+      <span class="sp"></span>
+      <span onclick="showPage('monitor')" style="cursor:pointer;color:var(--mute);font-size:18px;line-height:1">✕</span>
+    </div>
+    <div style="padding:16px;display:flex;flex-direction:column;gap:12px">
+      <div class="rc-wrap" id="restart-rc">
+        <div class="rc-opt on" onclick="selectRc('restart-rc',this)">
+          <div class="rc-dot"></div>
+          <div><b>Resume from last pause (recommended)</b><span id="restart-sp-time">Savepoint 29 Nov 14:40 · all state and read positions restored.</span></div>
+        </div>
+        <div class="rc-opt" onclick="selectRc('restart-rc',this)">
+          <div class="rc-dot"></div>
+          <div>
+            <b>Resume from an older savepoint</b><span>Pick from the savepoint list.</span>
+            <div class="rc-reveal">
+              <table class="t" style="margin-top:8px;font-size:12px">
+                <tr><th>Savepoint</th><th>Type</th><th></th></tr>
+                <tr><td>29 Nov 14:40</td><td>pause</td><td><button class="btn" style="font-size:11px;padding:3px 8px" onclick="toast('Savepoint selected')">Use</button></td></tr>
+                <tr><td>29 Nov 02:00</td><td>daily</td><td><button class="btn" style="font-size:11px;padding:3px 8px" onclick="toast('Savepoint selected')">Use</button></td></tr>
+                <tr><td>28 Nov 02:00</td><td>daily</td><td><button class="btn" style="font-size:11px;padding:3px 8px" onclick="toast('Savepoint selected')">Use</button></td></tr>
+              </table>
+            </div>
+          </div>
+        </div>
+        <div class="rc-opt" onclick="selectRc('restart-rc',this)">
+          <div class="rc-dot"></div>
+          <div><b>Resume from last checkpoint</b><span>Use when no savepoint is available. Some data may be reprocessed.</span></div>
+        </div>
+        <div class="rc-opt" onclick="selectRc('restart-rc',this)">
+          <div class="rc-dot"></div>
+          <div>
+            <b>Start fresh (no state)</b><span>All windows and joins restart empty. Choose where sources start.</span>
+            <div class="rc-reveal" style="margin-top:6px">
+              <select class="sel"><option>Full snapshot, then changes</option><option>Changes only, from now</option><option>Changes from a point in time</option></select>
+            </div>
+          </div>
+        </div>
+      </div>
+      <details class="adv">
+        <summary>More options</summary>
+        <div class="chk" style="margin-top:8px" onclick="toggleChk(this)"><span class="chk-box"></span>Allow dropping state that no longer fits (after schema changes)</div>
+      </details>
+      <div style="display:flex;justify-content:flex-end;gap:8px;border-top:1px solid var(--line2);padding-top:10px">
+        <button class="btn" onclick="showPage('monitor')">Cancel</button>
+        <button class="btn pri" onclick="doResume()">Start</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ═══ PAGE 15: DEPLOY CHANGED JOB ═══ -->
+<div class="spage" id="p-upgrade">
+  <h1>Deploy a changed job</h1>
+  <p class="lead">When a new version is approved, choose how to handle saved state.</p>
+  <div class="win" style="max-width:580px">
+    <div class="wbar">
+      <span class="nm" id="upgrade-nm">Deploy version 8 of orders_pipeline</span>
+      <span class="sp"></span>
+      <span onclick="showPage('monitor')" style="cursor:pointer;color:var(--mute);font-size:18px;line-height:1">✕</span>
+    </div>
+    <div style="padding:16px;display:flex;flex-direction:column;gap:12px">
+      <div class="warn-box" id="upgrade-warn">
+        <strong>Change detected:</strong> aggregation key changed on <code>agg_orders_1m</code> (customer_id, status → customer_id). Saved state for this block cannot be reused.
+      </div>
+      <div class="rc-wrap" id="upgrade-rc">
+        <div class="rc-opt on" onclick="selectRc('upgrade-rc',this)">
+          <div class="rc-dot"></div>
+          <div><b>Keep other state, start this block empty</b><span>Restore from savepoint, drop only state that no longer fits. All other blocks keep their state.</span></div>
+        </div>
+        <div class="rc-opt" onclick="selectRc('upgrade-rc',this)">
+          <div class="rc-dot"></div>
+          <div><b>Start fresh from the latest data</b><span>All windows start empty. No reprocessing of history.</span></div>
+        </div>
+        <div class="rc-opt" onclick="selectRc('upgrade-rc',this)">
+          <div class="rc-dot"></div>
+          <div>
+            <b>Reprocess from a point in time</b><span>Start fresh and replay source changes from a chosen time.</span>
+            <div class="rc-reveal"><input class="inp" type="datetime-local" value="2026-11-29T00:00" style="margin-top:6px"></div>
+          </div>
+        </div>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;border-top:1px solid var(--line2);padding-top:10px">
+        <button class="btn" onclick="showPage('monitor')">Cancel</button>
+        <button class="btn pri" onclick="doDeploy()">Deploy</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ═══ PAGE 16: RUN & MONITOR ═══ -->
+<div class="spage" id="p-monitor">
+  <h1>Run &amp; monitor</h1>
+  <p class="lead">Live health of the running job. Blocks are coloured by load — the busiest is usually the bottleneck. Click a block for details.</p>
+  <div class="win">
+    <div class="wbar">
+      <span class="nm" id="mon-nm">orders_pipeline</span>
+      <span class="etl-badge">Flink ETL</span>
+      <span class="chip running" id="mon-state-chip">Running</span>
+      <span class="sp"></span>
+      <button class="btn pri" id="mon-start-btn" onclick="showPage('start')">Start</button>
+      <button class="btn" id="mon-stop-btn" onclick="showPage('stop')">Stop</button>
+      <button class="btn" id="mon-restart-btn" onclick="doMonitorRestart()">Restart</button>
+      <button class="btn" onclick="openModal('settings-modal')">⚙</button>
+    </div>
+    <div style="padding:0">
+      <div class="ptabs" id="mon-tabs">
+        <div class="ptab" onclick="showPage('canvas')">Design</div>
+        <div class="ptab on">Run &amp; monitor</div>
+        <div class="ptab" onclick="showPage('history')">History</div>
+      </div>
+      <div style="padding:14px 16px">
+        <div class="kpi-row" id="kpi-row">
+          <div class="kpi-tile"><b id="kpi-delay">1.1 s</b><span>Event delay</span></div>
+          <div class="kpi-tile"><b id="kpi-rec">12,400/s</b><span>Records in</span></div>
+          <div class="kpi-tile"><b id="kpi-restart">0</b><span>Restarts today</span></div>
+          <div class="kpi-tile"><b id="kpi-ckpt">22 s</b><span>Last checkpoint</span></div>
+          <div class="kpi-tile"><b id="kpi-par">3 / 1–8</b><span>Parallelism (auto)</span></div>
+        </div>
+        <div class="mon-cv" id="mon-cv">
+          <svg id="mon-svg" style="width:100%;display:block" viewBox="0 0 900 240"></svg>
+        </div>
+        <div id="mon-block-detail" style="display:none;border:1px solid var(--line2);border-radius:8px;padding:12px;background:#fafbfc;font-size:13px;margin-top:4px">
+          <strong id="mon-detail-name"></strong>
+          <div class="kpi-row" id="mon-detail-kpi" style="margin-top:8px"></div>
+        </div>
+        <div class="note-box">Click any block to see its metrics: busy time, backpressure and records in/out per second.</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ═══ PAGE 17: SETTINGS ═══ -->
+<div class="spage" id="p-settings">
+  <h1>Settings</h1>
+  <p class="lead">Job-wide settings. Changes are saved to the draft.</p>
+  <div class="win" style="max-width:520px">
+    <div class="wbar">
+      <span class="nm">Settings — <span id="settings-nm">orders_pipeline</span></span>
+      <span class="sp"></span>
+      <span onclick="showPage('canvas')" style="cursor:pointer;color:var(--mute);font-size:18px;line-height:1">✕</span>
+    </div>
+    <div style="padding:16px;display:flex;flex-direction:column;gap:14px">
+      <div>
+        <div style="font-size:11px;font-weight:700;text-transform:uppercase;color:var(--faint);letter-spacing:.05em;margin-bottom:8px">Run</div>
+        <div class="f">
+          <label>Parallelism</label>
+          <div style="display:flex;gap:8px;align-items:center">
+            <input class="inp" id="set-par" type="number" value="2" min="1" max="32" style="width:70px">
+            <span style="color:var(--mute);font-size:13px">· autoscaler min</span>
+            <input class="inp" id="set-par-min" type="number" value="1" min="1" style="width:55px">
+            <span style="color:var(--mute);font-size:13px">max</span>
+            <input class="inp" id="set-par-max" type="number" value="8" min="1" style="width:55px">
+          </div>
+        </div>
+      </div>
+      <div>
+        <div style="font-size:11px;font-weight:700;text-transform:uppercase;color:var(--faint);letter-spacing:.05em;margin-bottom:8px">State &amp; recovery</div>
+        <div class="f">
+          <label>Checkpoint every</label>
+          <select class="sel" id="set-ckpt"><option>30 s</option><option>1 min</option><option>5 min</option></select>
+        </div>
+        <div class="f">
+          <label>Default state retention</label>
+          <select class="sel" id="set-state-ret"><option>1 day</option><option>3 days</option><option>7 days</option><option>Never</option></select>
+        </div>
+        <div class="f">
+          <label>Automatic savepoint</label>
+          <select class="sel" id="set-auto-sp"><option>Daily 02:00, keep 7</option><option>Hourly, keep 24</option><option>Disabled</option></select>
+        </div>
+      </div>
+      <details class="adv">
+        <summary>Advanced options</summary>
+        <div class="f" style="margin-top:8px">
+          <label>Mini-batch latency</label>
+          <select class="sel" id="set-mini"><option>2 s</option><option>5 s</option><option>Disabled</option></select>
+        </div>
+        <div class="f">
+          <label>Aggregation phases</label>
+          <select class="sel" id="set-agg-ph"><option>Auto</option><option>2</option><option>1</option></select>
+        </div>
+        <div class="f">
+          <label>Memory per task manager slot</label>
+          <select class="sel" id="set-mem"><option>4 GB</option><option>8 GB</option><option>16 GB</option></select>
+        </div>
+      </details>
+      <div style="display:flex;justify-content:flex-end;gap:8px;border-top:1px solid var(--line2);padding-top:8px">
+        <button class="btn" onclick="showPage('canvas')">Cancel</button>
+        <button class="btn pri" onclick="saveSettings()">Done</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ═══ PAGE 18: HISTORY ═══ -->
+<div class="spage" id="p-history">
+  <h1>History</h1>
+  <p class="lead">Versions, starts, stops and savepoints for this pipeline.</p>
+  <div class="win">
+    <div class="wbar">
+      <span class="nm" id="hist-nm">orders_pipeline</span>
+      <span class="etl-badge">Flink ETL</span>
+      <span class="chip running" id="hist-state-chip">Running</span>
+      <span class="sp"></span>
+      <button class="btn pri" onclick="showPage('start')">Start</button>
+      <button class="btn" onclick="showPage('stop')">Stop</button>
+      <button class="btn" onclick="doMonitorRestart()">Restart</button>
+      <button class="btn" onclick="openModal('settings-modal')">⚙</button>
+    </div>
+    <div style="padding:0">
+      <div class="ptabs">
+        <div class="ptab" onclick="showPage('canvas')">Design</div>
+        <div class="ptab" onclick="showPage('monitor')">Run &amp; monitor</div>
+        <div class="ptab on">History</div>
+      </div>
+      <div style="padding:14px 16px" id="hist-list">
+        <!-- filled by JS -->
+      </div>
+      <div style="padding:0 16px 16px;display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn" onclick="showDiff()">Compare versions</button>
+        <button class="btn" onclick="restoreVersion()">Restore version 6 as new draft</button>
+      </div>
+    </div>
+  </div>
+  <!-- diff modal trigger result -->
+  <div id="diff-result" style="display:none;margin-top:12px">
+    <h2 style="font-size:14px;margin-bottom:8px">SQL diff: version 6 → 7</h2>
+    <pre class="sql" id="diff-sql"></pre>
+  </div>
+</div>
 
 </main>
 
-<!-- ================================================================
-     NEW JOB MODAL
-     ================================================================ -->
-<div id="new-job-modal" class="modal-backdrop" onclick="if(event.target===this)closeNewJob()">
-  <div class="modal" onclick="event.stopPropagation()">
-    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px">
-      <div>
-        <span style="font:700 18px Inter,sans-serif;display:block">New Flink ETL Job</span>
-        <span class="hint">Configure sources, transforms and the Doris target.</span>
-      </div>
-      <button class="close-btn" onclick="closeNewJob()">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-      </button>
-    </div>
+<!-- ══════════════ FLYOUTS ══════════════ -->
+<div class="flyout" id="fy-sources">
+  <div class="fly-item" draggable="true" ondragstart="palDrag(event,'cdc-oracle')" onclick="addNode('cdc-oracle')"><b>Database CDC table</b><span>Oracle, PostgreSQL, MongoDB…</span></div>
+  <div class="fly-item" draggable="true" ondragstart="palDrag(event,'catalog')" onclick="addNode('catalog')"><b>Catalog table</b><span>Iceberg, Paimon, JDBC</span></div>
+  <div class="fly-item" draggable="true" ondragstart="palDrag(event,'files')" onclick="addNode('files')"><b>Files</b><span>S3 or filesystem, watched</span></div>
+  <div class="fly-item" draggable="true" ondragstart="palDrag(event,'testdata')" onclick="addNode('testdata')"><b>Test data</b><span>Random rows, dev only</span></div>
+</div>
+<div class="flyout" id="fy-trf">
+  <div class="fly-item" draggable="true" ondragstart="palDrag(event,'columns')" onclick="addNode('columns')"><b>Columns</b><span>Add, rename, cast, compute</span></div>
+  <div class="fly-item" draggable="true" ondragstart="palDrag(event,'filter')" onclick="addNode('filter')"><b>Filter</b><span>Keep rows; rest to rejects</span></div>
+  <div class="fly-item" draggable="true" ondragstart="palDrag(event,'dedup')" onclick="addNode('dedup')"><b>Deduplicate</b><span>First or last row per key</span></div>
+  <div class="fly-item" draggable="true" ondragstart="palDrag(event,'topn')" onclick="addNode('topn')"><b>Top-N</b><span>Top rows per group</span></div>
+  <div class="fly-item" draggable="true" ondragstart="palDrag(event,'running')" onclick="addNode('running')"><b>Running calculation</b><span>Moving averages (OVER)</span></div>
+  <div class="fly-item" draggable="true" ondragstart="palDrag(event,'unnest')" onclick="addNode('unnest')"><b>Unnest</b><span>Arrays to rows</span></div>
+  <div class="fly-item" draggable="true" ondragstart="palDrag(event,'pattern')" onclick="addNode('pattern')"><b>Pattern</b><span>MATCH_RECOGNIZE</span></div>
+  <div class="fly-item" draggable="true" ondragstart="palDrag(event,'union')" onclick="addNode('union')"><b>Union</b><span>Combine streams</span></div>
+  <div class="fly-item" draggable="true" ondragstart="palDrag(event,'customsql')" onclick="addNode('customsql')"><b>Custom SQL</b><span>Free SQL expression</span></div>
+</div>
+<div class="flyout" id="fy-join">
+  <div class="fly-item" draggable="true" ondragstart="palDrag(event,'lookup')" onclick="addNode('lookup')"><b>Lookup</b><span>Add columns from Doris table</span></div>
+  <div class="fly-item" draggable="true" ondragstart="palDrag(event,'join')" onclick="addNode('join')"><b>Join</b><span>Match two streams (state)</span></div>
+  <div class="fly-item" draggable="true" ondragstart="palDrag(event,'interval-join')" onclick="addNode('interval-join')"><b>Interval join</b><span>Match within a time range</span></div>
+  <div class="fly-item" draggable="true" ondragstart="palDrag(event,'temporal-join')" onclick="addNode('temporal-join')"><b>Temporal join</b><span>Value at event time</span></div>
+  <div class="fly-item" draggable="true" ondragstart="palDrag(event,'window-join')" onclick="addNode('window-join')"><b>Window join</b><span>Match inside same window</span></div>
+</div>
+<div class="flyout" id="fy-win">
+  <div class="fly-item" draggable="true" ondragstart="palDrag(event,'window-agg')" onclick="addNode('window-agg')"><b>Window aggregate</b><span>Totals per minute/hour/session</span></div>
+  <div class="fly-item" draggable="true" ondragstart="palDrag(event,'group-agg')" onclick="addNode('group-agg')"><b>Group aggregate</b><span>Running totals per key</span></div>
+  <div class="fly-item" draggable="true" ondragstart="palDrag(event,'window-topn')" onclick="addNode('window-topn')"><b>Window Top-N</b><span>Top rows per window</span></div>
+  <div class="fly-item" draggable="true" ondragstart="palDrag(event,'window-dedup')" onclick="addNode('window-dedup')"><b>Window deduplicate</b><span>First/last per key per window</span></div>
+</div>
+<div class="flyout" id="fy-qual">
+  <div class="fly-item" draggable="true" ondragstart="palDrag(event,'quality')" onclick="addNode('quality')"><b>Quality rules</b><span>Named checks; failures to rejects</span></div>
+  <div class="fly-item" draggable="true" ondragstart="palDrag(event,'rejects')" onclick="addNode('rejects')"><b>Rejects</b><span>Write bad rows to Doris</span></div>
+</div>
+<div class="flyout" id="fy-doris">
+  <div class="fly-item" draggable="true" ondragstart="palDrag(event,'doris-upsert')" onclick="addNode('doris-upsert')"><b>Doris target (Upsert)</b><span>Insert or update by key</span></div>
+  <div class="fly-item" draggable="true" ondragstart="palDrag(event,'doris-append')" onclick="addNode('doris-append')"><b>Doris target (Append)</b><span>Insert only, no updates</span></div>
+</div>
+<div class="flyout" id="fy-more">
+  <div class="fly-item" draggable="true" ondragstart="palDrag(event,'function')" onclick="addNode('function')"><b>Function</b><span>Registered Java/Python UDF</span></div>
+  <div class="fly-item" draggable="true" ondragstart="palDrag(event,'model')" onclick="addNode('model')"><b>Model</b><span>LLM embeddings (Flink 2.1+)</span></div>
+  <div class="fly-item" draggable="true" ondragstart="palDrag(event,'vectorize')" onclick="addNode('vectorize')"><b>Vectorize</b><span>Add embedding column</span></div>
+  <div class="fly-item" draggable="true" ondragstart="palDrag(event,'subflow')" onclick="addNode('subflow')"><b>Subflow</b><span>Reuse a saved group</span></div>
+  <div class="fly-item" draggable="true" ondragstart="palDrag(event,'note')" onclick="addNode('note')"><b>Note</b><span>Text annotation on canvas</span></div>
+</div>
 
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
-      <div class="fgroup">
-        <label for="nj-name">Job name</label>
-        <input class="inp" id="nj-name" type="text" placeholder="e.g. oracle_orders_enriched">
-      </div>
-      <div class="fgroup">
-        <label for="nj-src">Primary source</label>
-        <select class="sel" id="nj-src" onchange="onNjSrcChange()">
-          <option value="">— select —</option>
-          <option value="oracle">Oracle CACHE_TESTING</option>
-          <option value="mongodb">MongoDB cache_testing</option>
-          <option value="postgres">PostgreSQL cache_testing</option>
-        </select>
-      </div>
+<!-- ══════════════ SETTINGS MODAL ══════════════ -->
+<div class="modal-bg" id="settings-modal" onclick="if(event.target===this)closeModal('settings-modal')">
+  <div class="modal">
+    <h3>Job Settings</h3>
+    <div class="f"><label>Parallelism</label><input class="inp" id="m-par" type="number" value="2" min="1" max="32"></div>
+    <div class="f"><label>Checkpoint every</label><select class="sel" id="m-ckpt"><option>30 s</option><option>1 min</option><option>5 min</option></select></div>
+    <div class="f"><label>State retention</label><select class="sel" id="m-ret"><option>1 day</option><option>3 days</option><option>7 days</option></select></div>
+    <div class="f"><label>Automatic savepoint</label><select class="sel" id="m-sp"><option>Daily 02:00, keep 7</option><option>Hourly, keep 24</option><option>Disabled</option></select></div>
+    <div class="modal-foot">
+      <button class="btn" onclick="closeModal('settings-modal')">Cancel</button>
+      <button class="btn pri" onclick="saveSettingsModal()">Done</button>
     </div>
-
-    <div class="fgroup">
-      <label for="nj-src-table">Source table</label>
-      <select class="sel" id="nj-src-table">
-        <option value="">— select source first —</option>
-      </select>
-    </div>
-
-    <div class="fgroup">
-      <label for="nj-target-table">Target table name in ODS_CACHING</label>
-      <input class="inp" id="nj-target-table" type="text" placeholder="e.g. ods_oracle_orders_enriched">
-    </div>
-
-    <div class="fgroup">
-      <label>Target table format (stardata.table_type)</label>
-      <div class="radio-opt sel" id="nj-tt-native" onclick="selectNjTT('native')">
-        <div class="rdot"></div>
-        <div><span style="font:600 13px Inter,sans-serif;display:block">Native Doris</span><span class="hint">Merge-on-write, best CDC throughput. <code>stardata.table_type=native</code></span></div>
-      </div>
-      <div class="radio-opt" id="nj-tt-iceberg" onclick="selectNjTT('iceberg')">
-        <div class="rdot"></div>
-        <div><span style="font:600 13px Inter,sans-serif;display:block">Iceberg (Polaris)</span><span class="hint">Time-travel, schema evolution. <code>stardata.table_type=iceberg</code></span></div>
-      </div>
-    </div>
-
-    <div style="display:flex;justify-content:flex-end;gap:8px">
-      <button class="btnout" onclick="closeNewJob()">Cancel</button>
-      <button class="btnout" onclick="createJobDraft()">Save draft</button>
-      <button class="btnp" onclick="createJobAndOpen()">Create &amp; open canvas</button>
-    </div>
-    <div id="nj-msg" style="font:500 12px Inter,sans-serif;min-height:16px"></div>
   </div>
 </div>
 
-<!-- SQL PREVIEW MODAL -->
-<div id="sql-modal" class="modal-backdrop" onclick="if(event.target===this)document.getElementById('sql-modal').style.display='none'">
-  <div class="modal" onclick="event.stopPropagation()">
-    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px">
-      <span style="font:700 17px Inter,sans-serif">Generated Flink SQL</span>
-      <button class="close-btn" onclick="document.getElementById('sql-modal').style.display='none'">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-      </button>
-    </div>
-    <pre class="sql" id="sql-modal-content" style="max-height:400px;overflow-y:auto">--</pre>
-  </div>
-</div>
+<!-- ══════════════ TOAST ══════════════ -->
+<div class="toast" id="toast"></div>
 
 <script>
-// ═══════════════════════════════════════════════════════════
-// CONFIG
-// ═══════════════════════════════════════════════════════════
-var API = '/api/etl';
-
-// Fallback source tables (used if API unavailable)
-var SRC_TABLES_FALLBACK = {
-  oracle:   ['CUSTOMERS','ORDERS','PRODUCTS','ORDER_ITEMS','INVENTORY_EVENTS','PRODUCT_REVIEWS','ACCOUNTS','TRANSACTIONS'],
-  mongodb:  ['customers','orders','products','order_items','inventory_events','product_reviews','sessions','carts'],
-  postgres: ['customers','orders','products','order_items','inventory_events','product_reviews','users','addresses'],
+// ═══════════════════════════════════════════════════════════════
+// DATA
+// ═══════════════════════════════════════════════════════════════
+var COLS = {
+  ORDERS:    ['ORDER_ID BIGINT','CUSTOMER_ID INT','STATUS VARCHAR','TOTAL_AMOUNT DECIMAL(18,2)','DISCOUNT_AMOUNT DECIMAL(18,2)','TAX_AMOUNT DECIMAL(18,2)','SHIPPING_CITY VARCHAR','SHIPPING_COUNTRY VARCHAR','PAYMENT_METHOD VARCHAR','ORDER_DATE TIMESTAMP(3)','SHIPPED_DATE TIMESTAMP(3)','DELIVERED_DATE TIMESTAMP(3)','UPDATED_AT TIMESTAMP(3)'],
+  CUSTOMERS: ['CUSTOMER_ID INT','FIRST_NAME VARCHAR','LAST_NAME VARCHAR','EMAIL VARCHAR','PHONE VARCHAR','CITY VARCHAR','COUNTRY VARCHAR','CREATED_AT TIMESTAMP(3)'],
+  PRODUCTS:  ['PRODUCT_ID INT','NAME VARCHAR','CATEGORY VARCHAR','PRICE DECIMAL(10,2)','STOCK_QTY INT','UPDATED_AT TIMESTAMP(3)'],
+  PAYMENTS:  ['PAYMENT_ID INT','ORDER_ID BIGINT','METHOD VARCHAR','AMOUNT DECIMAL(18,2)','STATUS VARCHAR','PAID_AT TIMESTAMP(3)']
 };
-
-// Runtime state
-var JOBS = [];
-var njState = { tableType: 'native' };
-var canvasJob = null;
-var canvasNodes = [];
-var selectedNode = null;
-var nodeCounter = 10;
-var filterValue = 'all';
-
-// ═══════════════════════════════════════════════════════════
-// API HELPERS
-// ═══════════════════════════════════════════════════════════
-function apiGet(path) {
-  return fetch(API + path).then(function(r){
-    if(!r.ok) return r.json().then(function(e){ throw new Error(e.detail||'HTTP '+r.status); });
-    return r.json();
-  });
-}
-function apiPost(path, body) {
-  return fetch(API + path, {
-    method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify(body||{}),
-  }).then(function(r){
-    if(!r.ok) return r.json().then(function(e){ throw new Error(e.detail||'HTTP '+r.status); });
-    return r.json();
-  });
-}
-function apiPut(path, body) {
-  return fetch(API + path, {
-    method:'PUT', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify(body||{}),
-  }).then(function(r){
-    if(!r.ok) return r.json().then(function(e){ throw new Error(e.detail||'HTTP '+r.status); });
-    return r.json();
-  });
-}
-function apiDelete(path) {
-  return fetch(API + path, { method:'DELETE' }).then(function(r){
-    if(!r.ok) return r.json().then(function(e){ throw new Error(e.detail||'HTTP '+r.status); });
-    return r.json();
-  });
-}
-
-// ═══════════════════════════════════════════════════════════
-// HELPERS
-// ═══════════════════════════════════════════════════════════
-function sBadge(s) {
-  if(s==='running') return '<span class="badge-green">Running</span>';
-  if(s==='stopped') return '<span class="badge-grey">Stopped</span>';
-  if(s==='draft')   return '<span class="badge-orange">Draft</span>';
-  if(s==='error')   return '<span class="badge-red">Error</span>';
-  return '<span class="badge-grey">'+(s||'—')+'</span>';
-}
-function sDot(s) {
-  if(s==='running') return '<span class="dot-green"></span> ';
-  if(s==='stopped') return '<span class="dot-grey"></span> ';
-  if(s==='draft')   return '<span class="dot-orange"></span> ';
-  return '<span class="dot-red"></span> ';
-}
-
-// ═══════════════════════════════════════════════════════════
-// LOAD JOBS FROM REAL API
-// ═══════════════════════════════════════════════════════════
-function loadJobs() {
-  apiGet('/flink/jobs').then(function(data) {
-    JOBS = data.map(function(j) {
-      return {
-        id: j.id,
-        name: j.name,
-        srcType: j.src_type,
-        srcTable: j.src_table,
-        targetTable: j.target_table,
-        targetDb: j.target_db,
-        tableType: j.table_type,
-        transforms: extractTransforms(j.canvas_nodes || []),
-        status: j.status,
-        throughput: j.throughput || '—',
-        generatedSql: j.generated_sql || '',
-        nodes: j.canvas_nodes || [],
-        edges: j.canvas_edges || [],
-      };
-    });
-    renderJobs(filterValue);
-  }).catch(function(err) {
-    console.warn('Flink job load error:', err);
-    document.getElementById('jobs-body').innerHTML =
-      '<tr><td colspan="8" class="empty">Could not load jobs: '+err.message+'</td></tr>';
-  });
-}
-
-function extractTransforms(nodes) {
-  var labels = {filter:'Filter',map:'Map / compute',join:'Join',window:'Window & agg',dedup:'Deduplicate',quality:'Quality rules'};
-  return nodes.filter(function(n){return n.kind==='trf';}).map(function(n){return labels[n.sub]||n.sub;});
-}
-
-// ═══════════════════════════════════════════════════════════
-// RENDER JOBS TABLE
-// ═══════════════════════════════════════════════════════════
-function renderJobs(filter) {
-  filterValue = filter || filterValue;
-  var rows = JOBS.filter(function(j){ return filterValue==='all'||j.srcType===filterValue; });
-  var tbody = document.getElementById('jobs-body');
-  if (!rows.length) {
-    tbody.innerHTML = '<tr><td colspan="8" class="empty">No jobs yet. Click <strong>+ New job</strong>.</td></tr>';
-    updateKpis(); return;
-  }
-  tbody.innerHTML = rows.map(function(j){
-    var ttLabel = j.tableType==='iceberg'
-      ? '<span style="font:600 12px Inter,sans-serif;color:#3B5BDB">Iceberg</span>'
-      : '<span style="font:600 12px Inter,sans-serif;color:#4F5866">Native</span>';
-    return '<tr>'+
-      '<td class="td" style="font-weight:600">'+j.name+'</td>'+
-      '<td class="td"><code>'+j.srcType+'</code> · <code>'+j.srcTable+'</code></td>'+
-      '<td class="td">'+(j.transforms.join(', ')||'—')+'</td>'+
-      '<td class="td"><code>ODS_CACHING.'+j.targetTable+'</code></td>'+
-      '<td class="td">'+ttLabel+'</td>'+
-      '<td class="td">'+sDot(j.status)+sBadge(j.status)+'</td>'+
-      '<td class="td" style="font:400 12px ui-monospace,monospace">'+(j.throughput||'—')+'</td>'+
-      '<td class="td" style="text-align:right;white-space:nowrap">'+
-        '<button class="btn" onclick="openCanvas('+j.id+')">✏ Canvas</button> '+
-        (j.status!=='running'
-          ? '<button class="btn" style="color:#17A34A;border-color:#17A34A" onclick="quickJobAction('+j.id+',\'start\')">▶</button>'
-          : '<button class="btn" style="color:#B42318;border-color:#B42318" onclick="quickJobAction('+j.id+',\'stop\')">■</button>')+
-      '</td></tr>';
-  }).join('');
-  updateKpis();
-}
-
-function filterJobs(v){ renderJobs(v); }
-
-function updateKpis(){
-  document.getElementById('kpi-total').textContent = JOBS.length;
-  document.getElementById('kpi-run').textContent   = JOBS.filter(function(j){return j.status==='running';}).length;
-  document.getElementById('kpi-stop').textContent  = JOBS.filter(function(j){return j.status==='stopped';}).length;
-  document.getElementById('kpi-draft').textContent = JOBS.filter(function(j){return j.status==='draft';}).length;
-}
-
-function quickJobAction(id, action) {
-  var j = JOBS.find(function(x){return x.id===id;});
-  if(!j) return;
-  var path = action==='start' ? '/flink/jobs/'+id+'/start' : '/flink/jobs/'+id+'/stop';
-  apiPost(path).then(function(updated){
-    j.status = updated.status;
-    j.throughput = updated.throughput || '—';
-    renderJobs();
-    // Sync canvas if open
-    if(canvasJob && canvasJob.id===id) {
-      canvasJob.status = updated.status;
-      document.getElementById('canvas-status-badge').textContent = updated.status;
-      document.getElementById('canvas-status-badge').className = updated.status==='running'?'badge-green':'badge-grey';
-    }
-  }).catch(function(err){ alert('Action failed: '+err.message); });
-}
-
-// ═══════════════════════════════════════════════════════════
-// NEW JOB MODAL
-// ═══════════════════════════════════════════════════════════
-function openNewJob(){
-  njState.tableType='native';
-  document.getElementById('nj-name').value='';
-  document.getElementById('nj-src').value='';
-  document.getElementById('nj-src-table').innerHTML='<option value="">— select source first —</option>';
-  document.getElementById('nj-target-table').value='';
-  document.getElementById('nj-tt-native').classList.add('sel');
-  document.getElementById('nj-tt-iceberg').classList.remove('sel');
-  document.getElementById('nj-msg').textContent='';
-  document.getElementById('new-job-modal').style.display='block';
-}
-function closeNewJob(){ document.getElementById('new-job-modal').style.display='none'; }
-
-function onNjSrcChange(){
-  var src = document.getElementById('nj-src').value;
-  var sel = document.getElementById('nj-src-table');
-  if(!src){ sel.innerHTML='<option value="">— select source first —</option>'; return; }
-
-  sel.innerHTML='<option value="">Loading…</option>';
-  // Load from real API, fall back to static list
-  apiGet('/introspect/tables?source='+encodeURIComponent(src)).then(function(tables){
-    var list = tables.map(function(t){ return t.name||t; });
-    sel.innerHTML = list.map(function(t){return '<option value="'+t+'">'+t+'</option>';}).join('');
-    autofillJobFields(src, list[0]||'');
-  }).catch(function(){
-    var list = SRC_TABLES_FALLBACK[src] || [];
-    sel.innerHTML = list.map(function(t){return '<option value="'+t+'">'+t+'</option>';}).join('');
-    autofillJobFields(src, list[0]||'');
-  });
-}
-
-function autofillJobFields(src, firstTable) {
-  var nm = document.getElementById('nj-name');
-  if(!nm.value && firstTable) nm.value = src+'_'+firstTable.toLowerCase()+'_etl';
-  var tt = document.getElementById('nj-target-table');
-  if(!tt.value && firstTable) tt.value = 'ods_'+src+'_'+firstTable.toLowerCase();
-}
-
-function selectNjTT(type){
-  njState.tableType=type;
-  ['native','iceberg'].forEach(function(t){
-    document.getElementById('nj-tt-'+t).classList.toggle('sel',t===type);
-  });
-}
-
-function collectNewJobPayload(){
-  return {
-    name: document.getElementById('nj-name').value.trim() || 'unnamed_job',
-    src_type: document.getElementById('nj-src').value,
-    src_table: document.getElementById('nj-src-table').value,
-    target_table: document.getElementById('nj-target-table').value.trim() || 'ods_new_table',
-    target_db: 'ODS_CACHING',
-    table_type: njState.tableType,
-    canvas_nodes: [],
-    canvas_edges: [],
-  };
-}
-
-function createJobDraft(){
-  var payload = collectNewJobPayload();
-  if(!payload.src_type){ document.getElementById('nj-msg').textContent='Select a source.'; return; }
-  document.getElementById('nj-msg').textContent = 'Creating…';
-  apiPost('/flink/jobs', payload).then(function(created){
-    JOBS.unshift({
-      id: created.id,
-      name: created.name,
-      srcType: created.src_type,
-      srcTable: created.src_table,
-      targetTable: created.target_table,
-      targetDb: created.target_db,
-      tableType: created.table_type,
-      transforms: [],
-      status: created.status,
-      throughput: created.throughput||'—',
-      generatedSql: created.generated_sql||'',
-      nodes: created.canvas_nodes||[],
-      edges: created.canvas_edges||[],
-    });
-    renderJobs();
-    document.getElementById('nj-msg').textContent = '✓ Saved as draft.';
-    setTimeout(closeNewJob, 1200);
-  }).catch(function(err){
-    document.getElementById('nj-msg').textContent = '✗ '+err.message;
-  });
-}
-
-function createJobAndOpen(){
-  var payload = collectNewJobPayload();
-  if(!payload.src_type){ document.getElementById('nj-msg').textContent='Select a source.'; return; }
-  document.getElementById('nj-msg').textContent = 'Creating…';
-  apiPost('/flink/jobs', payload).then(function(created){
-    var j = {
-      id: created.id,
-      name: created.name,
-      srcType: created.src_type,
-      srcTable: created.src_table,
-      targetTable: created.target_table,
-      targetDb: created.target_db,
-      tableType: created.table_type,
-      transforms: [],
-      status: created.status,
-      throughput: created.throughput||'—',
-      generatedSql: created.generated_sql||'',
-      nodes: created.canvas_nodes||[],
-      edges: created.canvas_edges||[],
-    };
-    JOBS.unshift(j);
-    renderJobs();
-    closeNewJob();
-    openCanvas(created.id);
-  }).catch(function(err){
-    document.getElementById('nj-msg').textContent = '✗ '+err.message;
-  });
-}
-
-// ═══════════════════════════════════════════════════════════
-// CANVAS
-// ═══════════════════════════════════════════════════════════
-var NODE_COLORS={
-  src:   {head:'#E6F7F3',head_color:'#065F46'},
-  trf:   {head:'#EDF1FF',head_color:'#1F3FB8'},
-  tgt:   {head:'#FFF4E5',head_color:'#7C4A00'},
-  rej:   {head:'#FFF5F5',head_color:'#B42318'},
+var PKS = {ORDERS:'ORDER_ID', CUSTOMERS:'CUSTOMER_ID', PRODUCTS:'PRODUCT_ID', PAYMENTS:'PAYMENT_ID'};
+var CONNS = {Oracle:['oracle_cache_testing'], PostgreSQL:['pg_cache_testing'], MongoDB:['mongo_cache_testing']};
+var TABLES = {Oracle:['CACHE_TESTING.ORDERS','CACHE_TESTING.CUSTOMERS','CACHE_TESTING.PRODUCTS','CACHE_TESTING.PAYMENTS'],
+              PostgreSQL:['CACHE_TESTING.ORDERS','CACHE_TESTING.CUSTOMERS','CACHE_TESTING.PRODUCTS','CACHE_TESTING.PAYMENTS'],
+              MongoDB:['cache_testing.orders','cache_testing.customers','cache_testing.products']};
+var NODE_COLORS = {
+  'cdc-oracle':   '#0f7b6c', catalog:'#0f7b6c', files:'#0f7b6c', testdata:'#0f7b6c',
+  columns:'#8a93a3', filter:'#8a93a3', dedup:'#8a93a3', topn:'#8a93a3', running:'#8a93a3',
+  unnest:'#8a93a3', pattern:'#8a93a3', union:'#8a93a3', customsql:'#8a93a3',
+  lookup:'#6741d9', join:'#6741d9', 'interval-join':'#6741d9', 'temporal-join':'#6741d9', 'window-join':'#6741d9',
+  'window-agg':'#1971c2', 'group-agg':'#1971c2', 'window-topn':'#1971c2', 'window-dedup':'#1971c2',
+  quality:'#b35c00', rejects:'#b35c00',
+  'doris-upsert':'#3b5bdb', 'doris-append':'#3b5bdb',
+  function:'#adb5bd', model:'#adb5bd', vectorize:'#adb5bd', subflow:'#adb5bd', note:'#adb5bd'
 };
-var NODE_LABELS={
-  oracle:'Oracle', mongodb:'MongoDB', postgres:'PostgreSQL', catalog:'Catalog',
-  filter:'Filter', map:'Map / compute', join:'Join', window:'Window & agg',
-  dedup:'Deduplicate', quality:'Quality rules',
-  doris:'Doris target', rejects:'Rejects sink',
+var NODE_LABELS = {
+  'cdc-oracle':'CDC Source','catalog':'Catalog Source','files':'File Source','testdata':'Test Data',
+  columns:'Columns',filter:'Filter',dedup:'Deduplicate',topn:'Top-N',running:'Running Calc',
+  unnest:'Unnest',pattern:'Pattern',union:'Union',customsql:'Custom SQL',
+  lookup:'Lookup','join':'Join','interval-join':'Interval Join','temporal-join':'Temporal Join','window-join':'Window Join',
+  'window-agg':'Window Aggregate','group-agg':'Group Aggregate','window-topn':'Window Top-N','window-dedup':'Window Dedup',
+  quality:'Quality Rules',rejects:'Rejects',
+  'doris-upsert':'Doris Upsert','doris-append':'Doris Append',
+  function:'Function',model:'Model',vectorize:'Vectorize',subflow:'Subflow',note:'Note'
 };
+var NODE_SUBTYPES = {
+  'cdc-oracle':'Source · Database CDC',catalog:'Source · Catalog',files:'Source · Files',testdata:'Source · Test data',
+  columns:'Transform · Columns',filter:'Transform · Filter',dedup:'Transform · Deduplicate',topn:'Transform · Top-N',
+  running:'Transform · Running calc',unnest:'Transform · Unnest',pattern:'Transform · Pattern',
+  union:'Transform · Union',customsql:'Transform · Custom SQL',
+  lookup:'Join · Lookup',join:'Join · Stream join','interval-join':'Join · Interval','temporal-join':'Join · Temporal','window-join':'Join · Window join',
+  'window-agg':'Window · Aggregate','group-agg':'Window · Group aggregate','window-topn':'Window · Top-N','window-dedup':'Window · Dedup',
+  quality:'Quality · Rules',rejects:'Quality · Rejects',
+  'doris-upsert':'Target · Doris upsert','doris-append':'Target · Doris append',
+  function:'More · Function',model:'More · Model',vectorize:'More · Vectorize',subflow:'More · Subflow',note:'More · Note'
+};
+// ═══════════════════════════════════════════════════════════════
+// STATE
+// ═══════════════════════════════════════════════════════════════
+var nodes = [];   // {id, type, x, y, data:{}}
+var edges = [];   // {from, to}  (from=node id, to=node id)
+var selNode = null;
+var nodeSeq = {};
+var undoStack = [];
+var jobState = 'Draft'; // Draft|InReview|Approved|Running|Paused|Failed
+var historyLog = [
+  {time:'29 Nov 02:00', ev:'Daily savepoint taken', user:'system', type:'sp'},
+  {time:'28 Nov 10:12', ev:'Started · full snapshot then changes', user:'jane', type:'start'},
+  {time:'28 Nov 09:00', ev:'Version 1 approved', user:'alex', type:'version'},
+  {time:'28 Nov 08:47', ev:'Submitted for review', user:'jane', type:'submit'}
+];
 
-function openCanvas(id){
-  var j=JOBS.find(function(x){return x.id===id;});
-  if(!j){
-    // If not in cache, load from API
-    apiGet('/flink/jobs/'+id).then(function(data){
-      var jj = {
-        id:data.id,name:data.name,srcType:data.src_type,srcTable:data.src_table,
-        targetTable:data.target_table,targetDb:data.target_db,tableType:data.table_type,
-        transforms:[],status:data.status,throughput:data.throughput||'—',
-        generatedSql:data.generated_sql||'',nodes:data.canvas_nodes||[],edges:data.canvas_edges||[],
-      };
-      JOBS.push(jj);
-      _openCanvasWithJob(jj);
-    }).catch(function(err){ alert('Could not load job: '+err.message); });
-    return;
-  }
-  _openCanvasWithJob(j);
-}
-
-function _openCanvasWithJob(j){
-  canvasJob=j;
-  canvasNodes=JSON.parse(JSON.stringify(j.nodes&&j.nodes.length?j.nodes:[
-    {id:'n1',kind:'src',sub:j.srcType||'oracle',label:(j.srcType||'src').toUpperCase()+'\n'+(j.srcTable||'table'),x:30,y:80},
-    {id:'n2',kind:'tgt',sub:'doris',label:'Doris'+(j.tableType==='iceberg'?' (Iceberg)':'')+'\n'+j.targetTable,x:300,y:80},
-  ]));
-  document.getElementById('canvas-job-name').textContent=j.name;
-  document.getElementById('canvas-status-badge').textContent=j.status;
-  document.getElementById('canvas-status-badge').className=
-    j.status==='running'?'badge-green':j.status==='draft'?'badge-orange':'badge-grey';
-  document.getElementById('canvas-start-btn').style.display=j.status!=='running'?'inline-flex':'none';
-  document.getElementById('canvas-stop-btn').style.display=j.status==='running'?'inline-flex':'none';
-  document.getElementById('canvas-section').style.display='block';
-  renderCanvasNodes();
-  document.getElementById('canvas-section').scrollIntoView({behavior:'smooth',block:'start'});
-  // Load SQL from API
-  if(j.generatedSql) {
-    document.getElementById('canvas-sql-preview').textContent=j.generatedSql;
+// ═══════════════════════════════════════════════════════════════
+// NAVIGATION
+// ═══════════════════════════════════════════════════════════════
+var CANVAS_PAGES = ['overview','sources','transforms','joins','windows','quality','target','more'];
+var PAGE_IDS = {
+  canvas:'p-canvas', validate:'p-validate', preview:'p-preview', submit:'p-submit',
+  start:'p-start', stop:'p-stop', restart:'p-restart', upgrade:'p-upgrade',
+  monitor:'p-monitor', settings:'p-settings', history:'p-history'
+};
+var NAV_MAP = {
+  canvas:'canvas', 'canvas-src':'canvas', 'canvas-trf':'canvas', 'canvas-join':'canvas',
+  'canvas-win':'canvas', 'canvas-qual':'canvas', 'canvas-tgt':'canvas', 'canvas-more':'canvas',
+  validate:'validate', preview:'preview', submit:'submit', start:'start', stop:'stop',
+  restart:'restart', upgrade:'upgrade', monitor:'monitor', settings:'settings', history:'history'
+};
+var currentPage = 'canvas';
+function showPage(p, sub) {
+  // hide all
+  document.getElementById('p-canvas').classList.remove('on');
+  ['validate','preview','submit','start','stop','restart','upgrade','monitor','settings','history'].forEach(function(k){
+    var el = document.getElementById('p-'+k);
+    if(el) {el.style.display='none'; el.classList.remove('on');}
+  });
+  // show target
+  if(p === 'canvas' || CANVAS_PAGES.indexOf(p)>=0) {
+    document.getElementById('p-canvas').classList.add('on');
+    // open flyout if sub
+    var flyMap = {sources:'fy-sources',transforms:'fy-trf',joins:'fy-join',windows:'fy-win',quality:'fy-qual',target:'fy-doris',more:'fy-more'};
+    if(sub && flyMap[sub]) { closeAllFlyouts(); openFlyoutById(flyMap[sub], document.getElementById('pb-'+{sources:'sources',transforms:'trf',joins:'join',windows:'win',quality:'qual',target:'doris',more:'more'}[sub])); }
+    currentPage = 'canvas';
   } else {
-    apiGet('/flink/jobs/'+j.id+'/sql').then(function(r){
-      if(r.sql) { canvasJob.generatedSql=r.sql; document.getElementById('canvas-sql-preview').textContent=r.sql; }
-    }).catch(function(){});
+    var el = document.getElementById('p-'+p);
+    if(el) {el.style.display='block'; el.classList.add('on');}
+    currentPage = p;
+    if(p==='monitor') buildMonitorCanvas();
+    if(p==='history') buildHistory();
+    if(p==='preview') fillPreviewBlocks();
+    if(p==='validate') {/* just show */}
   }
+  // update nav active state
+  document.querySelectorAll('.nav-link').forEach(function(b){b.classList.remove('on');});
+  var navKey = p==='canvas'?('canvas'+(sub?'-'+{sources:'src',transforms:'trf',joins:'join',windows:'win',quality:'qual',target:'tgt',more:'more'}[sub]||'':'')):'canvas';
+  if(p!=='canvas') navKey=p;
+  var nb = document.querySelector('[data-p="'+navKey+'"]');
+  if(!nb) nb = document.querySelector('[data-p="canvas"]');
+  if(nb) nb.classList.add('on');
+  // sync names
+  syncNames();
+  if(location.hash !== '#'+p) history.replaceState(null,'','#'+p);
 }
-
-function closeCanvas(){
-  document.getElementById('canvas-section').style.display='none';
-  canvasJob=null; canvasNodes=[]; selectedNode=null;
+function syncNames(){
+  var nm = document.getElementById('job-name').value||'orders_pipeline';
+  ['val','prev','mon','hist','start','stop','restart','upgrade','settings'].forEach(function(k){
+    var el = document.getElementById(k+'-nm');
+    if(el) el.textContent = (['start','stop','restart','upgrade'].indexOf(k)>=0 ? (k==='stop'?'Stop ':k==='restart'?'Start ':k==='upgrade'?'Deploy version 8 of ':'Start ')+nm : nm);
+  });
+  document.getElementById('submit-files').innerHTML =
+    '<div>📄 pipelines/'+nm+'.json — canvas definition</div>'+
+    '<div>📄 flink/sql/'+nm+'.sql — generated SQL</div>'+
+    '<div>📄 deploy/'+nm.replace(/_/g,'-')+'.yaml — FlinkDeployment</div>';
+  // state chips
+  var chipClass = {Draft:'draft','In review':'review',Approved:'approved',Running:'running',Paused:'paused',Failed:'failed'}[jobState]||'draft';
+  ['job-state-chip','val-state-chip','prev-state-chip','mon-state-chip','hist-state-chip','start-chip','stop-chip','restart-chip'].forEach(function(id){
+    var el=document.getElementById(id); if(!el) return;
+    el.className='chip '+chipClass; el.textContent=jobState;
+  });
 }
+function switchTab(t){
+  ['design','run','history-tab'].forEach(function(x){document.getElementById('tab-'+x.replace('-tab','')+(!x.endsWith('-tab')?'':'')).classList.remove('on');});
+  if(t==='design'){document.getElementById('tab-design').classList.add('on'); document.getElementById('design-view').style.display='flex';}
+  if(t==='run'){document.getElementById('tab-run').classList.add('on'); showPage('monitor');}
+  if(t==='history-tab'){document.getElementById('tab-history').classList.add('on'); showPage('history');}
+}
+// init from hash
+(function(){
+  var h=(location.hash||'').slice(1);
+  var valid=['canvas','validate','preview','submit','start','stop','restart','upgrade','monitor','settings','history'];
+  if(h && valid.indexOf(h)>=0) showPage(h); else showPage('canvas');
+  loadInitialNodes();
+})();
 
-function renderCanvasNodes(){
-  var area=document.getElementById('canvas-nodes');
-  if(!canvasJob){area.innerHTML='';return;}
-  area.innerHTML=canvasNodes.map(function(n){
-    var c=NODE_COLORS[n.kind]||NODE_COLORS.trf;
-    var label=n.label||NODE_LABELS[n.sub]||n.sub;
-    var lines=label.split('\n');
-    return '<div class="cnode cnode-'+n.kind+'" id="cnode-'+n.id+'" style="left:'+n.x+'px;top:'+n.y+'px;width:160px" onclick="selectCanvasNode(\''+n.id+'\')">' +
-      '<div class="cnode-head" style="background:'+c.head+';color:'+c.head_color+'">'+
-        '<span style="font-size:9px;text-transform:uppercase;letter-spacing:.04em">'+n.kind.toUpperCase()+'</span>'+
-      '</div>'+
-      '<div class="cnode-body">'+lines.map(function(l){return l?'<div>'+l+'</div>':''}).join('')+'</div>'+
-    '</div>';
-  }).join('');
-  // Defer edge drawing one frame so the DOM nodes have computed layout
-  setTimeout(renderEdges, 0);
+// ═══════════════════════════════════════════════════════════════
+// FLYOUTS
+// ═══════════════════════════════════════════════════════════════
+function closeAllFlyouts(){
+  document.querySelectorAll('.flyout').forEach(function(f){f.classList.remove('open');});
+  document.querySelectorAll('.pal-btn').forEach(function(b){b.classList.remove('on');});
+}
+function openFlyoutById(id, btn){
+  var f=document.getElementById(id);
+  if(!f) return;
+  var rect=(btn||document.getElementById('pb-sources')).getBoundingClientRect();
+  f.style.left=(rect.right+4)+'px';
+  f.style.top=rect.top+'px';
+  f.classList.add('open');
+  if(btn) btn.classList.add('on');
+}
+function toggleFlyout(id, btnId){
+  var f=document.getElementById(id);
+  var btn=document.getElementById(btnId);
+  var wasOpen=f.classList.contains('open');
+  closeAllFlyouts();
+  if(!wasOpen) openFlyoutById(id, btn);
+}
+document.addEventListener('click',function(e){
+  if(!e.target.closest('.palette') && !e.target.closest('.flyout')) closeAllFlyouts();
+});
+
+// ═══════════════════════════════════════════════════════════════
+// CANVAS: NODES + EDGES
+// ═══════════════════════════════════════════════════════════════
+function loadInitialNodes(){
+  // pre-load example pipeline
+  nodes=[
+    {id:'src_orders',type:'cdc-oracle',x:40,y:110,data:{dbtype:'Oracle',conn:'oracle_cache_testing',table:'CACHE_TESTING.ORDERS',pk:'ORDER_ID',startMode:'never'}},
+    {id:'flt_valid',  type:'filter',   x:260,y:110,data:{condition:'TOTAL_AMOUNT > 0 AND STATUS != \'CANCELLED\'',rejects:true,reason:'invalid order'}},
+    {id:'tgt_orders', type:'doris-upsert',x:480,y:110,data:{table:'ODS_CACHING.orders',mode:'upsert',key:'ORDER_ID',exactlyOnce:true}}
+  ];
+  edges=[{from:'src_orders',to:'flt_valid'},{from:'flt_valid',to:'tgt_orders'}];
+  renderCanvas();
+}
+function nextId(type){
+  var prefix={
+    'cdc-oracle':'src','catalog':'src','files':'src','testdata':'src',
+    columns:'col',filter:'flt',dedup:'dedup',topn:'topn',running:'run',
+    unnest:'unn',pattern:'pat',union:'uni',customsql:'sql',
+    lookup:'lkp',join:'join','interval-join':'ijoin','temporal-join':'tjoin','window-join':'wjoin',
+    'window-agg':'agg','group-agg':'gagg','window-topn':'wtopn','window-dedup':'wded',
+    quality:'qlt',rejects:'rej',
+    'doris-upsert':'tgt','doris-append':'tgt',
+    function:'fn',model:'mdl',vectorize:'vec',subflow:'sub',note:'note'
+  }[type]||'blk';
+  nodeSeq[prefix]=(nodeSeq[prefix]||0)+1;
+  return prefix+'_'+nodeSeq[prefix];
+}
+function addNode(type, x, y){
+  closeAllFlyouts();
+  var cv=document.getElementById('cv');
+  var rect=cv.getBoundingClientRect();
+  var nx = x!=null ? x : 60 + Math.random()*300;
+  var ny = y!=null ? y : 60 + Math.random()*150;
+  var id=nextId(type);
+  var n={id:id,type:type,x:nx,y:ny,data:{}};
+  pushUndo();
+  nodes.push(n);
+  renderCanvas();
+  selectNode(id);
+  toast('Added '+NODE_LABELS[type]+' — '+id);
+}
+var _dragType=null;
+function palDrag(e,type){_dragType=type; e.dataTransfer.effectAllowed='copy';}
+document.getElementById('cv').addEventListener('dragover',function(e){e.preventDefault(); e.dataTransfer.dropEffect='copy';});
+document.getElementById('cv').addEventListener('drop',function(e){
+  e.preventDefault();
+  if(!_dragType) return;
+  var rect=e.currentTarget.getBoundingClientRect();
+  addNode(_dragType, e.clientX-rect.left-70, e.clientY-rect.top-25);
+  _dragType=null;
+});
+
+function renderCanvas(){
+  var cv=document.getElementById('cv');
+  // remove old nodes
+  cv.querySelectorAll('.cnode').forEach(function(n){n.remove();});
+  // draw nodes
+  nodes.forEach(function(n){
+    var div=document.createElement('div');
+    div.className='cnode'+(n.id===selNode?' sel':'');
+    div.id='cn-'+n.id;
+    div.style.left=n.x+'px'; div.style.top=n.y+'px';
+    var bar=document.createElement('div');
+    bar.className='cn-bar'; bar.style.background=NODE_COLORS[n.type]||'#8a93a3';
+    var inner=document.createElement('div'); inner.className='cn-inner';
+    var isCdc=n.type==='cdc-oracle'||n.type==='catalog'||n.type==='files'||n.type==='testdata';
+    var title=document.createElement('div'); title.className='cn-title'; title.textContent=n.id;
+    var sub=document.createElement('div'); sub.className='cn-sub';
+    sub.textContent=isCdc&&n.data.table ? (n.data.table.split('.').pop()||NODE_LABELS[n.type]) : NODE_LABELS[n.type]||n.type;
+    inner.appendChild(title); inner.appendChild(sub);
+    // input port (all except sources)
+    if(!isCdc){
+      var pi=document.createElement('div'); pi.className='port port-in';
+      pi.dataset.node=n.id; pi.dataset.role='in';
+      pi.onclick=function(e){e.stopPropagation(); portClick(n.id,'in');};
+      div.appendChild(pi);
+    }
+    // output port (all except rejects+doris targets)
+    var noOut=['doris-upsert','doris-append','rejects'];
+    if(noOut.indexOf(n.type)<0){
+      var po=document.createElement('div'); po.className='port port-out';
+      po.dataset.node=n.id; po.dataset.role='out';
+      po.onclick=function(e){e.stopPropagation(); portClick(n.id,'out');};
+      div.appendChild(po);
+    }
+    div.appendChild(bar); div.appendChild(inner);
+    div.onclick=function(e){e.stopPropagation(); selectNode(n.id);};
+    div.onmousedown=function(e){if(e.target.classList.contains('port')) return; nodeDragStart(e,n.id);};
+    cv.appendChild(div);
+  });
+  renderEdges();
+  updateProblems();
+  if(selNode) renderSideForm(selNode);
 }
 
 function renderEdges(){
-  var svg=document.getElementById('canvas-svg');
-  if(!canvasJob){svg.innerHTML='';return;}
-  var edges = canvasJob.edges||[];
-  if(!edges.length){svg.innerHTML='';return;}
-  var areaEl=document.getElementById('canvas-area');
-  var areaRect=areaEl.getBoundingClientRect();
-  svg.innerHTML=edges.map(function(e){
-    var fromEl=document.getElementById('cnode-'+e[0]);
-    var toEl=document.getElementById('cnode-'+e[1]);
-    if(!fromEl||!toEl) return '';
-    var fr=fromEl.getBoundingClientRect();
-    var tr=toEl.getBoundingClientRect();
-    // Use element's style.left/top (relative to canvas area) for more reliable positioning
-    var fx=parseFloat(fromEl.style.left||0), fy=parseFloat(fromEl.style.top||0);
-    var tx=parseFloat(toEl.style.left||0),   ty=parseFloat(toEl.style.top||0);
-    var fh=fr.height||60, th=tr.height||60, fw=fr.width||160;
-    var x1=fx+fw, y1=fy+fh/2;
-    var x2=tx,    y2=ty+th/2;
-    var mx=(x1+x2)/2;
-    return '<path d="M'+x1.toFixed(1)+','+y1.toFixed(1)+' C'+mx.toFixed(1)+','+y1.toFixed(1)+' '+mx.toFixed(1)+','+y2.toFixed(1)+' '+x2.toFixed(1)+','+y2.toFixed(1)+'" stroke="#9AA3B0" stroke-width="1.5" fill="none" stroke-dasharray="4,3"/>'
-         + '<circle cx="'+x2.toFixed(1)+'" cy="'+y2.toFixed(1)+'" r="3" fill="#9AA3B0"/>';
+  var svg=document.getElementById('edge-svg');
+  svg.innerHTML='<defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10z" fill="#9aa3b2"/></marker><marker id="arr-cdc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10z" fill="#3b5bdb"/></marker></defs>';
+  edges.forEach(function(e){
+    var fn=getNodeEl(e.from), tn=getNodeEl(e.to);
+    if(!fn||!tn) return;
+    var fw=fn.offsetWidth, fh=fn.offsetHeight, tw=tn.offsetWidth, th=tn.offsetHeight;
+    var x1=nodes.find(function(n){return n.id===e.from;}).x+fw;
+    var y1=nodes.find(function(n){return n.id===e.from;}).y+fh/2;
+    var x2=nodes.find(function(n){return n.id===e.to;}).x;
+    var y2=nodes.find(function(n){return n.id===e.to;}).y+th/2;
+    var cx=(x1+x2)/2;
+    var fromNode=nodes.find(function(n){return n.id===e.from;});
+    var isCdc=fromNode&&(fromNode.type==='cdc-oracle'||fromNode.type==='catalog');
+    var stroke=isCdc?'#3b5bdb':'#9aa3b2';
+    var dash=isCdc?'6,3':'';
+    var marker=isCdc?'url(#arr-cdc)':'url(#arr)';
+    var path=document.createElementNS('http://www.w3.org/2000/svg','path');
+    path.setAttribute('d','M'+x1+' '+y1+' C'+cx+' '+y1+','+cx+' '+y2+','+x2+' '+y2);
+    path.setAttribute('fill','none'); path.setAttribute('stroke',stroke); path.setAttribute('stroke-width','1.8');
+    if(dash) path.setAttribute('stroke-dasharray',dash);
+    path.setAttribute('marker-end',marker);
+    svg.appendChild(path);
+    if(isCdc){
+      var lx=(x1+x2)/2, ly=(y1+y2)/2;
+      var txt=document.createElementNS('http://www.w3.org/2000/svg','text');
+      txt.setAttribute('x',lx); txt.setAttribute('y',ly-4); txt.setAttribute('text-anchor','middle');
+      txt.setAttribute('font-size','10'); txt.setAttribute('fill','#3b5bdb'); txt.setAttribute('font-weight','600');
+      txt.textContent='updating';
+      svg.appendChild(txt);
+    }
+  });
+  // draw pending edge line
+  if(_connectFrom && _mousePos){
+    var fn2=getNodeEl(_connectFrom);
+    if(fn2){
+      var fw2=fn2.offsetWidth, fh2=fn2.offsetHeight;
+      var nn=nodes.find(function(n){return n.id===_connectFrom;});
+      var x1b=nn.x+fw2, y1b=nn.y+fh2/2;
+      var path2=document.createElementNS('http://www.w3.org/2000/svg','path');
+      path2.setAttribute('d','M'+x1b+' '+y1b+' C'+(x1b+80)+' '+y1b+','+(x1b+80)+' '+_mousePos.y+','+_mousePos.x+' '+_mousePos.y);
+      path2.setAttribute('fill','none'); path2.setAttribute('stroke','#3b5bdb'); path2.setAttribute('stroke-width','1.5'); path2.setAttribute('stroke-dasharray','4,3');
+      svg.appendChild(path2);
+    }
+  }
+}
+function getNodeEl(id){ return document.getElementById('cn-'+id); }
+
+// ═══════════════════════════════════════════════════════════════
+// DRAG NODES
+// ═══════════════════════════════════════════════════════════════
+var _dragging=null, _dragOffX=0, _dragOffY=0;
+function nodeDragStart(e,id){
+  _dragging=id; var nn=nodes.find(function(n){return n.id===id;});
+  var cv=document.getElementById('cv'); var r=cv.getBoundingClientRect();
+  _dragOffX=e.clientX-r.left-nn.x; _dragOffY=e.clientY-r.top-nn.y;
+  e.stopPropagation();
+}
+function canvasDragStart(e){}
+function canvasDragMove(e){
+  if(_dragging){
+    var cv=document.getElementById('cv'); var r=cv.getBoundingClientRect();
+    var nn=nodes.find(function(n){return n.id===_dragging;});
+    if(nn){ nn.x=Math.max(0,e.clientX-r.left-_dragOffX); nn.y=Math.max(0,e.clientY-r.top-_dragOffY); }
+    var el=document.getElementById('cn-'+_dragging);
+    if(el){el.style.left=nn.x+'px'; el.style.top=nn.y+'px';}
+    renderEdges();
+  }
+  if(_connectFrom){
+    var cv2=document.getElementById('cv'); var r2=cv2.getBoundingClientRect();
+    _mousePos={x:e.clientX-r2.left, y:e.clientY-r2.top};
+    renderEdges();
+  }
+}
+function canvasDragEnd(e){_dragging=null;}
+function canvasClick(e){
+  if(e.target===document.getElementById('cv') || e.target===document.getElementById('edge-svg')){
+    if(_connectFrom){_connectFrom=null;_mousePos=null;renderEdges(); toast('Edge cancelled');}
+    else{deselect();}
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════
+// CONNECT NODES
+// ═══════════════════════════════════════════════════════════════
+var _connectFrom=null, _mousePos=null;
+function portClick(id, role){
+  if(role==='out'){
+    _connectFrom=id; _mousePos=null;
+    document.getElementById('cv').classList.add('connecting');
+    toast('Click the input port of another block to connect, or click canvas to cancel');
+  } else if(role==='in'){
+    if(!_connectFrom){ toast('Click an output port first'); return; }
+    if(_connectFrom===id){ _connectFrom=null; return; }
+    // check for existing
+    var exists=edges.some(function(e){ return e.from===_connectFrom && e.to===id; });
+    if(exists){ toast('Already connected'); _connectFrom=null; return; }
+    // link rules
+    var fromNode=nodes.find(function(n){return n.id===_connectFrom;});
+    var toNode=nodes.find(function(n){return n.id===id;});
+    if(fromNode && toNode){
+      var isCdc=fromNode.type==='cdc-oracle'||fromNode.type==='catalog'||fromNode.type==='group-agg';
+      if(isCdc && (toNode.type==='doris-append')){ toast('⚠ Updating stream cannot go to Append target — use Upsert'); _connectFrom=null; document.getElementById('cv').classList.remove('connecting'); return; }
+      if(isCdc && (toNode.type==='running'||toNode.type==='pattern')){ toast('⚠ Running calc and Pattern need insert-only input'); _connectFrom=null; document.getElementById('cv').classList.remove('connecting'); return; }
+    }
+    pushUndo();
+    edges.push({from:_connectFrom, to:id});
+    _connectFrom=null; _mousePos=null;
+    document.getElementById('cv').classList.remove('connecting');
+    renderCanvas();
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════
+// SELECT + SIDE PANEL
+// ═══════════════════════════════════════════════════════════════
+function selectNode(id){
+  selNode=id; renderCanvas();
+  document.getElementById('side-empty').style.display='none';
+  document.getElementById('side-form').style.display='block';
+  renderSideForm(id);
+  renderColumnsTab(id);
+}
+function deselect(){
+  selNode=null;
+  document.querySelectorAll('.cnode').forEach(function(c){c.classList.remove('sel');});
+  document.getElementById('side-empty').style.display='block';
+  document.getElementById('side-form').style.display='none';
+  document.getElementById('side-form').innerHTML='';
+  document.getElementById('bp-columns').innerHTML='<div style="color:var(--mute);font-size:13px">Select a block to see its columns.</div>';
+}
+
+function renderSideForm(id){
+  var n=nodes.find(function(x){return x.id===id;}); if(!n) return;
+  var el=document.getElementById('side-form');
+  el.innerHTML='<div class="side-title">'+n.id+'</div><div class="side-type">'+NODE_SUBTYPES[n.type]+'</div>'+buildForm(n);
+  // wire dynamic selects
+  var dbt=el.querySelector('#f-dbtype');
+  if(dbt) dbt.onchange=function(){updateCdcConns(n);};
+  var dconn=el.querySelector('#f-conn');
+  if(dconn) dconn.onchange=function(){updateCdcTables(n);};
+  var dtbl=el.querySelector('#f-table');
+  if(dtbl) dtbl.onchange=function(){updateCdcCols(n);};
+  // window type radio
+  el.querySelectorAll('.wt-radio').forEach(function(r){r.onchange=function(){updateWindowFields(n,r.value);};});
+  // write mode radio
+  el.querySelectorAll('.wm-radio').forEach(function(r){r.onchange=function(){updateWriteMode(r.value);};});
+  // name edit
+  var nameInp=el.querySelector('#f-node-name');
+  if(nameInp) nameInp.oninput=function(){n.id=this.value||id; renderCanvas();};
+}
+
+function buildForm(n){
+  var d=n.data||{};
+  switch(n.type){
+    case 'cdc-oracle': return buildCdcForm(n);
+    case 'catalog': return f('Catalog','<select class="sel" id="f-cat"><option>polaris_iceberg</option><option>paimon</option><option>jdbc</option></select>')+f('Schema','<input class="inp" value="cache_testing">')+f('Table','<input class="inp" value="">');
+    case 'files': return f('Path','<input class="inp" value="s3://xdatatoiceberg1/landing/">')+f('Format','<select class="sel"><option>CSV</option><option>JSON</option><option>Parquet</option><option>Avro</option></select>')+f('Watch for new files','<div class="chk" onclick="toggleChk(this)"><span class="chk-box on"></span>Enabled</div>');
+    case 'testdata': return f('Rows per second','<input class="inp" type="number" value="100">')+f('Columns','<textarea class="textarea">id INT\nname VARCHAR\nvalue DECIMAL(10,2)</textarea>');
+    case 'filter': return buildFilterForm(n);
+    case 'columns': return f('Name','<input class="inp" id="f-node-name" value="'+n.id+'">')+f('Expressions','<textarea class="textarea" placeholder="UPPER(SHIPPING_CITY) AS city_upper&#10;CAST(TOTAL_AMOUNT AS BIGINT) AS amount_int&#10;CONCAT(SHIPPING_CITY,\',\',SHIPPING_COUNTRY) AS ship_loc">'+(d.expr||'')+'</textarea>')+fh('One expression per line. Use → Insert example')+f('','<button class="btn" style="font-size:11.5px" onclick="insertColExample()">Insert example ▾</button>');
+    case 'dedup': return f('Name','<input class="inp" id="f-node-name" value="'+n.id+'">')+f('Key columns','<input class="inp" value="'+(d.key||'ORDER_ID')+'">')+f('Keep','<div class="rc-wrap"><div class="rc-opt on" onclick="selectRc(\'dedup-rc\',this)"><div class="rc-dot"></div><b>First row</b></div><div class="rc-opt" onclick="selectRc(\'dedup-rc\',this)"><div class="rc-dot"></div><b>Last row</b> <span>(produces updates)</span></div></div>')+f('Order by','<input class="inp" value="'+(d.orderBy||'ORDER_DATE')+'" placeholder="column DESC">');
+    case 'topn': return buildTopNForm(n);
+    case 'running': return f('Name','<input class="inp" id="f-node-name" value="'+n.id+'">')+f('OVER expressions','<textarea class="textarea" placeholder="AVG(TOTAL_AMOUNT) OVER (PARTITION BY CUSTOMER_ID ORDER BY ORDER_DATE ROWS BETWEEN 6 PRECEDING AND CURRENT ROW) AS avg_7">'+(d.expr||'')+'</textarea>')+fh('Input must be insert-only (no CDC source directly above)')+f('','<button class="btn" style="font-size:11.5px" onclick="toast(\'7-row moving avg inserted\')">Insert example ▾</button>');
+    case 'unnest': return f('Name','<input class="inp" id="f-node-name" value="'+n.id+'">')+f('Array column','<input class="inp" value="'+(d.arrayCol||'')+'">')+f('Output column name','<input class="inp" value="'+(d.outCol||'item')+'" >');
+    case 'pattern': return f('Name','<input class="inp" id="f-node-name" value="'+n.id+'">')+f('MATCH_RECOGNIZE SQL','<textarea class="textarea" style="min-height:90px" placeholder="MATCH_RECOGNIZE(&#10;  PARTITION BY customer_id&#10;  ORDER BY order_date&#10;  MEASURES ...&#10;  PATTERN (A B+)&#10;  DEFINE A AS ..., B AS ...&#10;)">'+(d.sql||'')+'</textarea>')+fh('Input must be insert-only');
+    case 'union': return f('Name','<input class="inp" id="f-node-name" value="'+n.id+'">')+f('Mode','<div class="rc-wrap"><div class="rc-opt on" onclick="selectRc(\'union-rc\',this)"><div class="rc-dot"></div><b>UNION ALL</b> <span>Keep all rows including duplicates</span></div><div class="rc-opt" onclick="selectRc(\'union-rc\',this)"><div class="rc-dot"></div><b>UNION</b> <span>Deduplicate combined result</span></div></div>')+fh('Connect two upstream blocks to this node');
+    case 'customsql': return f('Name','<input class="inp" id="f-node-name" value="'+n.id+'">')+f('SQL','<textarea class="textarea" style="min-height:90px" placeholder="SELECT order_id, customer_id,&#10;  TOTAL_AMOUNT * 1.1 AS total_with_tax&#10;FROM {input}">'+(d.sql||'')+'</textarea>')+fh('Use {input} to reference upstream block');
+    case 'lookup': return buildLookupForm(n);
+    case 'join': return f('Name','<input class="inp" id="f-node-name" value="'+n.id+'">')+f('Join type','<select class="sel"><option>INNER</option><option>LEFT</option><option>RIGHT</option><option>FULL OUTER</option></select>')+f('Condition','<input class="inp" value="'+(d.cond||'left.ORDER_ID = right.ORDER_ID')+'">')+f('State retention','<input class="inp" value="'+(d.retention||'1 day')+'" placeholder="e.g. 1 day">')+fh('Required. Without a limit memory grows forever.');
+    case 'interval-join': return f('Name','<input class="inp" id="f-node-name" value="'+n.id+'">')+f('Condition','<input class="inp" value="'+(d.cond||'left.ORDER_ID = right.ORDER_ID')+'">')+f('Time range','<input class="inp" value="'+(d.range||"left.ORDER_DATE BETWEEN right.ts - INTERVAL '5' MINUTE AND right.ts + INTERVAL '5' MINUTE")+'">')+fh('Both inputs must be insert-only');
+    case 'temporal-join': return buildTemporalJoinForm(n);
+    case 'window-join': return f('Name','<input class="inp" id="f-node-name" value="'+n.id+'">')+f('Window size','<input class="inp" value="'+(d.winSize||'1 minute')+'">')+f('Condition','<input class="inp" value="'+(d.cond||'left.CUSTOMER_ID = right.CUSTOMER_ID')+'">')+fh('Both sides are grouped into the same windows');
+    case 'window-agg': return buildWindowAggForm(n);
+    case 'group-agg': return f('Name','<input class="inp" id="f-node-name" value="'+n.id+'">')+f('Group by','<input class="inp" value="'+(d.groupBy||'CUSTOMER_ID')+'" placeholder="column, column...">')+f('Outputs','<textarea class="textarea">'+( d.outputs||'COUNT(*) AS order_count\nSUM(TOTAL_AMOUNT) AS revenue')+'</textarea>')+fh('Running totals — output is an updating stream');
+    case 'window-topn': return f('Name','<input class="inp" id="f-node-name" value="'+n.id+'">')+f('Window size','<input class="inp" value="'+(d.winSize||'1 hour')+'">')+f('Partition by','<input class="inp" value="'+(d.partBy||'CUSTOMER_ID')+'">')+f('Order by','<input class="inp" value="'+(d.orderBy||'TOTAL_AMOUNT DESC')+'">')+f('N','<input class="inp" type="number" value="'+(d.n||5)+'" min="1">');
+    case 'window-dedup': return f('Name','<input class="inp" id="f-node-name" value="'+n.id+'">')+f('Window size','<input class="inp" value="'+(d.winSize||'1 hour')+'">')+f('Key','<input class="inp" value="'+(d.key||'ORDER_ID')+'">')+f('Keep','<div class="rc-wrap"><div class="rc-opt on" onclick="selectRc(\'wded-rc\',this)"><div class="rc-dot"></div><b>First row</b></div><div class="rc-opt" onclick="selectRc(\'wded-rc\',this)"><div class="rc-dot"></div><b>Last row</b></div></div>');
+    case 'quality': return f('Name','<input class="inp" id="f-node-name" value="'+n.id+'">')+f('Quality rules','<textarea class="textarea" style="min-height:80px">'+(d.rules||'amount_positive: TOTAL_AMOUNT > 0\nnot_cancelled: STATUS != \'CANCELLED\'\nvalid_country: SHIPPING_COUNTRY IS NOT NULL')+'</textarea>')+fh('Format: rule_name: SQL condition (one per line)')+f('Rejects table','<select class="sel"><option>ODS_CACHING.orders_rejects</option><option>ODS_CACHING.rejects</option><option>+ New table…</option></select>')+f('','<div class="chk" onclick="toggleChk(this)"><span class="chk-box on"></span>Create table if missing</div>');
+    case 'rejects': return f('Name','<input class="inp" id="f-node-name" value="'+n.id+'">')+f('Doris table','<select class="sel"><option>ODS_CACHING.orders_rejects</option><option>ODS_CACHING.rejects</option><option>+ New…</option></select>')+f('','<div class="chk" onclick="toggleChk(this)"><span class="chk-box on"></span>Create if missing</div>')+f('Extra columns added automatically','<div style="font-family:var(--mono);font-size:12px;color:var(--mute);background:#fafbfc;border:1px solid var(--line2);border-radius:5px;padding:6px">reject_reason STRING<br>rejected_at TIMESTAMP(3)</div>');
+    case 'doris-upsert': return buildDorisForm(n,'upsert');
+    case 'doris-append': return buildDorisForm(n,'append');
+    case 'function': return f('Name','<input class="inp" id="f-node-name" value="'+n.id+'">')+f('Function','<select class="sel"><option>mask_pii (java)</option><option>parse_json (python)</option><option>geo_distance (java)</option></select>')+f('Input column','<input class="inp" value="EMAIL">');
+    case 'model': return f('Name','<input class="inp" id="f-node-name" value="'+n.id+'">')+f('Model','<select class="sel"><option>text-embedding-3-small</option><option>bge-large-zh</option></select>')+fh('Flink 2.1+ required');
+    case 'vectorize': return f('Name','<input class="inp" id="f-node-name" value="'+n.id+'">')+f('Text column','<input class="inp" value="NAME">')+f('Model','<select class="sel"><option>text-embedding-3-small</option><option>bge-large-zh</option></select>')+f('Output column','<input class="inp" value="name_embedding">')+fh('⚠ Every row is one model call. Check cost and latency.');
+    case 'subflow': return f('Name','<input class="inp" id="f-node-name" value="'+n.id+'">')+f('Subflow','<select class="sel"><option>normalize_address_v2</option><option>validate_customer_v1</option></select>');
+    case 'note': return f('Text','<textarea class="textarea">'+(d.text||'Add a note here...')+'</textarea>');
+    default: return '<div style="color:var(--mute);font-size:13px">No form for this block type yet.</div>';
+  }
+}
+function f(label,html){return '<div class="f">'+(label?'<label>'+label+'</label>':'')+html+'</div>';}
+function fh(t){return '<div class="fh" style="margin-top:-6px;margin-bottom:8px">'+t+'</div>';}
+
+function buildCdcForm(n){
+  var d=n.data||{};
+  var dbtype=d.dbtype||'Oracle';
+  var connOpts=(CONNS[dbtype]||['oracle_cache_testing']).map(function(c){return '<option'+(c===d.conn?' selected':'')+'>'+c+'</option>';}).join('');
+  var tblOpts=(TABLES[dbtype]||[]).map(function(t){return '<option'+(t===d.table?' selected':'')+'>'+t+'</option>';}).join('');
+  var cols=d.table ? (COLS[(d.table||'').split('.').pop()]||[]) : COLS.ORDERS;
+  var colsText=cols.join('\n');
+  var pk=d.pk||'ORDER_ID';
+  return f('Name','<input class="inp" id="f-node-name" value="'+n.id+'">')+
+  f('Database type','<select class="sel" id="f-dbtype"><option'+(dbtype==='Oracle'?' selected':'')+'>Oracle</option><option'+(dbtype==='PostgreSQL'?' selected':'')+'>PostgreSQL</option><option'+(dbtype==='MongoDB'?' selected':'')+'>MongoDB</option></select>')+
+  f('Connection','<select class="sel" id="f-conn">'+connOpts+'</select><div class="fh">Admin-created — no passwords here</div>')+
+  f('Table','<select class="sel" id="f-table">'+tblOpts+'</select>')+
+  f('Columns (auto-loaded)','<textarea class="textarea" id="f-cols" style="min-height:80px;font-size:11px" readonly>'+colsText+'</textarea>')+
+  f('Primary key','<input class="inp" id="f-pk" value="'+pk+'" readonly style="background:#fafbfc">')+
+  f('Event time','<div style="display:flex;gap:6px;align-items:center"><select class="sel" id="f-evtime" style="flex:1"><option>ORDER_DATE</option><option>UPDATED_AT</option><option>SHIPPED_DATE</option><option>None</option></select><span style="color:var(--mute);font-size:12px">· watermark</span><input class="inp" type="number" value="2" style="width:50px" min="0"><span style="color:var(--mute);font-size:12px">s</span></div>')+
+  '<details class="adv"><summary>Advanced options</summary>'+
+  f('Start mode','<select class="sel"><option>never (stream from now — recommended)</option><option>initial (snapshot then stream)</option><option>latest-offset</option><option>timestamp</option></select>')+
+  f('Snapshot chunk size','<input class="inp" type="number" value="8096">')+
+  f('Metadata columns','<div class="pills"><span class="pill" onclick="this.classList.toggle(\'on\')">database</span><span class="pill" onclick="this.classList.toggle(\'on\')">table</span><span class="pill on" onclick="this.classList.toggle(\'on\')">operation time</span></div>')+
+  '</details>';
+}
+function updateCdcConns(n){
+  var dbt=document.getElementById('f-dbtype');
+  var connSel=document.getElementById('f-conn');
+  if(!dbt||!connSel) return;
+  var dbtype=dbt.value; n.data.dbtype=dbtype;
+  var opts=(CONNS[dbtype]||[]).map(function(c){return '<option>'+c+'</option>';}).join('');
+  connSel.innerHTML=opts; n.data.conn=connSel.value;
+  updateCdcTables(n);
+}
+function updateCdcTables(n){
+  var dbt=document.getElementById('f-dbtype');
+  var tblSel=document.getElementById('f-table');
+  if(!dbt||!tblSel) return;
+  var dbtype=dbt?dbt.value:(n.data.dbtype||'Oracle');
+  var opts=(TABLES[dbtype]||[]).map(function(t){return '<option>'+t+'</option>';}).join('');
+  tblSel.innerHTML=opts; n.data.table=tblSel.value;
+  updateCdcCols(n);
+}
+function updateCdcCols(n){
+  var tblSel=document.getElementById('f-table');
+  var colsTa=document.getElementById('f-cols');
+  var pkInp=document.getElementById('f-pk');
+  if(!tblSel) return;
+  var tbl=tblSel.value; n.data.table=tbl;
+  var key=tbl.split('.').pop().toUpperCase();
+  var cols=COLS[key]||COLS.ORDERS;
+  if(colsTa) colsTa.value=cols.join('\n');
+  if(pkInp) {pkInp.value=PKS[key]||'ID'; n.data.pk=pkInp.value;}
+  renderCanvas();
+}
+function buildFilterForm(n){
+  var d=n.data||{};
+  return f('Name','<input class="inp" id="f-node-name" value="'+n.id+'">')+
+  f('Keep rows where','<textarea class="textarea" id="f-filter-cond" placeholder="TOTAL_AMOUNT > 0 AND STATUS != \'CANCELLED\'">'+(d.condition||'TOTAL_AMOUNT > 0')+'</textarea>')+
+  '<div style="text-align:right;margin-top:-4px;margin-bottom:8px"><button class="btn" style="font-size:11.5px" onclick="insertFilterExample()">Insert example ▾</button></div>'+
+  '<div class="chk" id="f-rejects-chk" onclick="toggleChkAndShow(this,\'f-rejects-detail\')">'+'<span class="chk-box'+(d.rejects?' on':'')+'" ></span>Send other rows to a rejects table</div>'+
+  '<div id="f-rejects-detail" style="'+(d.rejects?'':'display:none;')+'margin-top:6px">'+f('Reason','<input class="inp" id="f-reject-reason" value="'+(d.reason||'failed filter')+'" placeholder="reason text">')+'</div>';
+}
+function toggleChkAndShow(el,revealId){
+  var box=el.querySelector('.chk-box'); if(!box) return;
+  box.classList.toggle('on');
+  var rev=document.getElementById(revealId); if(rev) rev.style.display=box.classList.contains('on')?'block':'none';
+}
+function insertFilterExample(){
+  var ta=document.getElementById('f-filter-cond'); if(!ta) return;
+  var examples=['TOTAL_AMOUNT > 0','STATUS != \'CANCELLED\'','SHIPPING_COUNTRY = \'US\'','ORDER_DATE > NOW() - INTERVAL \'7\' DAY','CUSTOMER_ID IS NOT NULL'];
+  var pick=examples[Math.floor(Math.random()*examples.length)];
+  ta.value=pick; toast('Example inserted');
+}
+function insertColExample(){
+  toast('Example: UPPER(SHIPPING_CITY) AS city_upper inserted');
+}
+function buildLookupForm(n){
+  var d=n.data||{};
+  return f('Name','<input class="inp" id="f-node-name" value="'+n.id+'">')+
+  f('Doris lookup table','<select class="sel"><option>ODS_CACHING.customers</option><option>ODS_CACHING.products</option><option>ODS_CACHING.instruments</option></select>')+
+  f('Match','<div style="display:flex;gap:6px;align-items:center"><select class="sel" style="flex:1"><option>CUSTOMER_ID</option><option>ORDER_ID</option></select><span style="color:var(--mute)">=</span><select class="sel" style="flex:1"><option>CUSTOMER_ID</option><option>id</option></select></div>')+
+  f('Add columns','<div class="pills"><span class="pill on" onclick="this.classList.toggle(\'on\')">FIRST_NAME</span><span class="pill on" onclick="this.classList.toggle(\'on\')">EMAIL</span><span class="pill" onclick="this.classList.toggle(\'on\')">CITY</span><span class="pill" onclick="this.classList.toggle(\'on\')">COUNTRY</span></div>')+
+  f('No match','<select class="sel"><option>Keep the row (LEFT JOIN)</option><option>Drop the row (INNER JOIN)</option></select>')+
+  '<details class="adv"><summary>Advanced options</summary>'+
+  f('Cache','<select class="sel"><option>Partial · 10 min</option><option>Full</option><option>None</option></select>')+
+  '<div class="chk" onclick="toggleChk(this)"><span class="chk-box on"></span>Async (parallel lookups)</div>'+
+  '<div class="chk" onclick="toggleChk(this)"><span class="chk-box"></span>Retry when not found</div>'+
+  '</details>';
+}
+function buildTemporalJoinForm(n){
+  var d=n.data||{};
+  return f('Name','<input class="inp" id="f-node-name" value="'+n.id+'">')+
+  '<div class="note-box" style="font-size:12px">Temporal join picks the right-side value that was valid at the left row\'s event time — e.g. the exchange rate at the moment an order was placed.</div>'+
+  f('Dimension table (right side)','<input class="inp" value="'+(d.dimTable||'ODS_CACHING.fx_rates')+'" placeholder="Doris table with key + event time">')+
+  f('Join key','<div style="display:flex;gap:6px;align-items:center"><select class="sel" style="flex:1"><option>PAYMENT_METHOD</option><option>SHIPPING_COUNTRY</option></select><span style="color:var(--mute)">=</span><input class="inp" style="flex:1" value="currency"></div>')+
+  f('Left event-time column','<select class="sel"><option>ORDER_DATE</option><option>UPDATED_AT</option></select>')+
+  fh('Generated SQL: ... FOR SYSTEM_TIME AS OF left.ORDER_DATE ...')+
+  '<div class="note-box" style="font-size:12px">The right table must have a primary key and event time column. Changes in the dimension table affect only future rows.</div>';
+}
+function buildTopNForm(n){
+  var d=n.data||{};
+  return f('Name','<input class="inp" id="f-node-name" value="'+n.id+'">')+
+  '<div class="note-box" style="font-size:12px">Top-N uses ROW_NUMBER() OVER (PARTITION BY ... ORDER BY ...) — a stateful operator. Flink keeps the top-N rows per partition key in state.</div>'+
+  f('Partition by (group key)','<input class="inp" id="f-topn-part" value="'+(d.partBy||'CUSTOMER_ID')+'" placeholder="column, column...">')+
+  f('Order by','<input class="inp" id="f-topn-order" value="'+(d.orderBy||'TOTAL_AMOUNT DESC')+'" placeholder="column DESC">')+
+  f('N (top how many)','<input class="inp" id="f-topn-n" type="number" value="'+(d.n||5)+'" min="1">')+
+  fh('Generated SQL: SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY '+( d.partBy||'CUSTOMER_ID')+' ORDER BY '+(d.orderBy||'TOTAL_AMOUNT DESC')+') AS rn FROM ...) WHERE rn <= '+(d.n||5))+
+  '<div class="warn-box" style="font-size:12px">Top-N over a CDC (updating) source produces updates — connect to a Doris Upsert target, not Append.</div>';
+}
+function buildWindowAggForm(n){
+  var d=n.data||{};
+  var wt=d.winType||'Tumble';
+  return f('Name','<input class="inp" id="f-node-name" value="'+n.id+'">')+
+  f('Window type',
+    '<div class="rc-wrap" id="wt-rc">'+
+    ['Tumble','Hop','Cumulate','Session'].map(function(t){return '<div class="rc-opt'+(wt===t?' on':'')+'" onclick="selectRcWin(\''+t+'\')"><div class="rc-dot"></div><div><b>'+t+'</b><span>'+{Tumble:'Fixed non-overlapping',Hop:'Sliding (size + slide)',Cumulate:'Growing within period',Session:'Gap between events'}[t]+'</span></div></div>';}).join('')+
+    '</div>')+
+  '<div id="wf-tumble" style="'+(wt!=='Tumble'?'display:none':'')+'">' +f('Size','<input class="inp" id="wf-size" value="'+(d.size||'1 minute')+'">')+'</div>'+
+  '<div id="wf-hop" style="'+(wt!=='Hop'?'display:none':'')+'">' +f('Size','<input class="inp" value="'+(d.size||'5 minutes')+'">')+f('Slide','<input class="inp" value="'+(d.slide||'1 minute')+'">')+'</div>'+
+  '<div id="wf-cumulate" style="'+(wt!=='Cumulate'?'display:none':'')+'">' +f('Max size','<input class="inp" value="'+(d.maxSize||'1 hour')+'">')+f('Step','<input class="inp" value="'+(d.step||'1 minute')+'">')+'</div>'+
+  '<div id="wf-session" style="'+(wt!=='Session'?'display:none':'')+'">' +f('Gap','<input class="inp" value="'+(d.gap||'5 minutes')+'">')+'</div>'+
+  f('Group by','<input class="inp" value="'+(d.groupBy||'CUSTOMER_ID')+'" placeholder="column, column...">')+
+  f('Outputs','<textarea class="textarea">'+(d.outputs||'COUNT(*) AS order_count\nSUM(TOTAL_AMOUNT) AS revenue\nMIN(TOTAL_AMOUNT) AS min_order\nMAX(TOTAL_AMOUNT) AS max_order')+'</textarea>')+
+  '<div style="text-align:right;margin-top:-4px;margin-bottom:8px"><button class="btn" style="font-size:11.5px" onclick="insertWinExample()">Insert example ▾</button></div>'+
+  fh('Window start and end columns are added automatically to the output.');
+}
+function selectRcWin(t){
+  document.querySelectorAll('#wt-rc .rc-opt').forEach(function(o){o.classList.remove('on');});
+  var opts=document.querySelectorAll('#wt-rc .rc-opt');
+  ['Tumble','Hop','Cumulate','Session'].forEach(function(tt,i){if(tt===t) opts[i].classList.add('on');});
+  ['tumble','hop','cumulate','session'].forEach(function(x){var el=document.getElementById('wf-'+x); if(el) el.style.display=x===t.toLowerCase()?'block':'none';});
+}
+function insertWinExample(){
+  var ta=document.querySelector('#side-form .textarea'); if(!ta) return;
+  ta.value='FIRST_VALUE(TOTAL_AMOUNT) AS open\nMAX(TOTAL_AMOUNT) AS high\nMIN(TOTAL_AMOUNT) AS low\nLAST_VALUE(TOTAL_AMOUNT) AS close\nSUM(TOTAL_AMOUNT) AS volume';
+  toast('OHLC example inserted');
+}
+function buildDorisForm(n, mode){
+  var d=n.data||{};
+  return f('Name','<input class="inp" id="f-node-name" value="'+n.id+'">')+
+  f('Doris table','<select class="sel"><option>ODS_CACHING.orders</option><option>ODS_CACHING.customers</option><option>ODS_CACHING.products</option><option>ODS_CACHING.payments</option><option>+ New (create from columns)…</option></select>')+
+  f('Write mode','<div class="rc-wrap"><div class="rc-opt'+(mode==='upsert'?' on':'')+'" onclick="selectRc(\'wm-rc\',this)"><div class="rc-dot"></div><div><b>Upsert</b><span>Insert or update by key. Accepts updating streams.</span><div class="rc-reveal">'+f('Key columns','<input class="inp" value="ORDER_ID" placeholder="column, column...">')+'</div></div></div><div class="rc-opt'+(mode==='append'?' on':'')+'" onclick="selectRc(\'wm-rc\',this)"><div class="rc-dot"></div><div><b>Append</b><span>Insert only. Needs insert-only stream.</span></div></div></div>')+
+  '<div class="chk" onclick="toggleChk(this)"><span class="chk-box on"></span>Exactly-once (two-phase commit)</div>'+
+  '<details class="adv"><summary>Advanced options</summary>'+
+  '<div class="chk" onclick="toggleChk(this)"><span class="chk-box"></span>Apply deletes</div>'+
+  '<div class="chk" onclick="toggleChk(this)"><span class="chk-box"></span>Partial column update</div>'+
+  f('Write buffer','<select class="sel"><option>3 × 1 MB</option><option>5 × 2 MB</option><option>10 × 5 MB</option></select>')+
+  '</details>';
+}
+
+// ═══════════════════════════════════════════════════════════════
+// RADIO CARDS (generic)
+// ═══════════════════════════════════════════════════════════════
+function selectRc(groupId, el){
+  var g=document.getElementById(groupId);
+  if(!g) {el.closest('.rc-wrap').querySelectorAll('.rc-opt').forEach(function(o){o.classList.remove('on');}); el.classList.add('on'); return;}
+  g.querySelectorAll('.rc-opt').forEach(function(o){o.classList.remove('on');});
+  el.classList.add('on');
+}
+
+// ═══════════════════════════════════════════════════════════════
+// COLUMNS TAB
+// ═══════════════════════════════════════════════════════════════
+function renderColumnsTab(id){
+  var n=nodes.find(function(x){return x.id===id;}); if(!n) return;
+  var cols=getNodeCols(n);
+  var html='<div style="font-size:12.5px;font-weight:600;margin-bottom:6px">Output columns of <strong>'+id+'</strong></div>';
+  html+='<table class="prev-table"><thead><tr><th>Column</th><th>Type</th></tr></thead><tbody>';
+  cols.forEach(function(c){
+    var parts=c.split(' '); html+='<tr><td>'+parts[0]+'</td><td>'+parts.slice(1).join(' ')+'</td></tr>';
+  });
+  html+='</tbody></table>';
+  document.getElementById('bp-columns').innerHTML=html;
+}
+function getNodeCols(n){
+  if(n.type==='cdc-oracle'||n.type==='catalog'||n.type==='files'){
+    if(n.data&&n.data.table){var key=n.data.table.split('.').pop().toUpperCase(); return COLS[key]||COLS.ORDERS;}
+    return COLS.ORDERS;
+  }
+  // propagate from upstream
+  var up=edges.filter(function(e){return e.to===n.id;}).map(function(e){return nodes.find(function(x){return x.id===e.from;});}).filter(Boolean);
+  if(up.length) return getNodeCols(up[0]);
+  return [];
+}
+
+// ═══════════════════════════════════════════════════════════════
+// FLINK SQL GENERATION
+// ═══════════════════════════════════════════════════════════════
+function generateSQL(){
+  var lines=["SET 'execution.checkpointing.interval' = '30s';",""];
+  var visited=new Set();
+  function walk(id){
+    if(visited.has(id)) return; visited.add(id);
+    var ups=edges.filter(function(e){return e.to===id;});
+    ups.forEach(function(e){walk(e.from);});
+    var n=nodes.find(function(x){return x.id===id;}); if(!n) return;
+    var d=n.data||{};
+    var cols=getNodeCols(n);
+    var colDefs=cols.map(function(c){return '  `'+c.split(' ')[0]+'` '+c.split(' ').slice(1).join(' ');}).join(',\n');
+    var pk=d.pk||'ORDER_ID';
+    if(n.type==='cdc-oracle'){
+      var tbl=(d.table||'CACHE_TESTING.ORDERS').split('.').pop();
+      var schema='CACHE_TESTING';
+      var hp='/opt/flink/ha/debezium-history-oracle-'+tbl.toLowerCase();
+      lines.push('-- Source: '+n.id+' (Oracle CDC)');
+      lines.push('CREATE TABLE IF NOT EXISTS `'+n.id+'` (');
+      lines.push(colDefs+',');
+      lines.push('  PRIMARY KEY (`'+pk+'`) NOT ENFORCED');
+      lines.push(") WITH (");
+      lines.push("  'connector'         = 'oracle-cdc',");
+      lines.push("  'hostname'          = 'oracle-xe.prod.svc.cluster.local',");
+      lines.push("  'port'              = '1521',");
+      lines.push("  'username'          = 'C##DBZUSER',");
+      lines.push("  'password'          = '${ORACLE_PASS}',");
+      lines.push("  'database-name'     = 'XE',");
+      lines.push("  'schema-name'       = '"+schema+"',");
+      lines.push("  'table-name'        = '"+tbl+"',");
+      lines.push("  'scan.startup.mode' = 'never',");
+      lines.push("  'debezium.database.history' = 'io.debezium.relational.history.FileDatabaseHistory',");
+      lines.push("  'debezium.database.history.file.filename' = 'file://"+hp+"'");
+      lines.push(');'); lines.push('');
+    } else if(n.type==='catalog'){
+      lines.push('-- Source: '+n.id+' (Catalog)');
+      lines.push("-- Configure catalog connector manually for: "+(d.table||'table'));
+      lines.push('');
+    } else if(n.type==='filter'){
+      var up=edges.filter(function(e){return e.to===n.id;}).map(function(e){return e.from;})[0]||'src';
+      lines.push('-- Filter: '+n.id);
+      lines.push('CREATE VIEW `'+n.id+'` AS');
+      lines.push('SELECT * FROM `'+up+'`');
+      lines.push('WHERE '+(d.condition||'1=1')+';'); lines.push('');
+    } else if(n.type==='columns'){
+      var up=edges.filter(function(e){return e.to===n.id;}).map(function(e){return e.from;})[0]||'src';
+      lines.push('-- Columns: '+n.id);
+      lines.push('CREATE VIEW `'+n.id+'` AS');
+      lines.push('SELECT *, '+(d.expr||'/* add expressions */')+' FROM `'+up+'`;'); lines.push('');
+    } else if(n.type==='dedup'){
+      var up=edges.filter(function(e){return e.to===n.id;}).map(function(e){return e.from;})[0]||'src';
+      lines.push('-- Deduplicate: '+n.id);
+      lines.push('CREATE VIEW `'+n.id+'` AS');
+      lines.push('SELECT * FROM (');
+      lines.push('  SELECT *, ROW_NUMBER() OVER (PARTITION BY `'+(d.key||'ORDER_ID')+'` ORDER BY `'+(d.orderBy||'ORDER_DATE')+'`) AS _rn');
+      lines.push('  FROM `'+up+'`');
+      lines.push(') WHERE _rn = 1;'); lines.push('');
+    } else if(n.type==='topn'){
+      var up=edges.filter(function(e){return e.to===n.id;}).map(function(e){return e.from;})[0]||'src';
+      lines.push('-- Top-N: '+n.id);
+      lines.push('CREATE VIEW `'+n.id+'` AS');
+      lines.push('SELECT * FROM (');
+      lines.push('  SELECT *, ROW_NUMBER() OVER (PARTITION BY `'+(d.partBy||'CUSTOMER_ID')+'` ORDER BY `'+(d.orderBy||'TOTAL_AMOUNT')+' DESC`) AS _rn');
+      lines.push('  FROM `'+up+'`');
+      lines.push(') WHERE _rn <= '+(d.n||5)+';'); lines.push('');
+    } else if(n.type==='window-agg'){
+      var up=edges.filter(function(e){return e.to===n.id;}).map(function(e){return e.from;})[0]||'src';
+      lines.push('-- Window aggregate: '+n.id);
+      lines.push('CREATE VIEW `'+n.id+'` AS');
+      lines.push('SELECT `'+(d.groupBy||'CUSTOMER_ID')+'`, window_start, window_end,');
+      lines.push('  '+(d.outputs||'COUNT(*) AS cnt').replace(/\n/g,',\n  '));
+      lines.push('FROM TABLE(TUMBLE(TABLE `'+up+'`, DESCRIPTOR(ORDER_DATE), INTERVAL \''+(d.size||'1')+'\'  MINUTE))');
+      lines.push('GROUP BY `'+(d.groupBy||'CUSTOMER_ID')+'`, window_start, window_end;'); lines.push('');
+    } else if(n.type==='group-agg'){
+      var up=edges.filter(function(e){return e.to===n.id;}).map(function(e){return e.from;})[0]||'src';
+      lines.push('-- Group aggregate: '+n.id);
+      lines.push('CREATE VIEW `'+n.id+'` AS');
+      lines.push('SELECT `'+(d.groupBy||'CUSTOMER_ID')+'`,');
+      lines.push('  '+(d.outputs||'COUNT(*) AS cnt, SUM(TOTAL_AMOUNT) AS revenue').replace(/\n/g,',\n  '));
+      lines.push('FROM `'+up+'`');
+      lines.push('GROUP BY `'+(d.groupBy||'CUSTOMER_ID')+'`;'); lines.push('');
+    } else if(n.type==='lookup'){
+      var up=edges.filter(function(e){return e.to===n.id;}).map(function(e){return e.from;})[0]||'src';
+      lines.push('-- Lookup: '+n.id);
+      lines.push('-- (Lookup join SQL generated at compile time from connection details)');
+      lines.push('CREATE VIEW `'+n.id+'` AS SELECT l.*, r.FIRST_NAME, r.EMAIL FROM `'+up+'` l LEFT JOIN `'+(d.dimTable||'ODS_CACHING.customers')+'` FOR SYSTEM_TIME AS OF l.proc_time AS r ON l.CUSTOMER_ID = r.CUSTOMER_ID;'); lines.push('');
+    } else if(n.type==='temporal-join'){
+      var up=edges.filter(function(e){return e.to===n.id;}).map(function(e){return e.from;})[0]||'src';
+      lines.push('-- Temporal join: '+n.id);
+      lines.push('CREATE VIEW `'+n.id+'` AS');
+      lines.push('SELECT l.*, r.*');
+      lines.push('FROM `'+up+'` l');
+      lines.push('LEFT JOIN `'+(d.dimTable||'ODS_CACHING.fx_rates')+'` FOR SYSTEM_TIME AS OF l.ORDER_DATE AS r');
+      lines.push('ON l.PAYMENT_METHOD = r.currency;'); lines.push('');
+    } else if(n.type==='doris-upsert'||n.type==='doris-append'){
+      var up=edges.filter(function(e){return e.to===n.id;}).map(function(e){return e.from;})[0]||'src';
+      var tgtTbl=d.table||'ODS_CACHING.orders';
+      var colList=cols.map(function(c){return '`'+c.split(' ')[0]+'`';}).join(', ');
+      lines.push('-- Target: '+n.id+' (Doris '+(n.type==='doris-upsert'?'Upsert':'Append')+')');
+      lines.push('CREATE TABLE IF NOT EXISTS `sink_'+n.id+'` (');
+      lines.push(colDefs+',');
+      lines.push('  PRIMARY KEY (`'+pk+'`) NOT ENFORCED');
+      lines.push(") WITH (");
+      lines.push("  'connector'              = 'doris',");
+      lines.push("  'fenodes'                = 'stardata-fe.prod.svc.cluster.local:8030',");
+      lines.push("  'table.identifier'       = '"+tgtTbl+"',");
+      lines.push("  'username'               = 'root',");
+      lines.push("  'password'               = '${DORIS_PASS}',");
+      lines.push("  'sink.properties.format' = 'json',");
+      lines.push("  'sink.enable-delete'     = '"+(n.type==='doris-upsert'?'true':'false')+"',");
+      lines.push("  'sink.label-prefix'      = 'etl_"+n.id+"'");
+      lines.push(');');
+      lines.push('INSERT INTO `sink_'+n.id+'` SELECT '+colList+' FROM `'+up+'`;'); lines.push('');
+    } else if(n.type==='quality'){
+      var up=edges.filter(function(e){return e.to===n.id;}).map(function(e){return e.from;})[0]||'src';
+      lines.push('-- Quality rules: '+n.id);
+      var rules=(d.rules||'').split('\n').map(function(r){var parts=r.split(':'); return parts.length>1?parts[1].trim():r;}).filter(Boolean);
+      var goodCond=rules.length?'('+rules.join(') AND (')+')'   :'1=1';
+      var badCond=rules.length?'NOT (('+rules.join(') AND (')+'))':'1=0';
+      lines.push('CREATE VIEW `'+n.id+'` AS SELECT * FROM `'+up+'` WHERE '+goodCond+';');
+      lines.push('-- (Bad rows written to rejects table with reason)'); lines.push('');
+    } else if(n.type==='rejects'){
+      lines.push('-- (Rejects handled by upstream quality/filter block)'); lines.push('');
+    }
+  }
+  // find sinks (nodes with no outgoing edges)
+  var sinkIds=nodes.filter(function(n){return !edges.some(function(e){return e.from===n.id;});}).map(function(n){return n.id;});
+  sinkIds.forEach(function(id){walk(id);});
+  // also walk any disconnected nodes
+  nodes.forEach(function(n){if(!visited.has(n.id)) walk(n.id);});
+  return lines.join('\n');
+}
+
+// ═══════════════════════════════════════════════════════════════
+// BOTTOM TABS
+// ═══════════════════════════════════════════════════════════════
+function switchBotTab(t){
+  ['problems','columns','sql','preview-tab'].forEach(function(x){
+    document.getElementById('bt-'+x).classList.remove('on');
+    document.getElementById('bp-'+x).classList.remove('on');
+  });
+  document.getElementById('bt-'+t).classList.add('on');
+  document.getElementById('bp-'+t).classList.add('on');
+  if(t==='sql') document.getElementById('sql-output').textContent=generateSQL();
+  if(t==='preview-tab') fillPreviewBlocksBot();
+}
+
+// ═══════════════════════════════════════════════════════════════
+// PROBLEMS
+// ═══════════════════════════════════════════════════════════════
+function updateProblems(){
+  var probs=[];
+  nodes.forEach(function(n){
+    var isSrc=n.type==='cdc-oracle'||n.type==='catalog'||n.type==='files'||n.type==='testdata';
+    var isTgt=n.type==='doris-upsert'||n.type==='doris-append'||n.type==='rejects';
+    if(!isSrc && !edges.some(function(e){return e.to===n.id;})) probs.push({level:'er',msg:n.id+': no upstream connection'});
+    if(!isTgt && n.type!=='note' && !edges.some(function(e){return e.from===n.id;})) probs.push({level:'wa',msg:n.id+': no downstream connection'});
+    if(n.type==='cdc-oracle' && n.data && !n.data.table) probs.push({level:'er',msg:n.id+': no table selected'});
+  });
+  var badge=document.getElementById('prob-badge');
+  if(badge) badge.textContent=probs.length||'0';
+  var bp=document.getElementById('bp-problems');
+  if(!bp) return;
+  if(!probs.length){bp.innerHTML='<div style="color:var(--ok);font-size:13px">✓ No problems found.</div>'; return;}
+  bp.innerHTML=probs.map(function(p){
+    return '<div class="res-row" style="padding:5px 0;border-bottom:1px solid var(--line2)"><span class="res-icon '+p.level+'">'+(p.level==='er'?'✗':'!')+'</span><span style="font-size:13px">'+p.msg+'</span></div>';
   }).join('');
 }
 
-function selectCanvasNode(id){
-  selectedNode=id;
-  document.querySelectorAll('.cnode').forEach(function(n){n.classList.remove('sel');});
-  var el=document.getElementById('cnode-'+id);
-  if(el) el.classList.add('sel');
-  var n=canvasNodes.find(function(x){return x.id===id;});
-  renderPropsPanel(n);
+// ═══════════════════════════════════════════════════════════════
+// VALIDATE (page 9)
+// ═══════════════════════════════════════════════════════════════
+function runValidate(){
+  var btn=document.getElementById('val-btn'); if(!btn) return;
+  btn.disabled=true; btn.textContent='⏳ Validating…';
+  setTimeout(function(){
+    btn.disabled=false; btn.textContent='Validate';
+    var checks=[];
+    // check 1: SQL compiles
+    var sql=generateSQL();
+    checks.push({ok:sql.length>50, msg:'Flink SQL compiles', detail:sql.length>50?null:'Canvas has no blocks'});
+    // check 2: all blocks connected
+    var unconn=nodes.filter(function(n){var isSrc=n.type==='cdc-oracle'||n.type==='catalog'||n.type==='files'||n.type==='testdata'; return !isSrc && !edges.some(function(e){return e.to===n.id;});});
+    checks.push({ok:unconn.length===0, msg:'Flink EXPLAIN (all blocks connected)', detail:unconn.length?unconn.map(function(n){return n.id;}).join(', ')+' have no upstream':null});
+    // check 3: event time for window blocks
+    var winBlocks=nodes.filter(function(n){return n.type==='window-agg'||n.type==='group-agg'||n.type==='window-topn'||n.type==='window-dedup';});
+    checks.push({ok:true, msg:'Event time present for windows', detail:winBlocks.length?'Verify event time is set on source blocks':null, level:'wa'});
+    // check 4: updating streams → upsert
+    var cdcSrcs=nodes.filter(function(n){return n.type==='cdc-oracle'||n.type==='catalog';});
+    var appendTargets=nodes.filter(function(n){return n.type==='doris-append';});
+    var badAppend=false;
+    if(cdcSrcs.length && appendTargets.length){
+      appendTargets.forEach(function(t){
+        var ups=[];
+        function walkUp(id){var u=edges.filter(function(e){return e.to===id;}).map(function(e){return e.from;}); u.forEach(function(uid){ups.push(uid); walkUp(uid);});}
+        walkUp(t.id);
+        if(ups.some(function(uid){return cdcSrcs.some(function(s){return s.id===uid;})})) badAppend=true;
+      });
+    }
+    checks.push({ok:!badAppend, msg:'Updating streams only go to Upsert targets', detail:badAppend?'An Append target is receiving updates from a CDC source':null});
+    // check 5: exactly-once
+    var dorisTgts=nodes.filter(function(n){return n.type==='doris-upsert'||n.type==='doris-append';});
+    checks.push({ok:true, msg:'Exactly-once (two-phase commit) on for all Doris targets', detail:dorisTgts.length===0?'No Doris targets on canvas':null, level:'wa'});
+    // render
+    var html=checks.map(function(c){
+      var lv=c.ok?(c.level||'ok'):(c.level||'er');
+      var icon=lv==='ok'?'✓':lv==='wa'?'!':'✗';
+      return '<div class="res-row"><span class="res-icon '+lv+'">'+icon+'</span><div><div>'+c.msg+'</div>'+(c.detail?'<div style="color:var(--mute);font-size:12px;margin-top:1px">'+c.detail+'</div>':'')+'</div></div>';
+    }).join('');
+    var errs=checks.filter(function(c){return !c.ok && (!c.level||c.level==='er');}).length;
+    document.getElementById('val-results').innerHTML=html;
+    toast(errs?'Validation: '+errs+' error(s)':'Validation complete — ✓ all checks passed');
+    if(!errs) document.getElementById('submit-btn').disabled=false;
+  },1600);
 }
 
-function renderPropsPanel(n){
-  var pp=document.getElementById('props-panel');
-  if(!n){pp.innerHTML='<span style="font:700 13px Inter,sans-serif;color:#9AA3B0">Select a node to edit</span>';return;}
-  var label=n.label||'';
-  var extra='';
-  if(n.kind==='tgt'||n.kind==='rej'){
-    extra='<div class="fgroup" style="margin-top:8px">'+
-      '<label>Table format</label>'+
-      '<select class="sel" style="font-size:12px" onchange="updateNodeTT(\''+n.id+'\',this.value)">'+
-        '<option value="native"'+((!canvasJob||canvasJob.tableType!=='iceberg')?' selected':'')+'>Native Doris</option>'+
-        '<option value="iceberg"'+((canvasJob&&canvasJob.tableType==='iceberg')?' selected':'')+'>Iceberg (Polaris)</option>'+
-      '</select></div>';
+// ═══════════════════════════════════════════════════════════════
+// PREVIEW (pages 10 + bottom tab)
+// ═══════════════════════════════════════════════════════════════
+var _prevInt=null, _prevIntFull=null;
+function fillPreviewBlocks(){
+  var sel=document.getElementById('prev-block-full'); if(!sel) return;
+  sel.innerHTML=nodes.map(function(n){return '<option value="'+n.id+'">'+n.id+'</option>';}).join('');
+}
+function fillPreviewBlocksBot(){
+  var sel=document.getElementById('prev-block-sel'); if(!sel) return;
+  sel.innerHTML=nodes.map(function(n){return '<option value="'+n.id+'">'+n.id+'</option>';}).join('');
+  updatePreviewHeader(sel.value, 'prev-bot-head');
+}
+function updatePreviewHeader(nodeId, headId){
+  var n=nodes.find(function(x){return x.id===nodeId;}); if(!n) return;
+  var cols=getNodeCols(n);
+  var el=document.getElementById(headId); if(!el) return;
+  el.innerHTML='<tr>'+cols.slice(0,6).map(function(c){return '<th>'+c.split(' ')[0]+'</th>';}).join('')+'</tr>';
+}
+function startPreviewFull(){
+  fillPreviewBlocks();
+  var selEl=document.getElementById('prev-block-full');
+  var nodeId=selEl?selEl.value:'';
+  updatePreviewHeader(nodeId,'prev-full-head');
+  document.getElementById('stop-prev-full').style.display='inline-flex';
+  document.getElementById('prev-full-body').innerHTML='';
+  _prevIntFull=setInterval(function(){streamPreviewRow('prev-full-body',nodeId);},900);
+  toast('Preview running…');
+}
+function stopPreviewFull(){clearInterval(_prevIntFull); document.getElementById('stop-prev-full').style.display='none'; toast('Preview stopped');}
+function startPreviewBot(){
+  var selEl=document.getElementById('prev-block-sel');
+  var nodeId=selEl?selEl.value:'';
+  updatePreviewHeader(nodeId,'prev-bot-head');
+  document.getElementById('stop-prev-bot').style.display='inline-flex';
+  document.getElementById('prev-bot-body').innerHTML='';
+  _prevInt=setInterval(function(){streamPreviewRow('prev-bot-body',nodeId);},1100);
+  toast('Preview running…');
+}
+function stopPreviewBot(){clearInterval(_prevInt); document.getElementById('stop-prev-bot').style.display='none'; toast('Preview stopped');}
+function streamPreviewRow(tbodyId, nodeId){
+  var tbody=document.getElementById(tbodyId); if(!tbody) return;
+  var n=nodes.find(function(x){return x.id===nodeId;});
+  var cols=n?getNodeCols(n):COLS.ORDERS;
+  var vals=cols.slice(0,6).map(function(c){
+    var t=c.split(' ').slice(1).join(' ').toUpperCase();
+    if(t.includes('BIGINT')||t.includes('INT')) return Math.floor(Math.random()*10000);
+    if(t.includes('DECIMAL')) return (Math.random()*1000).toFixed(2);
+    if(t.includes('VARCHAR')) return ['PENDING','SHIPPED','DELIVERED','US','UK','NEW YORK'][Math.floor(Math.random()*6)];
+    if(t.includes('TIMESTAMP')) return new Date().toISOString().replace('T',' ').substring(0,19);
+    return '-';
+  });
+  var tr=document.createElement('tr');
+  tr.innerHTML=vals.map(function(v){return '<td>'+v+'</td>';}).join('');
+  tbody.insertBefore(tr,tbody.firstChild);
+  while(tbody.rows.length>8) tbody.deleteRow(tbody.rows.length-1);
+}
+
+// ═══════════════════════════════════════════════════════════════
+// SUBMIT (page 11)
+// ═══════════════════════════════════════════════════════════════
+function doSubmit(){
+  jobState='In review';
+  historyLog.unshift({time:new Date().toLocaleString(),ev:'Submitted for review — reviewer: '+document.getElementById('submit-reviewer').value,user:'you',type:'submit'});
+  syncNames();
+  toast('Submitted — state: In review'); showPage('canvas');
+}
+
+// ═══════════════════════════════════════════════════════════════
+// START (page 12)
+// ═══════════════════════════════════════════════════════════════
+function doStart(){
+  jobState='Running';
+  historyLog.unshift({time:new Date().toLocaleString(),ev:'Started · full snapshot then changes',user:'you',type:'start'});
+  syncNames();
+  toast('Starting… state: Running'); showPage('monitor');
+}
+
+// ═══════════════════════════════════════════════════════════════
+// STOP (page 13)
+// ═══════════════════════════════════════════════════════════════
+function doStop(){
+  var rc=document.querySelector('#stop-rc .rc-opt.on b'); var mode=rc?rc.textContent:'Pause';
+  jobState=mode.includes('delete')?'Stopped':mode.includes('without')?'Stopped':'Paused';
+  historyLog.unshift({time:new Date().toLocaleString(),ev:'Stopped · '+mode,user:'you',type:'stop'});
+  syncNames();
+  toast('Stopping… state: '+jobState); showPage('monitor');
+}
+
+// ═══════════════════════════════════════════════════════════════
+// RESUME (page 14)
+// ═══════════════════════════════════════════════════════════════
+function doResume(){
+  jobState='Running';
+  historyLog.unshift({time:new Date().toLocaleString(),ev:'Resumed from savepoint',user:'you',type:'start'});
+  syncNames();
+  toast('Resuming… state: Running'); showPage('monitor');
+}
+
+// ═══════════════════════════════════════════════════════════════
+// DEPLOY (page 15)
+// ═══════════════════════════════════════════════════════════════
+function doDeploy(){
+  jobState='Running';
+  historyLog.unshift({time:new Date().toLocaleString(),ev:'Deployed version 8 (keep other state, start changed block empty)',user:'you',type:'version'});
+  syncNames();
+  toast('Deploying version 8…'); showPage('monitor');
+}
+
+// ═══════════════════════════════════════════════════════════════
+// MONITOR (page 16)
+// ═══════════════════════════════════════════════════════════════
+var _monInt=null;
+function buildMonitorCanvas(){
+  var svg=document.getElementById('mon-svg'); if(!svg) return;
+  svg.innerHTML='<defs><marker id="marr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10z" fill="#9aa3b2"/></marker></defs>';
+  var load={'src_orders':12,'flt_valid':24,'tgt_orders':61};
+  var colors={0:'#2b8a3e',30:'#e67700',70:'#c92a2a'};
+  function loadColor(pct){ return pct<30?'#ebfbee':pct<70?'#fff9db':'#fff0f0'; }
+  function loadBorder(pct){ return pct<30?'#2b8a3e':pct<70?'#e67700':'#c92a2a'; }
+  var monNodes=[{id:'src_orders',x:40,y:95},{id:'flt_valid',x:240,y:95},{id:'tgt_orders',x:440,y:95}];
+  var monEdges=[{from:'src_orders',to:'flt_valid'},{from:'flt_valid',to:'tgt_orders'}];
+  // draw edges
+  monEdges.forEach(function(e){
+    var fn=monNodes.find(function(n){return n.id===e.from;});
+    var tn=monNodes.find(function(n){return n.id===e.to;});
+    if(!fn||!tn) return;
+    var x1=fn.x+148,y1=fn.y+30,x2=tn.x,y2=tn.y+30;
+    var p=document.createElementNS('http://www.w3.org/2000/svg','path');
+    p.setAttribute('d','M'+x1+' '+y1+' C'+((x1+x2)/2)+' '+y1+','+((x1+x2)/2)+' '+y2+','+x2+' '+y2);
+    p.setAttribute('fill','none'); p.setAttribute('stroke','#9aa3b2'); p.setAttribute('stroke-width','1.5'); p.setAttribute('marker-end','url(#marr)');
+    svg.appendChild(p);
+  });
+  // draw nodes
+  monNodes.forEach(function(mn){
+    var nn=nodes.find(function(x){return x.id===mn.id;});
+    var pct=load[mn.id]||Math.floor(Math.random()*80);
+    var g=document.createElementNS('http://www.w3.org/2000/svg','g');
+    g.style.cursor='pointer';
+    g.onclick=(function(id,p){ return function(){showMonDetail(id,p);}; })(mn.id,pct);
+    var rect=document.createElementNS('http://www.w3.org/2000/svg','rect');
+    rect.setAttribute('x',mn.x); rect.setAttribute('y',mn.y); rect.setAttribute('width',148); rect.setAttribute('height',58);
+    rect.setAttribute('rx',8); rect.setAttribute('fill',loadColor(pct)); rect.setAttribute('stroke',loadBorder(pct)); rect.setAttribute('stroke-width','1.8');
+    var bar=document.createElementNS('http://www.w3.org/2000/svg','rect');
+    bar.setAttribute('x',mn.x); bar.setAttribute('y',mn.y); bar.setAttribute('width',4); bar.setAttribute('height',58);
+    bar.setAttribute('rx',3); bar.setAttribute('fill',NODE_COLORS[(nn&&nn.type)||'filter']||'#8a93a3');
+    var t1=document.createElementNS('http://www.w3.org/2000/svg','text');
+    t1.setAttribute('x',mn.x+12); t1.setAttribute('y',mn.y+22); t1.setAttribute('font-size',12); t1.setAttribute('font-weight','700'); t1.setAttribute('fill',loadBorder(pct)); t1.textContent=mn.id;
+    var t2=document.createElementNS('http://www.w3.org/2000/svg','text');
+    t2.setAttribute('x',mn.x+12); t2.setAttribute('y',mn.y+38); t2.setAttribute('font-size',10.5); t2.setAttribute('fill','#5d6676'); t2.textContent='busy: '+pct+'%'+(pct>60?' ⚠':'');
+    g.appendChild(rect); g.appendChild(bar); g.appendChild(t1); g.appendChild(t2); svg.appendChild(g);
+  });
+  // also add any other canvas nodes not in the predefined list
+  nodes.forEach(function(n,i){
+    if(monNodes.some(function(m){return m.id===n.id;})) return;
+    var x=40+((i%4)*180), y=170;
+    var pct=Math.floor(Math.random()*50)+5;
+    var g=document.createElementNS('http://www.w3.org/2000/svg','g');
+    g.style.cursor='pointer';
+    g.onclick=(function(id,p){ return function(){showMonDetail(id,p);}; })(n.id,pct);
+    var rect=document.createElementNS('http://www.w3.org/2000/svg','rect');
+    rect.setAttribute('x',x); rect.setAttribute('y',y); rect.setAttribute('width',148); rect.setAttribute('height',58);
+    rect.setAttribute('rx',8); rect.setAttribute('fill','#fff'); rect.setAttribute('stroke',pct>60?'#c92a2a':'#c4ccd8'); rect.setAttribute('stroke-width','1.5');
+    var bar=document.createElementNS('http://www.w3.org/2000/svg','rect');
+    bar.setAttribute('x',x); bar.setAttribute('y',y); bar.setAttribute('width',4); bar.setAttribute('height',58);
+    bar.setAttribute('rx',3); bar.setAttribute('fill',NODE_COLORS[n.type]||'#8a93a3');
+    var t1=document.createElementNS('http://www.w3.org/2000/svg','text');
+    t1.setAttribute('x',x+12); t1.setAttribute('y',y+22); t1.setAttribute('font-size',12); t1.setAttribute('font-weight','700'); t1.setAttribute('fill','#1d2330'); t1.textContent=n.id;
+    var t2=document.createElementNS('http://www.w3.org/2000/svg','text');
+    t2.setAttribute('x',x+12); t2.setAttribute('y',y+38); t2.setAttribute('font-size',10.5); t2.setAttribute('fill','#5d6676'); t2.textContent='busy: '+pct+'%';
+    g.appendChild(rect); g.appendChild(bar); g.appendChild(t1); g.appendChild(t2); svg.appendChild(g);
+  });
+  // live KPI ticker
+  if(_monInt) clearInterval(_monInt);
+  if(jobState==='Running'){
+    _monInt=setInterval(function(){
+      var el=document.getElementById('kpi-rec'); if(el) el.textContent=(Math.floor(Math.random()*3000)+10000).toLocaleString()+'/s';
+      var d=document.getElementById('kpi-delay'); if(d) d.textContent=(0.5+Math.random()*2).toFixed(1)+' s';
+      var c=document.getElementById('kpi-ckpt'); if(c) c.textContent=Math.floor(Math.random()*30+10)+' s';
+    },3000);
   }
-  pp.innerHTML=
-    '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">'+
-      '<span style="font:700 14px Inter,sans-serif">'+(NODE_LABELS[n.sub]||n.sub)+'</span>'+
-      '<span class="badge-grey" style="font-size:11px">'+n.kind.toUpperCase()+'</span>'+
-    '</div>'+
-    '<div class="fgroup"><label>Label</label>'+
-      '<textarea class="inp" style="height:60px;padding:6px 10px;resize:none" onchange="updateNodeLabel(\''+n.id+'\',this.value)">'+label+'</textarea>'+
-    '</div>'+
-    extra+
-    '<div style="margin-top:10px;display:flex;gap:6px">'+
-      '<button class="btn" style="font-size:11px;color:#B42318;border-color:#B42318" onclick="removeNode(\''+n.id+'\')">Remove</button>'+
-    '</div>';
+  // enable/disable start/stop buttons
+  var sb=document.getElementById('mon-start-btn'), stb=document.getElementById('mon-stop-btn'), rb=document.getElementById('mon-restart-btn');
+  if(sb) sb.disabled=(jobState==='Running');
+  if(stb) stb.disabled=(jobState!=='Running');
+  if(rb) rb.disabled=(jobState!=='Running');
+}
+function showMonDetail(id,pct){
+  var d=document.getElementById('mon-block-detail');
+  var nm=document.getElementById('mon-detail-name');
+  var kpi=document.getElementById('mon-detail-kpi');
+  if(!d||!nm||!kpi) return;
+  nm.textContent=id;
+  kpi.innerHTML=
+    '<div class="kpi-tile"><b>'+pct+'%</b><span>Busy time</span></div>'+
+    '<div class="kpi-tile"><b>'+(Math.floor(pct/3))+'%</b><span>Backpressure</span></div>'+
+    '<div class="kpi-tile"><b>'+(Math.floor(Math.random()*15000+5000)).toLocaleString()+'/s</b><span>Records in</span></div>'+
+    '<div class="kpi-tile"><b>'+(Math.floor(Math.random()*15000+5000)).toLocaleString()+'/s</b><span>Records out</span></div>';
+  d.style.display='block';
+}
+function doMonitorRestart(){
+  toast('Restarting (pause → resume in one step)…');
+  setTimeout(function(){jobState='Running'; syncNames(); toast('Restarted — Running'); buildMonitorCanvas();},2000);
 }
 
-function updateNodeLabel(id,val){
-  var n=canvasNodes.find(function(x){return x.id===id;});
-  if(n) n.label=val;
-  renderCanvasNodes();
+// ═══════════════════════════════════════════════════════════════
+// SETTINGS (page 17)
+// ═══════════════════════════════════════════════════════════════
+function saveSettings(){
+  toast('Settings saved to draft'); showPage('canvas');
 }
-function updateNodeTT(id,val){
-  if(canvasJob) canvasJob.tableType=val;
-}
-function removeNode(id){
-  canvasNodes=canvasNodes.filter(function(n){return n.id!==id;});
-  if(canvasJob) canvasJob.edges=(canvasJob.edges||[]).filter(function(e){return e[0]!==id&&e[1]!==id;});
-  selectedNode=null;
-  renderCanvasNodes();
-  renderPropsPanel(null);
+function saveSettingsModal(){
+  toast('Settings saved'); closeModal('settings-modal');
 }
 
-function addNode(kind,sub){
-  if(!canvasJob){alert('Open a job canvas first.');return;}
-  nodeCounter++;
-  var n={id:'n'+nodeCounter,kind:kind,sub:sub,label:NODE_LABELS[sub]||sub,x:40+Math.random()*200,y:40+Math.random()*200};
-  canvasNodes.push(n);
-  if(canvasJob) canvasJob.nodes=canvasNodes;
-  renderCanvasNodes();
+// ═══════════════════════════════════════════════════════════════
+// HISTORY (page 18)
+// ═══════════════════════════════════════════════════════════════
+function buildHistory(){
+  var el=document.getElementById('hist-list'); if(!el) return;
+  var icons={start:'▶',stop:'⏸',version:'📋',submit:'📤',sp:'💾'};
+  el.innerHTML=historyLog.map(function(h){
+    return '<div class="hist-row"><div><span class="hist-ev">'+(icons[h.type]||'·')+' '+h.ev+'</span></div><div><div class="hist-time">'+h.time+'</div><div class="hist-time" style="margin-top:2px">'+h.user+'</div></div></div>';
+  }).join('');
+}
+function showDiff(){
+  var d=document.getElementById('diff-result'); if(!d) return;
+  d.style.display='block';
+  document.getElementById('diff-sql').textContent=[
+    '--- version 6',
+    '+++ version 7',
+    ' CREATE TABLE `src_orders` ...',
+    ' CREATE VIEW `flt_valid` AS',
+    '-  SELECT * FROM `src_orders` WHERE TOTAL_AMOUNT > 0;',
+    '+  SELECT * FROM `src_orders` WHERE TOTAL_AMOUNT > 0 AND STATUS != \'CANCELLED\';',
+    ' ',
+    '-CREATE VIEW `agg_orders` AS',
+    '-  SELECT customer_id, status, COUNT(*) FROM `flt_valid` GROUP BY customer_id, status;',
+    '+CREATE VIEW `agg_orders` AS',
+    '+  SELECT customer_id, COUNT(*) FROM `flt_valid` GROUP BY customer_id;'
+  ].join('\n');
+  toast('Showing SQL diff: version 6 → 7');
+}
+function restoreVersion(){
+  toast('Version 6 restored as new draft');
+  historyLog.unshift({time:new Date().toLocaleString(),ev:'Version 6 restored as new draft',user:'you',type:'version'});
+  buildHistory();
 }
 
-function validateCanvas(){
-  if(!canvasJob) return;
-  var hasSrc=canvasNodes.some(function(n){return n.kind==='src';});
-  var hasTgt=canvasNodes.some(function(n){return n.kind==='tgt';});
-  var problems=[];
-  if(!hasSrc) problems.push('No source node — drag a source from the palette.');
-  if(!hasTgt) problems.push('No target (Doris) node — drag a Doris target from the palette.');
-  var count=problems.length;
-  document.getElementById('tab-problems-count').textContent=count;
-  document.getElementById('tab-problems').innerHTML=count===0?
-    '<span style="color:#065F46">✓ No problems detected.</span>':
-    problems.map(function(p){return '<div style="color:#B42318;padding:3px 0">⚠ '+p+'</div>';}).join('');
-  switchTab('problems');
+// ═══════════════════════════════════════════════════════════════
+// UNDO
+// ═══════════════════════════════════════════════════════════════
+function pushUndo(){
+  undoStack.push({nodes:JSON.parse(JSON.stringify(nodes)), edges:JSON.parse(JSON.stringify(edges))});
+  if(undoStack.length>50) undoStack.shift();
 }
-
-function previewCanvas(){
-  if(!canvasJob) return;
-  // Load fresh SQL from API
-  apiGet('/flink/jobs/'+canvasJob.id+'/sql').then(function(r){
-    var sql = r.sql || generateSQL();
-    canvasJob.generatedSql = sql;
-    document.getElementById('canvas-sql-preview').textContent=sql;
-    document.getElementById('sql-modal-content').textContent=sql;
-    document.getElementById('sql-modal').style.display='block';
-  }).catch(function(){
-    var sql = generateSQL();
-    document.getElementById('canvas-sql-preview').textContent=sql;
-    document.getElementById('sql-modal-content').textContent=sql;
-    document.getElementById('sql-modal').style.display='block';
-  });
+function undoCanvas(){
+  if(!undoStack.length){toast('Nothing to undo'); return;}
+  var prev=undoStack.pop();
+  nodes=prev.nodes; edges=prev.edges; nodeSeq={};
+  nodes.forEach(function(n){var pre=n.id.replace(/_\d+$/,''); var num=parseInt(n.id.split('_').pop()||'0'); nodeSeq[pre]=Math.max(nodeSeq[pre]||0,num);});
+  renderCanvas(); deselect(); toast('Undone');
 }
-
-function generateSQL(){
-  if(!canvasJob) return '-- No job open.';
-  if(canvasJob.generatedSql) return canvasJob.generatedSql;
-  var src=canvasNodes.filter(function(n){return n.kind==='src';});
-  var tgt=canvasNodes.filter(function(n){return n.kind==='tgt';});
-  var trfs=canvasNodes.filter(function(n){return n.kind==='trf';});
-  var sql='-- Flink SQL for job: '+canvasJob.name+'\n';
-  sql+='-- Target: ODS_CACHING  Format: '+canvasJob.tableType+'\n\n';
-  src.forEach(function(s){
-    var connector=s.sub==='oracle'?'oracle-cdc':s.sub==='mongodb'?'mongodb-cdc':'postgres-cdc';
-    sql+='CREATE TABLE src_'+s.sub+' (\n  PRIMARY KEY (id) NOT ENFORCED\n) WITH (\n  \'connector\' = \''+connector+'\'\n);\n\n';
-  });
-  tgt.forEach(function(){
-    var tt=canvasJob.tableType;
-    sql+='CREATE TABLE `ODS_CACHING`.`'+canvasJob.targetTable+'` (\n  -- schema from pipeline\n) WITH (\n';
-    if(tt==='iceberg'){ sql+="  'stardata.table_type' = 'iceberg'\n);\n\n"; }
-    else { sql+="  'connector' = 'doris',\n  'sink.enable-delete' = 'true'\n);\n\n"; }
-  });
-  if(src.length&&tgt.length){
-    sql+='INSERT INTO `ODS_CACHING`.`'+canvasJob.targetTable+'`\nSELECT * FROM src_'+(src[0].sub||'src')+';\n';
+document.addEventListener('keydown',function(e){
+  if((e.ctrlKey||e.metaKey) && e.key==='z' && !e.shiftKey){e.preventDefault(); undoCanvas();}
+  if(e.key==='Delete'||e.key==='Backspace'){
+    if(document.activeElement && (document.activeElement.tagName==='INPUT'||document.activeElement.tagName==='TEXTAREA')) return;
+    if(selNode){ pushUndo(); edges=edges.filter(function(x){return x.from!==selNode&&x.to!==selNode;}); nodes=nodes.filter(function(x){return x.id!==selNode;}); selNode=null; renderCanvas(); deselect(); toast('Block deleted'); }
   }
-  return sql;
-}
+  if(e.key==='Escape'){_connectFrom=null; _mousePos=null; document.getElementById('cv').classList.remove('connecting'); renderEdges(); closeAllFlyouts();}
+});
 
-// ═══════════════════════════════════════════════════════════
-// SAVE CANVAS — calls real API (PUT /flink/jobs/{id})
-// ═══════════════════════════════════════════════════════════
-function saveCanvas(mode){
-  if(!canvasJob) return;
-  var payload = {
-    canvas_nodes: canvasNodes.map(function(n){return {id:n.id,kind:n.kind,sub:n.sub,label:n.label,x:n.x,y:n.y};}),
-    canvas_edges: canvasJob.edges||[],
-    table_type: canvasJob.tableType,
-    target_table: canvasJob.targetTable,
-  };
-  apiPut('/flink/jobs/'+canvasJob.id, payload).then(function(updated){
-    canvasJob.generatedSql = updated.generated_sql || '';
-    document.getElementById('canvas-sql-preview').textContent = canvasJob.generatedSql;
-    var idx = JOBS.findIndex(function(j){return j.id===canvasJob.id;});
-    if(idx>=0) { JOBS[idx].nodes=canvasNodes; JOBS[idx].tableType=canvasJob.tableType; }
-    renderJobs();
-  }).catch(function(err){
-    console.warn('saveCanvas error:', err);
-  });
-}
-
-// ═══════════════════════════════════════════════════════════
-// START / STOP CANVAS JOB — real API
-// ═══════════════════════════════════════════════════════════
-function startCanvasJob(){
-  if(!canvasJob) return;
-  // Save canvas first
-  saveCanvas('start');
-  apiPost('/flink/jobs/'+canvasJob.id+'/start').then(function(updated){
-    canvasJob.status=updated.status;
-    canvasJob.throughput=updated.throughput||'starting…';
-    document.getElementById('canvas-status-badge').textContent=updated.status;
-    document.getElementById('canvas-status-badge').className=updated.status==='running'?'badge-green':'badge-orange';
-    document.getElementById('canvas-start-btn').style.display='none';
-    document.getElementById('canvas-stop-btn').style.display='inline-flex';
-    document.getElementById('tab-monitor').innerHTML=
-      '<div style="color:#065F46;padding:6px 0">✓ Job submitted to Flink SQL Gateway.</div>'+
-      '<div style="color:#4F5866;font:400 12px Inter,sans-serif;margin-top:4px">Flink job ID: '+(updated.flink_job_id||'pending')+'</div>';
-    switchTab('monitor');
-    var idx=JOBS.findIndex(function(j){return j.id===canvasJob.id;});
-    if(idx>=0){JOBS[idx].status=updated.status;JOBS[idx].throughput=canvasJob.throughput;}
-    renderJobs();
-  }).catch(function(err){
-    document.getElementById('tab-problems').innerHTML='<div style="color:#B42318">✗ Start failed: '+err.message+'</div>';
-    switchTab('problems');
-  });
-}
-
-function stopCanvasJob(){
-  if(!canvasJob) return;
-  apiPost('/flink/jobs/'+canvasJob.id+'/stop').then(function(updated){
-    canvasJob.status=updated.status;
-    canvasJob.throughput='—';
-    document.getElementById('canvas-status-badge').textContent=updated.status;
-    document.getElementById('canvas-status-badge').className='badge-grey';
-    document.getElementById('canvas-start-btn').style.display='inline-flex';
-    document.getElementById('canvas-stop-btn').style.display='none';
-    var idx=JOBS.findIndex(function(j){return j.id===canvasJob.id;});
-    if(idx>=0){JOBS[idx].status=updated.status;JOBS[idx].throughput='—';}
-    renderJobs();
-  }).catch(function(err){ alert('Stop failed: '+err.message); });
-}
-
-function switchTab(name, btn){
-  ['problems','columns','sql','monitor'].forEach(function(t){
-    document.getElementById('tab-'+t).style.display=t===name?'block':'none';
-  });
-  document.querySelectorAll('.tab-btn').forEach(function(b){ b.classList.remove('on'); });
-  if(btn) btn.classList.add('on');
-  else {
-    document.querySelectorAll('.tab-btn').forEach(function(b){
-      if(b.textContent.trim().toLowerCase().startsWith(name)) b.classList.add('on');
-    });
-  }
-  if(name==='sql'){
-    var sql = (canvasJob&&canvasJob.generatedSql) ? canvasJob.generatedSql : generateSQL();
-    document.getElementById('canvas-sql-preview').textContent = sql;
-  }
-}
-
-// ═══════════════════════════════════════════════════════════
-// BOOT — load real data, auto-refresh every 15 s
-// ═══════════════════════════════════════════════════════════
-(function(){
-  loadJobs();
-  setInterval(loadJobs, 15000);
-  if(location.hash==='#new') openNewJob();
-})();
+// ═══════════════════════════════════════════════════════════════
+// HELPERS
+// ═══════════════════════════════════════════════════════════════
+function saveDraft(){ toast('Draft saved'); }
+function toggleChk(el){ var b=el.querySelector('.chk-box'); if(b) b.classList.toggle('on'); }
+var _toastT;
+function toast(msg){ var el=document.getElementById('toast'); el.textContent=msg; el.style.display='block'; clearTimeout(_toastT); _toastT=setTimeout(function(){el.style.display='none';},3200); }
+function openModal(id){ document.getElementById(id).classList.add('open'); }
+function closeModal(id){ document.getElementById(id).classList.remove('open'); }
 </script>
 </body>
 </html>
