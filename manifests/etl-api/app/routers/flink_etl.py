@@ -368,3 +368,181 @@ async def delete_job(
     await session.delete(j)
     await session.commit()
     return {"success": True, "deleted_id": job_id}
+
+
+# ─────────────────────────────────────────────────────────────
+# SUBMIT TO GITHUB PR
+# ─────────────────────────────────────────────────────────────
+
+from app import github_client as gh
+from pydantic import BaseModel as _BM
+
+class SubmitRequest(_BM):
+    reviewer: str = "platform-etl-admins"
+    note: str = ""
+
+@router.post("/jobs/{job_id}/submit")
+async def submit_job_pr(
+    job_id: int,
+    body: SubmitRequest,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """
+    Generate Flink SQL from canvas, then create a GitHub PR with:
+      pipelines/<name>.json  |  flink/sql/<name>.sql  |  deploy/<name>.yaml
+    """
+    j = await _get_or_404(session, job_id)
+    import json as _json
+
+    nodes = _json.loads(j.canvas_nodes_json or "[]")
+    edges = _json.loads(j.canvas_edges_json or "[]")
+    src_columns = _json.loads(j.src_columns_json or "[]")
+    src_pks     = _json.loads(j.src_pks_json or "[]")
+
+    # Generate SQL if not already done
+    if not j.generated_sql:
+        sql = generate_canvas_sql(
+            job_name=j.name,
+            nodes=nodes,
+            edges=edges,
+            target_table=j.target_table,
+            table_type=j.table_type,
+            src_columns=src_columns,
+            src_pks=src_pks,
+        )
+        j.generated_sql = sql
+    else:
+        sql = j.generated_sql
+
+    # Create GitHub PR
+    result = await gh.create_pipeline_pr(
+        job_name=j.name,
+        reviewer=body.reviewer,
+        nodes=nodes,
+        edges=edges,
+        generated_sql=sql,
+        note=body.note,
+    )
+
+    j.status = "in_review"
+    j.updated_at = datetime.utcnow()
+    await session.commit()
+
+    log.info("Pipeline %s submitted as PR %s", j.name, result["pr_url"])
+    return {
+        "success":    True,
+        "pr_url":     result["pr_url"],
+        "pr_number":  result["pr_number"],
+        "branch":     result["branch"],
+        "job_id":     j.id,
+        "job_name":   j.name,
+    }
+
+
+# ─────────────────────────────────────────────────────────────
+# SUBMIT CANVAS DIRECTLY (called from UI without a saved job ID)
+# ─────────────────────────────────────────────────────────────
+
+class CanvasSubmitRequest(_BM):
+    name: str
+    nodes: list = []
+    edges: list = []
+    reviewer: str = "platform-etl-admins"
+    note: str = ""
+
+@router.post("/submit-canvas")
+async def submit_canvas_pr(
+    body: CanvasSubmitRequest,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """
+    Accept raw canvas payload from the UI and open a GitHub PR directly.
+    Does NOT require a pre-saved FlinkJob record.
+    """
+    import json as _json
+    from app.sql_generator import generate_canvas_sql as _gen_sql
+
+    # Extract source/target info from canvas nodes
+    src_node  = next((n for n in body.nodes if n.get("type") in ("cdc-oracle","catalog","files","testdata")), None)
+    tgt_node  = next((n for n in body.nodes if n.get("type") in ("doris-upsert","doris-append")), None)
+
+    target_table = (tgt_node or {}).get("data", {}).get("table", "").split(".")[-1] or body.name
+    table_type   = "native"
+    src_columns  = []
+    src_pks      = []
+
+    if src_node:
+        tbl = (src_node.get("data") or {}).get("table", "")
+        pk  = (src_node.get("data") or {}).get("pk", "id")
+        src_pks = [pk]
+        # Build minimal column list from known PKs
+        src_columns = [{"name": pk, "type": "BIGINT"}]
+
+    # Generate Flink SQL from canvas graph
+    # Map canvas node format to sql_generator format
+    gen_nodes = []
+    for n in body.nodes:
+        t = n.get("type","")
+        d = n.get("data") or {}
+        if t in ("cdc-oracle","catalog","files","testdata"):
+            gen_nodes.append({"kind":"src","sub":"oracle" if t=="cdc-oracle" else "catalog",
+                               "label": n.get("id","") + "\n" + (d.get("table","") or t)})
+        elif t in ("doris-upsert","doris-append"):
+            gen_nodes.append({"kind":"tgt","sub":t})
+        elif t == "filter":
+            gen_nodes.append({"kind":"trf","sub":"filter",
+                               "label":n.get("id","") + "\n" + (d.get("condition","") or "")})
+        elif t == "rejects":
+            gen_nodes.append({"kind":"rej","sub":"rejects"})
+        else:
+            gen_nodes.append({"kind":"trf","sub":t,"label":n.get("id","")})
+
+    gen_edges = [[e.get("from",""), e.get("to","")] for e in body.edges]
+
+    sql = _gen_sql(
+        job_name=body.name,
+        nodes=gen_nodes,
+        edges=gen_edges,
+        target_table=target_table,
+        table_type=table_type,
+        src_columns=src_columns,
+        src_pks=src_pks,
+    )
+
+    # Create GitHub PR
+    result = await gh.create_pipeline_pr(
+        job_name=body.name,
+        reviewer=body.reviewer,
+        nodes=body.nodes,
+        edges=body.edges,
+        generated_sql=sql,
+        note=body.note,
+    )
+
+    # Optionally persist the job record
+    try:
+        job = FlinkJob(
+            name=body.name,
+            src_type="oracle",
+            src_table=src_node.get("data",{}).get("table","") if src_node else "",
+            target_table=target_table,
+            canvas_nodes_json=_json.dumps(body.nodes),
+            canvas_edges_json=_json.dumps(body.edges),
+            generated_sql=sql,
+            src_columns_json=_json.dumps(src_columns),
+            src_pks_json=_json.dumps(src_pks),
+            status="in_review",
+        )
+        session.add(job)
+        await session.commit()
+    except Exception as e:
+        log.warning("Could not persist job record: %s", e)
+
+    log.info("Canvas %s → PR %s", body.name, result["pr_url"])
+    return {
+        "success":   True,
+        "pr_url":    result["pr_url"],
+        "pr_number": result["pr_number"],
+        "branch":    result["branch"],
+        "job_name":  body.name,
+    }

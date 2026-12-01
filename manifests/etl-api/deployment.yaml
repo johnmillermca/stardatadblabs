@@ -168,6 +168,15 @@ spec:
             - name: KAFKA_BOOTSTRAP
               value: "strimzi-kafka-kafka-bootstrap.prod.svc.cluster.local:9092"
 
+            # ── GitHub PR integration ───────────────────────────────────────
+            - name: GITHUB_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: github-token
+                  key: token
+            - name: GITHUB_REPO
+              value: "johnmillermca/stardatadblabs"
+
             # ── Log level ──────────────────────────────────────────────────
             - name: LOG_LEVEL
               value: "INFO"

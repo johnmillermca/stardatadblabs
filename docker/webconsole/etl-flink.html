@@ -75,9 +75,9 @@ main{overflow:hidden;display:flex;flex-direction:column;height:100vh}
 /* CANVAS AREA */
 .cv-area{flex:1;position:relative;overflow:hidden;background:var(--bg);background-image:radial-gradient(#c8cdd6 1px,transparent 1px);background-size:18px 18px;cursor:default}
 .cv-area.connecting{cursor:crosshair}
-.edge-svg{position:absolute;inset:0;pointer-events:none;overflow:visible;z-index:1}
+.edge-svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:hidden;z-index:1}
 /* NODES */
-.cnode{position:absolute;min-width:148px;background:#fff;border:1.5px solid #c4ccd8;border-radius:8px;cursor:pointer;user-select:none;box-shadow:0 2px 8px rgba(0,0,0,.07);z-index:10;transition:box-shadow .1s,border-color .1s}
+.cnode{position:absolute;min-width:148px;max-width:220px;width:fit-content;background:#fff;border:1.5px solid #c4ccd8;border-radius:8px;cursor:pointer;user-select:none;box-shadow:0 2px 8px rgba(0,0,0,.07);z-index:10;transition:box-shadow .1s,border-color .1s}
 .cnode:hover{box-shadow:0 4px 14px rgba(0,0,0,.13)}
 .cnode.sel{border-color:var(--acc);box-shadow:0 0 0 3px rgba(59,91,219,.18)}
 .cn-bar{width:4px;min-height:52px;border-radius:6px 0 0 6px;position:absolute;left:0;top:0;bottom:0}
@@ -86,8 +86,20 @@ main{overflow:hidden;display:flex;flex-direction:column;height:100vh}
 .cn-sub{font:400 11px/1.4 inherit;color:var(--mute)}
 .port{width:12px;height:12px;border-radius:50%;border:2px solid #9aa3b2;background:#fff;position:absolute;cursor:crosshair;z-index:20;transition:border-color .1s,background .1s}
 .port:hover,.port.active{border-color:var(--acc);background:var(--acc)}
-.port-out{right:-7px;top:50%;transform:translateY(-50%)}
 .port-in{left:-7px;top:50%;transform:translateY(-50%)}
+/* arrow connect handle — replaces tiny port-out dot */
+.port-out{
+  right:-18px;top:50%;transform:translateY(-50%);
+  width:28px;height:28px;border-radius:50%;
+  border:2px solid #9aa3b2;background:#fff;
+  display:flex;align-items:center;justify-content:center;
+  font-size:14px;line-height:1;color:#9aa3b2;
+  opacity:0;transition:opacity .15s,border-color .15s,background .15s,color .15s;
+  pointer-events:none;
+}
+.cnode:hover .port-out,.cnode.sel .port-out{opacity:1;pointer-events:auto;}
+.port-out:hover{border-color:var(--acc);background:var(--acc);color:#fff;}
+.cv-area.connecting .port-out{opacity:1;pointer-events:auto;}
 /* SIDE PANEL */
 .side-panel{width:280px;flex-shrink:0;border-left:1px solid var(--line);background:#fff;overflow-y:auto;padding:12px}
 .side-empty{color:var(--faint);text-align:center;padding-top:60px;font-size:13px}
@@ -107,8 +119,8 @@ main{overflow:hidden;display:flex;flex-direction:column;height:100vh}
 .fh{color:var(--faint);font-size:11.5px;margin-top:2px}
 .inp{box-sizing:border-box;width:100%;border:1px solid var(--line);border-radius:6px;padding:5px 8px;font:inherit;font-size:13px}
 .inp:focus{outline:2px solid var(--acc);outline-offset:1px;border-color:var(--acc)}
-.sel{box-sizing:border-box;width:100%;border:1px solid var(--line);border-radius:6px;padding:5px 8px;font:inherit;font-size:13px;cursor:pointer;background:#fff}
-.sel:focus{outline:2px solid var(--acc)}
+.sel:not(.cnode){box-sizing:border-box;width:100%;border:1px solid var(--line);border-radius:6px;padding:5px 8px;font:inherit;font-size:13px;cursor:pointer;background:#fff}
+.sel:not(.cnode):focus{outline:2px solid var(--acc)}
 .textarea{box-sizing:border-box;width:100%;border:1px solid var(--line);border-radius:6px;padding:6px 8px;font-family:var(--mono);font-size:12px;resize:vertical;min-height:62px}
 .textarea:focus{outline:2px solid var(--acc)}
 /* radio cards */
@@ -249,7 +261,7 @@ table.t th{color:var(--mute);font-weight:600;background:#fafbfc}
 <div class="page on" id="p-canvas" style="flex-direction:column">
   <!-- top bar -->
   <div class="top-bar">
-    <input id="job-name" class="inp" value="orders_pipeline" style="width:160px;font-weight:700;font-size:14px" title="Pipeline name">
+    <input id="job-name" class="inp" value="new_pipeline" style="width:160px;font-weight:700;font-size:14px" title="Pipeline name" oninput="syncNames();saveState()">
     <span class="etl-badge">Flink ETL</span>
     <span class="chip draft" id="job-state-chip">Draft</span>
     <span class="sp"></span>
@@ -912,12 +924,25 @@ var selNode = null;
 var nodeSeq = {};
 var undoStack = [];
 var jobState = 'Draft'; // Draft|InReview|Approved|Running|Paused|Failed
-var historyLog = [
-  {time:'29 Nov 02:00', ev:'Daily savepoint taken', user:'system', type:'sp'},
-  {time:'28 Nov 10:12', ev:'Started · full snapshot then changes', user:'jane', type:'start'},
-  {time:'28 Nov 09:00', ev:'Version 1 approved', user:'alex', type:'version'},
-  {time:'28 Nov 08:47', ev:'Submitted for review', user:'jane', type:'submit'}
-];
+var historyLog = [];
+
+// Submitted pipelines list — persists across resets in localStorage
+var LS_SUBMITTED = 'etl_flink_submitted';
+function getSubmittedJobs(){
+  try { return JSON.parse(localStorage.getItem(LS_SUBMITTED)||'[]'); } catch(e){ return []; }
+}
+function saveSubmittedJob(name, reviewer, nodes, edges){
+  var jobs = getSubmittedJobs();
+  jobs.unshift({
+    name: name,
+    reviewer: reviewer,
+    submittedAt: new Date().toLocaleString(),
+    nodeCount: nodes.length,
+    edgeCount: edges.length,
+    state: 'In review'
+  });
+  try { localStorage.setItem(LS_SUBMITTED, JSON.stringify(jobs.slice(0,50))); } catch(e){}
+}
 
 // ═══════════════════════════════════════════════════════════════
 // NAVIGATION
@@ -1028,16 +1053,34 @@ document.addEventListener('click',function(e){
 });
 
 // ═══════════════════════════════════════════════════════════════
-// CANVAS: NODES + EDGES
+// CANVAS: NODES + EDGES  (localStorage-backed persistence)
 // ═══════════════════════════════════════════════════════════════
+var LS_KEY = 'etl_flink_canvas';
+function saveState(){
+  try {
+    localStorage.setItem(LS_KEY, JSON.stringify({
+      nodes: nodes, edges: edges, nodeSeq: nodeSeq,
+      jobName: document.getElementById('job-name').value,
+      jobState: jobState
+    }));
+  } catch(e){}
+}
 function loadInitialNodes(){
-  // pre-load example pipeline
-  nodes=[
-    {id:'src_orders',type:'cdc-oracle',x:40,y:110,data:{dbtype:'Oracle',conn:'oracle_cache_testing',table:'CACHE_TESTING.ORDERS',pk:'ORDER_ID',startMode:'never'}},
-    {id:'flt_valid',  type:'filter',   x:260,y:110,data:{condition:'TOTAL_AMOUNT > 0 AND STATUS != \'CANCELLED\'',rejects:true,reason:'invalid order'}},
-    {id:'tgt_orders', type:'doris-upsert',x:480,y:110,data:{table:'ODS_CACHING.orders',mode:'upsert',key:'ORDER_ID',exactlyOnce:true}}
-  ];
-  edges=[{from:'src_orders',to:'flt_valid'},{from:'flt_valid',to:'tgt_orders'}];
+  try {
+    var raw = localStorage.getItem(LS_KEY);
+    if(raw){
+      var s = JSON.parse(raw);
+      nodes    = s.nodes    || [];
+      edges    = s.edges    || [];
+      nodeSeq  = s.nodeSeq  || {};
+      if(s.jobName){ document.getElementById('job-name').value = s.jobName; }
+      if(s.jobState){ jobState = s.jobState; syncNames(); }
+      renderCanvas();
+      return;
+    }
+  } catch(e){}
+  // Nothing saved — start blank
+  nodes=[]; edges=[];
   renderCanvas();
 }
 function nextId(type){
@@ -1109,6 +1152,8 @@ function renderCanvas(){
     if(noOut.indexOf(n.type)<0){
       var po=document.createElement('div'); po.className='port port-out';
       po.dataset.node=n.id; po.dataset.role='out';
+      po.textContent='→';
+      po.title='Drag to connect';
       po.onclick=function(e){e.stopPropagation(); portClick(n.id,'out');};
       div.appendChild(po);
     }
@@ -1120,6 +1165,7 @@ function renderCanvas(){
   renderEdges();
   updateProblems();
   if(selNode) renderSideForm(selNode);
+  saveState();
 }
 
 function renderEdges(){
@@ -1190,13 +1236,8 @@ function canvasDragMove(e){
     if(el){el.style.left=nn.x+'px'; el.style.top=nn.y+'px';}
     renderEdges();
   }
-  if(_connectFrom){
-    var cv2=document.getElementById('cv'); var r2=cv2.getBoundingClientRect();
-    _mousePos={x:e.clientX-r2.left, y:e.clientY-r2.top};
-    renderEdges();
-  }
 }
-function canvasDragEnd(e){_dragging=null;}
+function canvasDragEnd(e){_dragging=null; if(e) saveState();}
 function canvasClick(e){
   if(e.target===document.getElementById('cv') || e.target===document.getElementById('edge-svg')){
     if(_connectFrom){_connectFrom=null;_mousePos=null;renderEdges(); toast('Edge cancelled');}
@@ -1208,6 +1249,15 @@ function canvasClick(e){
 // CONNECT NODES
 // ═══════════════════════════════════════════════════════════════
 var _connectFrom=null, _mousePos=null;
+document.addEventListener('mousemove', function(e){
+  if(_connectFrom){
+    var cv=document.getElementById('cv'); var r=cv.getBoundingClientRect();
+    var x=Math.min(Math.max(0,e.clientX-r.left),r.width);
+    var y=Math.min(Math.max(0,e.clientY-r.top),r.height);
+    _mousePos={x:x, y:y};
+    renderEdges();
+  }
+});
 function portClick(id, role){
   if(role==='out'){
     _connectFrom=id; _mousePos=null;
@@ -1776,10 +1826,63 @@ function streamPreviewRow(tbodyId, nodeId){
 // SUBMIT (page 11)
 // ═══════════════════════════════════════════════════════════════
 function doSubmit(){
-  jobState='In review';
-  historyLog.unshift({time:new Date().toLocaleString(),ev:'Submitted for review — reviewer: '+document.getElementById('submit-reviewer').value,user:'you',type:'submit'});
+  var reviewer = document.getElementById('submit-reviewer').value;
+  var note     = (document.getElementById('submit-note') || {}).value || '';
+  var jobName  = document.getElementById('job-name').value || 'new_pipeline';
+  var btn      = document.querySelector('#p-submit .btn.pri');
+  if(btn){ btn.disabled=true; btn.textContent='Submitting…'; }
+
+  // Save to persistent local list immediately
+  saveSubmittedJob(jobName, reviewer, nodes, edges);
+
+  // POST to ETL API — creates the job record then opens the GitHub PR
+  var payload = {
+    name: jobName,
+    nodes: nodes,
+    edges: edges,
+    reviewer: reviewer,
+    note: note
+  };
+
+  fetch('/api/etl/flink/submit-canvas', {
+    method: 'POST',
+    headers: {'Content-Type':'application/json'},
+    body: JSON.stringify(payload)
+  })
+  .then(function(r){ return r.json(); })
+  .then(function(data){
+    if(data.pr_url){
+      // Update history entry with real PR URL
+      var jobs = getSubmittedJobs();
+      if(jobs.length){ jobs[0].pr_url = data.pr_url; jobs[0].pr_number = data.pr_number; }
+      try { localStorage.setItem(LS_SUBMITTED, JSON.stringify(jobs)); } catch(e){}
+      toast('PR created: ' + data.pr_url);
+      // Open PR in new tab
+      window.open(data.pr_url, '_blank');
+    } else {
+      toast(data.detail || 'Submitted (no PR URL returned)');
+    }
+  })
+  .catch(function(err){
+    console.warn('ETL API submit failed (canvas-only mode):', err);
+    toast('Submitted for review (offline mode — no PR created)');
+  })
+  .finally(function(){
+    if(btn){ btn.disabled=false; btn.textContent='Submit'; }
+  });
+
+  // Reset canvas immediately regardless of API result
+  historyLog.unshift({time:new Date().toLocaleString(),ev:'Submitted for review — reviewer: '+reviewer,user:'you',type:'submit'});
+  nodes=[]; edges=[]; selNode=null; nodeSeq={}; undoStack=[];
+  jobState='Draft';
+  document.getElementById('job-name').value='new_pipeline';
+  document.getElementById('job-state-chip').className='chip draft';
+  document.getElementById('job-state-chip').textContent='Draft';
   syncNames();
-  toast('Submitted — state: In review'); showPage('canvas');
+  deselect();
+  try { localStorage.removeItem(LS_KEY); } catch(e){}
+  renderCanvas();
+  showPage('canvas');
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -1934,10 +2037,40 @@ function saveSettingsModal(){
 // ═══════════════════════════════════════════════════════════════
 function buildHistory(){
   var el=document.getElementById('hist-list'); if(!el) return;
+  var html='';
+
+  // ── Submitted pipelines (persistent across all jobs) ──────────
+  var submitted=getSubmittedJobs();
+  if(submitted.length){
+    html+='<div style="font-size:11px;font-weight:700;color:var(--faint);text-transform:uppercase;letter-spacing:.06em;margin-bottom:8px">Submitted pipelines</div>';
+    html+=submitted.map(function(j){
+      var stateCol=j.state==='In review'?'var(--acc)':j.state==='Approved'?'#6741d9':j.state==='Running'?'var(--ok)':'var(--mute)';
+      return '<div class="hist-row" style="align-items:center">'
+        +'<div style="flex:1">'
+          +'<span class="hist-ev" style="font-size:13px">📤 '+j.name+'</span>'
+          +'<div style="font-size:12px;color:var(--mute);margin-top:2px">'+j.nodeCount+' blocks · '+j.edgeCount+' connections · reviewer: '+j.reviewer+'</div>'
+        +'</div>'
+        +'<div style="text-align:right;flex-shrink:0">'
+          +'<div style="font-size:12px;font-weight:700;color:'+stateCol+'">'+j.state+'</div>'
+          +'<div class="hist-time" style="margin-top:2px">'+j.submittedAt+'</div>'
+        +'</div>'
+      +'</div>';
+    }).join('');
+    if(historyLog.length){
+      html+='<div style="border-top:1px solid var(--line2);margin:10px 0 10px"></div>';
+      html+='<div style="font-size:11px;font-weight:700;color:var(--faint);text-transform:uppercase;letter-spacing:.06em;margin-bottom:8px">Current job activity</div>';
+    }
+  } else {
+    html+='<div style="color:var(--mute);font-size:13px;padding:20px 0 8px">No submitted pipelines yet.</div>';
+  }
+
+  // ── Current job event log ─────────────────────────────────────
   var icons={start:'▶',stop:'⏸',version:'📋',submit:'📤',sp:'💾'};
-  el.innerHTML=historyLog.map(function(h){
+  html+=historyLog.map(function(h){
     return '<div class="hist-row"><div><span class="hist-ev">'+(icons[h.type]||'·')+' '+h.ev+'</span></div><div><div class="hist-time">'+h.time+'</div><div class="hist-time" style="margin-top:2px">'+h.user+'</div></div></div>';
   }).join('');
+
+  el.innerHTML=html;
 }
 function showDiff(){
   var d=document.getElementById('diff-result'); if(!d) return;

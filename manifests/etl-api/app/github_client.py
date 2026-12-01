@@ -1,0 +1,204 @@
+"""
+GitHub PR client — creates a branch, commits pipeline files, opens a PR.
+
+Repo  : johnmillermca/stardatadblabs
+Branch: etl/<job_name>-<timestamp>
+Files committed:
+  pipelines/<job_name>.json        — canvas definition
+  flink/sql/<job_name>.sql         — generated Flink SQL
+  deploy/<job_name>.yaml           — FlinkDeployment manifest
+"""
+from __future__ import annotations
+
+import base64
+import json
+import logging
+import os
+from datetime import datetime
+
+import httpx
+
+log = logging.getLogger(__name__)
+
+GITHUB_API   = "https://api.github.com"
+GITHUB_REPO  = os.getenv("GITHUB_REPO",  "johnmillermca/stardatadblabs")
+GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "")
+GITHUB_BASE_BRANCH = os.getenv("GITHUB_BASE_BRANCH", "main")
+
+
+def _headers() -> dict:
+    return {
+        "Authorization": f"Bearer {GITHUB_TOKEN}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+
+
+def _b64(content: str) -> str:
+    return base64.b64encode(content.encode()).decode()
+
+
+def _flink_deployment_yaml(job_name: str, sql: str) -> str:
+    safe = job_name.lower().replace("_", "-")
+    return f"""apiVersion: flink.apache.org/v1beta1
+kind: FlinkDeployment
+metadata:
+  name: {safe}
+  namespace: flink
+  labels:
+    app: etl-studio
+    pipeline: {safe}
+spec:
+  image: flink:1.19-scala_2.12
+  flinkVersion: v1_19
+  flinkConfiguration:
+    taskmanager.numberOfTaskSlots: "2"
+    execution.checkpointing.interval: 30s
+    state.backend: rocksdb
+    state.checkpoints.dir: s3://xdatatoiceberg1/checkpoints/{safe}
+    high-availability: kubernetes
+    high-availability.storageDir: s3://xdatatoiceberg1/ha/{safe}
+  serviceAccount: flink
+  jobManager:
+    resource:
+      memory: "1024m"
+      cpu: 0.5
+  taskManager:
+    resource:
+      memory: "1024m"
+      cpu: 0.5
+  job:
+    jarURI: local:///opt/flink/lib/flink-sql-runner.jar
+    entryClass: org.apache.flink.table.gateway.rest.SqlGatewayEndpoint
+    args: []
+    parallelism: 1
+    upgradeMode: stateless
+---
+# Generated Flink SQL embedded as ConfigMap
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {safe}-sql
+  namespace: flink
+data:
+  pipeline.sql: |
+{chr(10).join("    " + line for line in sql.splitlines())}
+"""
+
+
+async def create_pipeline_pr(
+    job_name: str,
+    reviewer: str,
+    nodes: list,
+    edges: list,
+    generated_sql: str,
+    note: str = "",
+) -> dict:
+    """
+    Create a GitHub PR with the pipeline files.
+    Returns {"pr_url": str, "branch": str, "pr_number": int}
+    """
+    if not GITHUB_TOKEN:
+        raise ValueError("GITHUB_TOKEN env var not set")
+
+    ts = datetime.utcnow().strftime("%Y%m%d-%H%M%S")
+    branch = f"etl/{job_name.lower().replace('_','-')}-{ts}"
+    safe_name = job_name.lower().replace(" ", "_")
+
+    # Files to commit
+    files = {
+        f"pipelines/{safe_name}.json": json.dumps({
+            "name": job_name,
+            "nodes": nodes,
+            "edges": edges,
+            "submitted_at": ts,
+            "reviewer": reviewer,
+        }, indent=2),
+        f"flink/sql/{safe_name}.sql": generated_sql,
+        f"deploy/{safe_name.replace('_','-')}.yaml": _flink_deployment_yaml(job_name, generated_sql),
+    }
+
+    async with httpx.AsyncClient(timeout=30) as client:
+
+        # 1. Get base branch SHA
+        r = await client.get(
+            f"{GITHUB_API}/repos/{GITHUB_REPO}/git/ref/heads/{GITHUB_BASE_BRANCH}",
+            headers=_headers(),
+        )
+        r.raise_for_status()
+        base_sha = r.json()["object"]["sha"]
+        log.info("Base branch %s SHA: %s", GITHUB_BASE_BRANCH, base_sha)
+
+        # 2. Create new branch
+        r = await client.post(
+            f"{GITHUB_API}/repos/{GITHUB_REPO}/git/refs",
+            headers=_headers(),
+            json={"ref": f"refs/heads/{branch}", "sha": base_sha},
+        )
+        r.raise_for_status()
+        log.info("Created branch: %s", branch)
+
+        # 3. Commit each file
+        for path, content in files.items():
+            # Check if file exists (to get its SHA for update)
+            existing_sha = None
+            check = await client.get(
+                f"{GITHUB_API}/repos/{GITHUB_REPO}/contents/{path}",
+                headers=_headers(),
+                params={"ref": branch},
+            )
+            if check.status_code == 200:
+                existing_sha = check.json().get("sha")
+
+            payload: dict = {
+                "message": f"etl: add {path} for pipeline {job_name}",
+                "content": _b64(content),
+                "branch": branch,
+            }
+            if existing_sha:
+                payload["sha"] = existing_sha
+
+            r = await client.put(
+                f"{GITHUB_API}/repos/{GITHUB_REPO}/contents/{path}",
+                headers=_headers(),
+                json=payload,
+            )
+            r.raise_for_status()
+            log.info("Committed: %s", path)
+
+        # 4. Open PR
+        pr_body = (
+            f"## Flink ETL Pipeline: `{job_name}`\n\n"
+            f"{note or 'Auto-generated by StarData ETL Studio.'}\n\n"
+            f"**Reviewer:** {reviewer}\n"
+            f"**Submitted:** {ts} UTC\n"
+            f"**Blocks:** {len(nodes)}  **Connections:** {len(edges)}\n\n"
+            f"### Files\n"
+            f"- `pipelines/{safe_name}.json` — canvas definition\n"
+            f"- `flink/sql/{safe_name}.sql` — generated Flink SQL\n"
+            f"- `deploy/{safe_name.replace('_','-')}.yaml` — FlinkDeployment YAML\n\n"
+            f"### Next steps\n"
+            f"1. Review the SQL and FlinkDeployment YAML\n"
+            f"2. Approve and merge → ArgoCD deploys the job to the `flink` namespace\n"
+            f"3. Data flows to `ODS_CACHING.{safe_name}`\n"
+        )
+        r = await client.post(
+            f"{GITHUB_API}/repos/{GITHUB_REPO}/pulls",
+            headers=_headers(),
+            json={
+                "title": f"etl: {job_name} pipeline",
+                "body": pr_body,
+                "head": branch,
+                "base": GITHUB_BASE_BRANCH,
+                "draft": False,
+            },
+        )
+        r.raise_for_status()
+        pr = r.json()
+        log.info("PR created: %s", pr["html_url"])
+
+        return {
+            "pr_url":    pr["html_url"],
+            "pr_number": pr["number"],
+            "branch":    branch,
+        }

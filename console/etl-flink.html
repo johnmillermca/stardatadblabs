@@ -75,9 +75,9 @@ main{overflow:hidden;display:flex;flex-direction:column;height:100vh}
 /* CANVAS AREA */
 .cv-area{flex:1;position:relative;overflow:hidden;background:var(--bg);background-image:radial-gradient(#c8cdd6 1px,transparent 1px);background-size:18px 18px;cursor:default}
 .cv-area.connecting{cursor:crosshair}
-.edge-svg{position:absolute;inset:0;pointer-events:none;overflow:visible;z-index:1}
+.edge-svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:hidden;z-index:1}
 /* NODES */
-.cnode{position:absolute;min-width:148px;background:#fff;border:1.5px solid #c4ccd8;border-radius:8px;cursor:pointer;user-select:none;box-shadow:0 2px 8px rgba(0,0,0,.07);z-index:10;transition:box-shadow .1s,border-color .1s}
+.cnode{position:absolute;min-width:148px;max-width:220px;width:fit-content;background:#fff;border:1.5px solid #c4ccd8;border-radius:8px;cursor:pointer;user-select:none;box-shadow:0 2px 8px rgba(0,0,0,.07);z-index:10;transition:box-shadow .1s,border-color .1s}
 .cnode:hover{box-shadow:0 4px 14px rgba(0,0,0,.13)}
 .cnode.sel{border-color:var(--acc);box-shadow:0 0 0 3px rgba(59,91,219,.18)}
 .cn-bar{width:4px;min-height:52px;border-radius:6px 0 0 6px;position:absolute;left:0;top:0;bottom:0}
@@ -107,8 +107,8 @@ main{overflow:hidden;display:flex;flex-direction:column;height:100vh}
 .fh{color:var(--faint);font-size:11.5px;margin-top:2px}
 .inp{box-sizing:border-box;width:100%;border:1px solid var(--line);border-radius:6px;padding:5px 8px;font:inherit;font-size:13px}
 .inp:focus{outline:2px solid var(--acc);outline-offset:1px;border-color:var(--acc)}
-.sel{box-sizing:border-box;width:100%;border:1px solid var(--line);border-radius:6px;padding:5px 8px;font:inherit;font-size:13px;cursor:pointer;background:#fff}
-.sel:focus{outline:2px solid var(--acc)}
+.sel:not(.cnode){box-sizing:border-box;width:100%;border:1px solid var(--line);border-radius:6px;padding:5px 8px;font:inherit;font-size:13px;cursor:pointer;background:#fff}
+.sel:not(.cnode):focus{outline:2px solid var(--acc)}
 .textarea{box-sizing:border-box;width:100%;border:1px solid var(--line);border-radius:6px;padding:6px 8px;font-family:var(--mono);font-size:12px;resize:vertical;min-height:62px}
 .textarea:focus{outline:2px solid var(--acc)}
 /* radio cards */
@@ -1190,11 +1190,6 @@ function canvasDragMove(e){
     if(el){el.style.left=nn.x+'px'; el.style.top=nn.y+'px';}
     renderEdges();
   }
-  if(_connectFrom){
-    var cv2=document.getElementById('cv'); var r2=cv2.getBoundingClientRect();
-    _mousePos={x:e.clientX-r2.left, y:e.clientY-r2.top};
-    renderEdges();
-  }
 }
 function canvasDragEnd(e){_dragging=null;}
 function canvasClick(e){
@@ -1208,6 +1203,15 @@ function canvasClick(e){
 // CONNECT NODES
 // ═══════════════════════════════════════════════════════════════
 var _connectFrom=null, _mousePos=null;
+document.addEventListener('mousemove', function(e){
+  if(_connectFrom){
+    var cv=document.getElementById('cv'); var r=cv.getBoundingClientRect();
+    var x=Math.min(Math.max(0,e.clientX-r.left),r.width);
+    var y=Math.min(Math.max(0,e.clientY-r.top),r.height);
+    _mousePos={x:x, y:y};
+    renderEdges();
+  }
+});
 function portClick(id, role){
   if(role==='out'){
     _connectFrom=id; _mousePos=null;
