@@ -1,7 +1,7 @@
 """
 Flink SQL Gateway REST client.
 Service: flinksql-gateway.flink.svc.cluster.local:8083
-API version: v3 (Flink 2.0 SQL Gateway REST API — sessions at /v3/sessions)
+API version: v3 (Flink 1.20 SQL Gateway REST API — sessions at /v3/sessions)
 """
 from __future__ import annotations
 

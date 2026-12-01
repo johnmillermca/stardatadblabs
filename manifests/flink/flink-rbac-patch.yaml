@@ -1,0 +1,43 @@
+# =============================================================================
+# Flink RBAC supplement — grants the flink ServiceAccount read access to
+# Services in the flink namespace.
+#
+# The Flink K8s Operator creates a base Role (name: flink) with pods +
+# configmaps only.  The KubernetesClusterDescriptor (used by the SQL Gateway
+# sidecar to route jobs to the session cluster) calls:
+#   KubeClient.getService("flinksql-cluster-rest")
+# which requires services/get.  Without it, every INSERT submitted through
+# the gateway throws KubernetesClientException and job submission silently fails.
+# =============================================================================
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: flink-services-reader
+  namespace: flink
+  labels:
+    app.kubernetes.io/name: flink-kubernetes-operator
+    argocd.argoproj.io/instance: flink-operator
+rules:
+  - apiGroups: [""]
+    resources: ["services", "endpoints"]
+    verbs: ["get", "list", "watch"]
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: flink-services-reader-binding
+  namespace: flink
+  labels:
+    app.kubernetes.io/name: flink-kubernetes-operator
+    argocd.argoproj.io/instance: flink-operator
+subjects:
+  - kind: ServiceAccount
+    name: flink
+    namespace: flink
+roleRef:
+  kind: Role
+  name: flink-services-reader
+  apiGroup: rbac.authorization.k8s.io

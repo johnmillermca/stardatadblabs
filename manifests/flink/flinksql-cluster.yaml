@@ -1,15 +1,16 @@
 # =============================================================================
 # Apache Flink SQL Cluster — Session Mode (FlinkDeployment)
 # Namespace   : flink
-# Flink ver   : 2.0.0  (latest Apache Flink with native FlinkSQL Gateway)
+# Flink ver   : 1.20.1  (LTS — full CDC 3.7.0-1.20 + Kafka + Doris connectors)
 # Topology    : 1 JobManager + 3 TaskManagers (1 per worker5/6/7)
-# Kafka conn  : Flink Kafka connector 2.0.0 → strimzi-kafka cluster in prod
+# Kafka conn  : Flink Kafka connector 3.4.0-1.20 → strimzi-kafka cluster in prod
 #
 # FlinkSQL Gateway is exposed as a ClusterIP service on port 8083.
 # Use kubectl port-forward or an Ingress to reach the Gateway REST API.
 #
 # Storage     : local-path PVC per TaskManager for RocksDB state backend
 # HA          : Kubernetes HA provider (ConfigMap-based)
+# Connectors  : oracle-cdc, postgres-cdc, mongodb, kafka, doris (all in /opt/flink/lib)
 # =============================================================================
 
 ---
@@ -20,13 +21,12 @@ metadata:
   namespace: flink
 spec:
   # ── Flink image ─────────────────────────────────────────────────────────────
-  # Apache Flink 2.0.0 — custom image with flink-sql-connector-kafka-2.0.0.jar bundled.
-  # The Flink K8s Operator 1.16.1 injects ENABLE_BUILT_IN_PLUGINS=flink-sql-connector-kafka-2.0.0.jar;
-  # docker-entrypoint.sh requires the jar at /opt/flink/opt/ — it is absent from the base image.
-  image: 192.168.1.50:30500/apache/flink:2.0.0-java17-kafka
+  # Custom image: apache/flink:1.20.1-java17 + all connectors in /opt/flink/lib/
+  # Build: docker/flink-cdc/Dockerfile  (oracle-cdc, postgres-cdc, mongodb, kafka, doris)
+  image: 192.168.1.50:30500/apache/flink:1.20.1-java17-cdc
   imagePullPolicy: IfNotPresent
 
-  flinkVersion: v2_0
+  flinkVersion: v1_20
 
   # ── Flink configuration ──────────────────────────────────────────────────────
   flinkConfiguration:
@@ -118,7 +118,7 @@ spec:
           # flink-main-container only.  We share that volume explicitly here and
           # also pass the required address option on the command line as a fallback.
           - name: sql-gateway
-            image: 192.168.1.50:30500/apache/flink:2.0.0-java17-kafka
+            image: 192.168.1.50:30500/apache/flink:1.20.1-java17-cdc
             imagePullPolicy: IfNotPresent
             command:
               - /bin/bash
