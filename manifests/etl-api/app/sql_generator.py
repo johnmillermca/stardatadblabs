@@ -84,6 +84,12 @@ def oracle_cdc_source_ddl(
     # database-name must be the CDB name (XE), not the PDB (XEPDB1).
     # Debezium LogMiner requires a CDB root connection; ORA-65040 fires otherwise.
     # schema-name is qualified as PDB.SCHEMA so Debezium can locate the table.
+    #
+    # Schema history: use filesystem (JM PVC at /opt/flink/ha) instead of Kafka.
+    # Kafka-based history requires the topic to be pre-populated from a prior
+    # successful snapshot. With filesystem history Debezium writes/reads the DDL
+    # directly from disk — no Kafka topic dependency, no "topic missing" failure.
+    history_path = f"file:///opt/flink/ha/debezium-history-oracle-{table_name.lower()}"
     return f"""CREATE TABLE IF NOT EXISTS `{src_id}` (
 {col_defs}
 ) WITH (
@@ -93,12 +99,14 @@ def oracle_cdc_source_ddl(
   'username'           = '{ORACLE_USER}',
   'password'           = '{ORACLE_PASS}',
   'database-name'      = '{ORACLE_CDB}',
-  'schema-name'        = '{ORACLE_PDB}.CACHE_TESTING',
+  'schema-name'        = 'CACHE_TESTING',
   'table-name'         = '{table_name}',
   'scan.startup.mode'  = '{startup_mode}',
-  'debezium.log.mining.strategy'            = 'online_catalog',
-  'debezium.database.history.kafka.bootstrap.servers' = 'strimzi-kafka-kafka-bootstrap.prod.svc.cluster.local:9092',
-  'debezium.database.history.kafka.topic'   = 'schema-history.oracle.{table_name.lower()}'
+  'debezium.log.mining.strategy'                     = 'online_catalog',
+  'debezium.database.history'                        = 'io.debezium.relational.history.FileDatabaseHistory',
+  'debezium.database.history.file.filename'          = '{history_path}',
+  'debezium.database.history.skip.unparseable.ddl'   = 'true',
+  'debezium.database.history.store.only.monitored.tables.ddl' = 'true'
 );"""
 
 
@@ -226,6 +234,10 @@ def generate_cdc_sql(
     table_sqls: dict[str, list[str]] = {}
 
     enable_delete = change_mode == "upsert"
+
+    # Enable checkpointing so Doris stream load commits periodically.
+    # Without this, Doris buffers rows in memory but never commits them to storage.
+    all_statements.append("SET 'execution.checkpointing.interval' = '30s';")
 
     for table in tables:
         cols = columns_map.get(table, [])
