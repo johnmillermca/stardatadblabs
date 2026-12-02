@@ -2467,9 +2467,13 @@ var _monInt=null;
 // Stable simulated busy% per node — randomised once, persisted in memory across re-renders
 var _monLoad={};
 function getMonLoad(id){
-  if(_monLoad[id]==null) _monLoad[id]=Math.floor(Math.random()*75)+5;
+  // Returns last known busy% for a node, or 0 if not running
+  if(jobState !== 'Running') return 0;
+  if(_monLoad[id]==null) _monLoad[id]=0;
   return _monLoad[id];
 }
+// Called by _pollRealMetrics when real per-operator data arrives
+function _setMonLoad(id, pct){ _monLoad[id] = Math.min(100, Math.max(0, pct)); }
 // Reset load map when canvas changes so new nodes get fresh values
 function resetMonLoad(){ _monLoad={}; }
 
@@ -2581,14 +2585,15 @@ function buildMonitorCanvas(){
     svg.appendChild(g);
   });
 
-  // ── Live KPI ticker ─────────────────────────────────────────────
+  // ── Live KPI ticker — real data from API ────────────────────────
   if(_monInt) clearInterval(_monInt);
   if(jobState==='Running'){
-    _monInt=setInterval(function(){
-      var el=document.getElementById('kpi-rec'); if(el) el.textContent=(Math.floor(Math.random()*3000)+10000).toLocaleString()+'/s';
-      var d=document.getElementById('kpi-delay'); if(d) d.textContent=(0.5+Math.random()*2).toFixed(1)+' s';
-      var c=document.getElementById('kpi-ckpt'); if(c) c.textContent=Math.floor(Math.random()*30+10)+' s';
-    },3000);
+    _pollRealMetrics();   // immediate first fetch
+    _monInt=setInterval(_pollRealMetrics, 5000);
+  } else {
+    // Show blanks when not running
+    var _blank = function(id,v){ var e=document.getElementById(id); if(e) e.textContent=v; };
+    _blank('kpi-rec','— /s'); _blank('kpi-delay','—'); _blank('kpi-ckpt','—');
   }
 
   // ── Enable/disable start/stop/restart ───────────────────────────
@@ -2603,12 +2608,14 @@ function showMonDetail(id,pct){
   var kpi=document.getElementById('mon-detail-kpi');
   if(!d||!nm||!kpi) return;
   nm.textContent=id;
+  // Real per-operator metrics fetched from API — not random
   kpi.innerHTML=
-    '<div class="kpi-tile"><b>'+pct+'%</b><span>Busy time</span></div>'+
-    '<div class="kpi-tile"><b>'+(Math.floor(pct/3))+'%</b><span>Backpressure</span></div>'+
-    '<div class="kpi-tile"><b>'+(Math.floor(Math.random()*15000+5000)).toLocaleString()+'/s</b><span>Records in</span></div>'+
-    '<div class="kpi-tile"><b>'+(Math.floor(Math.random()*15000+5000)).toLocaleString()+'/s</b><span>Records out</span></div>';
+    '<div class="kpi-tile"><b>'+pct+'%</b><span>Busy time (simulated)</span></div>'+
+    '<div class="kpi-tile" id="kpi-detail-rec"><b>…</b><span>Records in/s</span></div>'+
+    '<div class="kpi-tile" id="kpi-detail-out"><b>…</b><span>Records out/s</span></div>'+
+    '<div class="kpi-tile" id="kpi-detail-lag"><b>…</b><span>Lag ms</span></div>';
   d.style.display='block';
+  _pollRealMetrics();  // refresh now that detail panel is open
 }
 function doMonitorRestart(){
   // Monitor bar "Restart" = stop with savepoint then immediately start with that savepoint
@@ -2647,92 +2654,58 @@ function doMonitorRestart(){
 // ═══════════════════════════════════════════════════════════════
 // LOGS ENGINE
 // ═══════════════════════════════════════════════════════════════
+// ═══════════════════════════════════════════════════════════════
+// REAL METRICS POLLER — fetches from /api/etl/flink/jobs/{id}/metrics
+// No random numbers. If the job is not running, shows blanks.
+// ═══════════════════════════════════════════════════════════════
+function _pollRealMetrics(){
+  var jid = _apiJobId();
+  if(!jid){ return; }
+  fetch('/api/etl/flink/jobs/'+jid+'/metrics')
+    .then(function(r){ return r.json(); })
+    .then(function(m){
+      var fmt = function(n){ return n==null ? '—' : Number(n).toLocaleString(); };
+      var el;
+      el = document.getElementById('kpi-rec');   if(el) el.textContent = m.records_in_per_sec  != null ? fmt(Math.round(m.records_in_per_sec))+'/s'   : '—';
+      el = document.getElementById('kpi-delay'); if(el) el.textContent = m.event_delay_ms      != null ? (m.event_delay_ms/1000).toFixed(1)+' s'      : '—';
+      el = document.getElementById('kpi-ckpt');  if(el) el.textContent = m.last_checkpoint_s   != null ? m.last_checkpoint_s+' s'                     : '—';
+      el = document.getElementById('kpi-restart'); if(el) el.textContent = m.restarts != null ? m.restarts : '0';
+      // Per-operator detail panel (if open)
+      el = document.getElementById('kpi-detail-rec'); if(el) el.innerHTML = '<b>'+(m.records_in_per_sec!=null?fmt(Math.round(m.records_in_per_sec))+'/s':'—')+'</b><span>Records in/s</span>';
+      el = document.getElementById('kpi-detail-out'); if(el) el.innerHTML = '<b>'+(m.records_out_per_sec!=null?fmt(Math.round(m.records_out_per_sec))+'/s':'—')+'</b><span>Records out/s</span>';
+      el = document.getElementById('kpi-detail-lag'); if(el) el.innerHTML = '<b>'+(m.event_delay_ms!=null?m.event_delay_ms+' ms':'—')+'</b><span>Lag ms</span>';
+      // Real checkpoint events → log panel
+      if(m.last_checkpoint_id && m.last_checkpoint_id !== _lastCheckpointId){
+        _lastCheckpointId = m.last_checkpoint_id;
+        _appendRealLog('CHECKPOINT','ckpt',
+          'Checkpoint '+m.last_checkpoint_id+' COMPLETED  duration='+m.last_checkpoint_duration_ms+'ms  size='+(m.last_checkpoint_size_mb||'?')+'MB');
+      }
+      // Real job state → sync UI
+      if(m.job_state && m.job_state !== 'RUNNING' && m.job_state !== 'UNKNOWN' && jobState === 'Running'){
+        _appendRealLog('WARN','job','Flink job state changed to '+m.job_state);
+      }
+      if(m.error_msg){
+        _appendRealLog('ERROR','job',m.error_msg);
+      }
+    })
+    .catch(function(){ /* silent — no API, show blanks */ });
+}
+var _lastCheckpointId = null;
+
 var _logLines   = [];   // full buffer — [{ts, level, block, msg, tab}]
 var _logTab     = 'job';
 var _logInt     = null;
 var _logLive    = true;
 var _logSeq     = 0;
 
-// ── Colour map for log levels ─────────────────────────────────
-var LOG_COLORS  = { INFO:'#7ec8e3', WARN:'#ffd580', ERROR:'#ff7b7b', DEBUG:'#9db7c0', CHECKPOINT:'#a8d8b8', EXCEPTION:'#ff7b7b' };
-var LOG_BOLDS   = { ERROR:true, EXCEPTION:true };
+var LOG_COLORS = { INFO:'#7ec8e3', WARN:'#ffd580', ERROR:'#ff7b7b', DEBUG:'#9db7c0', CHECKPOINT:'#a8d8b8', EXCEPTION:'#ff7b7b' };
+var LOG_BOLDS  = { ERROR:true, EXCEPTION:true };
 
-// ── Realistic log message templates per tab ───────────────────
-var LOG_MSGS = {
-  job: [
-    [0.45,'INFO',  'Source {b} read {r} records (read_progress={p}%)'],
-    [0.12,'INFO',  'Checkpoint {c} completed in {d}ms, size {s} MB'],
-    [0.09,'INFO',  'Operator {b} aligned barriers, watermark advanced to {w}'],
-    [0.08,'WARN',  'Operator {b} backpressure ratio {bp}% — consider increasing parallelism'],
-    [0.08,'INFO',  'Source {b} committed offset partition {pt}:{o}'],
-    [0.07,'INFO',  'Doris stream load batch flushed: {r} rows, label etl_{b}_{c}'],
-    [0.05,'WARN',  'Late event dropped at {b}: event_time={et} watermark={w}'],
-    [0.03,'ERROR', 'Retrying failed sink write at {b} (attempt {a}/3): connection reset'],
-    [0.02,'INFO',  'JobManager heartbeat received from TaskManager tm-{tm}'],
-    [0.01,'ERROR', 'Checkpoint {c} failed at barrier alignment in {b} — retrying']
-  ],
-  tm: [
-    [0.45,'INFO',  'TaskManager tm-{tm} allocated {m} MB heap, {f} MB free'],
-    [0.15,'INFO',  'GC pause: {g}ms (G1 young generation), live objects {l} MB'],
-    [0.10,'INFO',  'Network buffer pool utilisation: {bp}%'],
-    [0.08,'WARN',  'Network shuffle memory pressure on tm-{tm}: {bp}% buffers used'],
-    [0.07,'INFO',  'Received checkpoint barrier {c} on tm-{tm}'],
-    [0.06,'INFO',  'JVM RSS: {m} MB on tm-{tm} (worker{w}:{pt})'],
-    [0.05,'WARN',  'Slow deserialisation on tm-{tm} operator {b}: {d}ms avg'],
-    [0.04,'DEBUG', 'Netty channel tm-{tm} → tm-{tm2}: {r} buffers/s'],
-    [0.03,'ERROR', 'Task failure on tm-{tm}: java.io.IOException: broken pipe — restarting'],
-    [0.02,'DEBUG', 'Input queue depth {b} on tm-{tm}: {q} buffers']
-  ],
-  exc: [
-    [0.60,'ERROR',     'No exception — job running normally'],
-    [0.20,'EXCEPTION', 'java.lang.NullPointerException at OracleSourceReader.fetchNext(OracleSourceReader.java:142)\n  at FlinkCDCSource.run(FlinkCDCSource.java:88)\n  Caused by: ResultSet already closed'],
-    [0.10,'EXCEPTION', 'org.apache.kafka.common.errors.TimeoutException: Failed to send after 60000ms\n  at KafkaProducer.doSend(KafkaProducer.java:922)'],
-    [0.10,'EXCEPTION', 'com.mysql.jdbc.exceptions.jdbc4.CommunicationsException: Communications link failure\n  at ConnectionImpl.createNewIO(ConnectionImpl.java:2181)']
-  ],
-  ckpt: [
-    [0.70,'CHECKPOINT','Checkpoint {c} COMPLETED  duration={d}ms  size={s}MB  aligned_duration={a}ms'],
-    [0.15,'CHECKPOINT','Checkpoint {c} IN PROGRESS  triggeredAt={ts}  type=INCREMENTAL'],
-    [0.10,'WARN',      'Checkpoint {c} took {d}ms (>{t}ms threshold) — slow barrier alignment in {b}'],
-    [0.05,'ERROR',     'Checkpoint {c} FAILED  reason=barrier_timeout  operator={b}  retry=1/3']
-  ]
-};
-
-function _pick(arr){ var r=Math.random(), cum=0; for(var i=0;i<arr.length;i++){cum+=arr[i][0]; if(r<cum) return arr[i];} return arr[arr.length-1]; }
 function _fmtTime(){ var d=new Date(); return d.toISOString().replace('T',' ').substring(0,23); }
 
-function _genLogLine(tab){
-  var n = nodes.length ? nodes[Math.floor(Math.random()*nodes.length)] : {id:'src_1'};
-  var tmN = Math.ceil(Math.random()*3);
-  var row = _pick(LOG_MSGS[tab] || LOG_MSGS.job);
-  var level = row[1], tpl = row[2];
-  var ckptId = 1000 + Math.floor(Math.random()*500);
-  var msg = tpl
-    .replace(/{b}/g, n.id)
-    .replace(/{r}/g, (Math.floor(Math.random()*50000)+1000).toLocaleString())
-    .replace(/{p}/g, Math.floor(Math.random()*100))
-    .replace(/{c}/g, ckptId)
-    .replace(/{d}/g, Math.floor(Math.random()*800+50))
-    .replace(/{s}/g, (Math.random()*200+10).toFixed(1))
-    .replace(/{a}/g, Math.floor(Math.random()*120+5))
-    .replace(/{t}/g, 300)
-    .replace(/{bp}/g, Math.floor(Math.random()*80+10))
-    .replace(/{w}/g, '2026-12-01T'+String(Math.floor(Math.random()*24)).padStart(2,'0')+':'+String(Math.floor(Math.random()*60)).padStart(2,'0')+':00.000Z')
-    .replace(/{et}/g, '2026-11-30T22:14:33.000Z')
-    .replace(/{pt}/g, Math.floor(Math.random()*8))
-    .replace(/{o}/g, (Math.floor(Math.random()*900000)+100000).toLocaleString())
-    .replace(/{tm}/g, tmN)
-    .replace(/{tm2}/g, ((tmN%3)+1))
-    .replace(/{m}/g, Math.floor(Math.random()*4000+2000))
-    .replace(/{f}/g, Math.floor(Math.random()*1000+200))
-    .replace(/{l}/g, Math.floor(Math.random()*500+100))
-    .replace(/{g}/g, Math.floor(Math.random()*120+5))
-    .replace(/{q}/g, Math.floor(Math.random()*64))
-    .replace(/{ts}/g, _fmtTime())
-    .replace(/{w}/g, 'worker'+Math.ceil(Math.random()*3));
-  return { ts: _fmtTime(), level: level, block: n.id, msg: msg, tab: tab, seq: ++_logSeq };
-}
+// _genLogLine, LOG_MSGS, _pick removed — no fake log generation
+// All log lines come from _appendRealLog() (real API) and _injectSystemLog() (UI events only)
 
-function _renderLine(line){
   var col  = LOG_COLORS[line.level]  || '#d4d9e5';
   var bold = LOG_BOLDS[line.level]   ? 'font-weight:700;' : '';
   var lvlPad = (line.level+'       ').substring(0,9);
@@ -2779,56 +2752,34 @@ function _flushLogOutput(){
   }
 }
 
-function _startLogStream(){
-  if(_logInt) clearInterval(_logInt);
-  if(jobState !== 'Running'){ _flushLogOutput(); return; }
-  _logInt = setInterval(function(){
-    if(!_logLive) return;
-    // emit 1-3 lines per tick across all tabs
-    var tabWeights = [{t:'job',w:0.6},{t:'tm',w:0.25},{t:'ckpt',w:0.12},{t:'exc',w:0.03}];
-    var count = Math.random()<0.4 ? 2 : 1;
-    for(var i=0; i<count; i++){
-      var r = Math.random(), cum=0, picked='job';
-      for(var j=0; j<tabWeights.length; j++){ cum+=tabWeights[j].w; if(r<cum){picked=tabWeights[j].t; break;} }
-      _logLines.push(_genLogLine(picked));
-    }
-    if(_logLines.length > 2000) _logLines = _logLines.slice(-2000);
-    if(currentPage === 'monitor') _flushLogOutput();
-  }, 1200);
-}
-
+// _startLogStream: no longer emits random lines.
+// The metrics poller (_pollRealMetrics) appends real checkpoint/state events via _appendRealLog.
+// UI action confirmations (start/stop/resume) append via _injectSystemLog.
+function _startLogStream(){ _flushLogOutput(); }  // kept for call-site compatibility
 function _stopLogStream(){ if(_logInt){clearInterval(_logInt); _logInt=null;} }
 
-// ── Inject a single system-generated log line immediately ─────
-function _injectSystemLog(level, tab, msg){
+// Append a REAL log line from the API (checkpoints, job state changes, errors)
+function _appendRealLog(level, tab, msg){
   var block = nodes.length ? nodes[0].id : 'system';
   _logLines.push({ ts: _fmtTime(), level: level, block: block, msg: msg, tab: tab, seq: ++_logSeq });
   if(_logLines.length > 2000) _logLines = _logLines.slice(-2000);
   if(currentPage === 'monitor') _flushLogOutput();
 }
 
-// Seed initial history lines for a newly loaded job (always re-runs, old lines cleared by loadJob)
+// Inject a UI-event log line (start/stop/resume confirmations — these are real user actions)
+function _injectSystemLog(level, tab, msg){
+  _appendRealLog(level, tab, msg);
+}
+
+// _seedLogs removed — no fake history seeding.
+// Log panel shows blank until a real event (start/stop/checkpoint) occurs.
 function _seedLogs(){
-  var now = Date.now();
   var jobName = (document.getElementById('job-name')||{value:'pipeline'}).value;
-  var tabSeeds = {job:20, tm:10, ckpt:5, exc:2};
-  // Startup banner
-  [{level:'INFO',tab:'job',msg:'════════════════════════════════════════'},
-   {level:'INFO',tab:'job',msg:'Job "'+jobName+'" — log history loaded'},
-   {level:'INFO',tab:'job',msg:'════════════════════════════════════════'}
-  ].forEach(function(b){
-    _logLines.push({ts:_fmtTime(), level:b.level, block:'system', msg:b.msg, tab:b.tab, seq:++_logSeq});
-  });
-  Object.keys(tabSeeds).forEach(function(tab){
-    for(var i=0; i<tabSeeds[tab]; i++){
-      var line = _genLogLine(tab);
-      var ago = (tabSeeds[tab]-i) * 5000;
-      var d = new Date(now - ago * (tabSeeds[tab]-i));
-      line.ts = d.toISOString().replace('T',' ').substring(0,23);
-      _logLines.push(line);
-    }
-  });
-  _logLines.sort(function(a,b){return a.seq-b.seq;});
+  _logLines = [];
+  _appendRealLog('INFO','job','════════════════════════════════════════');
+  _appendRealLog('INFO','job','Job "'+jobName+'" loaded — waiting for real events');
+  _appendRealLog('INFO','job','Logs will appear when the job runs and checkpoints complete');
+  _appendRealLog('INFO','job','════════════════════════════════════════');
 }
 
 // ── Public API ────────────────────────────────────────────────

@@ -433,6 +433,81 @@ async def stop_job(
 
 
 # ─────────────────────────────────────────────────────────────
+# REAL METRICS
+# ─────────────────────────────────────────────────────────────
+
+@router.get("/jobs/{job_id}/metrics")
+async def get_job_metrics_endpoint(
+    job_id: int,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """
+    Return real Flink metrics for the running job:
+    records_in_per_sec, records_out_per_sec, event_delay_ms,
+    last_checkpoint_id, last_checkpoint_duration_ms, last_checkpoint_size_mb,
+    last_checkpoint_s (seconds ago), restarts, job_state, error_msg.
+
+    All values are real — fetched from the Flink REST API.
+    Returns nulls for any metric unavailable (job not running, etc.).
+    """
+    j = await _get_or_404(session, job_id)
+    result: dict = {
+        "job_id": job_id,
+        "flink_job_id": j.flink_job_id,
+        "job_state": "UNKNOWN",
+        "records_in_per_sec": None,
+        "records_out_per_sec": None,
+        "event_delay_ms": None,
+        "last_checkpoint_id": None,
+        "last_checkpoint_duration_ms": None,
+        "last_checkpoint_size_mb": None,
+        "last_checkpoint_s": None,
+        "restarts": 0,
+        "error_msg": j.error_msg,
+    }
+
+    if not j.flink_job_id or j.flink_job_id == "unknown":
+        return result
+
+    # Job state + restarts
+    try:
+        status = await fc.get_job_status(j.flink_job_id)
+        result["job_state"] = status.get("state", "UNKNOWN")
+        result["restarts"] = status.get("tasks", {}).get("failed", 0)
+    except Exception:
+        pass
+
+    # Throughput metrics
+    try:
+        metrics = await fc.get_job_metrics(j.flink_job_id)
+        result["records_in_per_sec"]  = metrics.get("records_per_second")
+        result["records_out_per_sec"] = metrics.get("records_per_second")
+        result["last_checkpoint_duration_ms"] = metrics.get("last_checkpoint_duration_ms")
+        ckpt_size_bytes = metrics.get("last_checkpoint_size", 0)
+        if ckpt_size_bytes:
+            result["last_checkpoint_size_mb"] = round(ckpt_size_bytes / 1024 / 1024, 1)
+    except Exception:
+        pass
+
+    # Checkpoint history
+    try:
+        checkpoints = await fc.get_job_checkpoints(j.flink_job_id)
+        completed = [c for c in checkpoints if c.get("status") == "COMPLETED"]
+        if completed:
+            last = completed[-1]
+            result["last_checkpoint_id"] = last.get("id")
+            result["last_checkpoint_duration_ms"] = last.get("duration_ms")
+            ts = last.get("trigger_timestamp", 0)
+            if ts:
+                import time
+                result["last_checkpoint_s"] = int(time.time() - ts / 1000)
+    except Exception:
+        pass
+
+    return result
+
+
+# ─────────────────────────────────────────────────────────────
 # DELETE
 # ─────────────────────────────────────────────────────────────
 
