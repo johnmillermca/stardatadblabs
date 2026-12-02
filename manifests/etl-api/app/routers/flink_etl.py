@@ -304,13 +304,33 @@ async def start_job(
             savepoint_path = None
         # else: savepoint_path is set; submit_sql_pipeline will inject it
 
-    # Map UI startup_mode names to Flink CDC scan.startup.mode values
-    _CDC_MODE = {
-        "snapshot": "initial",
-        "never":    "never",
-        "resume":   "never",   # savepoint handles position; CDC itself starts at current log
-    }
-    cdc_startup = _CDC_MODE.get(startup_mode, "never")
+    # Map UI startup_mode names to per-connector scan.startup.mode values.
+    # oracle-cdc valid values : initial | snapshot | latest-offset
+    # postgres-cdc valid values: initial | never | latest-offset
+    # mongodb-cdc valid values : initial | latest-offset
+    # "never" is ONLY valid for postgres-cdc; use "latest-offset" for oracle/mongo.
+    src_type = j.src_type  # oracle / postgres / mongodb (from canvas node sub type)
+    # Determine connector type from canvas nodes
+    _src_node = next(
+        (n for n in json.loads(j.canvas_nodes_json or "[]") if n.get("kind") == "src"),
+        {},
+    )
+    _connector = _src_node.get("sub", "oracle")
+
+    if _connector == "postgres":
+        _CDC_MODE = {
+            "snapshot": "initial",
+            "never":    "never",
+            "resume":   "never",
+        }
+    else:
+        # oracle-cdc and mongodb-cdc: map "never"/"resume" → "latest-offset"
+        _CDC_MODE = {
+            "snapshot": "initial",
+            "never":    "latest-offset",
+            "resume":   "latest-offset",
+        }
+    cdc_startup = _CDC_MODE.get(startup_mode, "latest-offset")
 
     # 1. Ensure ODS_CACHING
     try:

@@ -292,10 +292,11 @@ async def get_pipeline(
 # ─────────────────────────────────────────────────────────────
 
 class CdcStartRequest(BaseModel):
-    startup_mode: str = "never"
-    # "never"    — stream from current log position, no snapshot (default; safe for restarts)
-    # "initial"  — full table snapshot then stream
-    # "latest"   — equivalent to "never" for oracle-cdc
+    startup_mode: str = "latest-offset"
+    # "latest-offset" — stream from current log position, no snapshot (default; safe for restarts)
+    #                   valid for oracle-cdc, postgres-cdc, mongodb-cdc
+    # "initial"       — full table snapshot then stream
+    # "never"         — postgres-cdc only: skip snapshot, start at current WAL position
 
 
 @router.post("/pipelines/{pipeline_id}/start", response_model=CdcPipelineOut)

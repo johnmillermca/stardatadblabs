@@ -77,7 +77,7 @@ def oracle_cdc_source_ddl(
     table_name: str,
     columns: list[dict],
     primary_keys: list[str],
-    startup_mode: str = "never",
+    startup_mode: str = "latest-offset",
 ) -> str:
     col_defs = _columns_to_flink_ddl(columns, primary_keys)
     src_id = f"src_oracle_{table_name}"
@@ -225,16 +225,17 @@ def generate_cdc_sql(
     target_prefix: str,
     table_type: str,       # native / iceberg
     change_mode: str,      # upsert / append
-    startup_mode: str = "never",  # scan.startup.mode for all CDC sources in this pipeline
+    startup_mode: str = "latest-offset",  # scan.startup.mode for all CDC sources in this pipeline
 ) -> dict[str, list[str]]:
     """
     Generate all Flink SQL statements for a CDC pipeline.
     Returns {"statements": [...], "table_sqls": {table: [stmts]}}
 
     startup_mode is forwarded to every source connector as scan.startup.mode.
-    Oracle CDC defaults to "never" (stream from current log position) to avoid
-    the DebeziumException caused by a missing Kafka history topic.  Pass "initial"
-    to trigger a full table snapshot first.
+    Oracle CDC valid values: initial | snapshot | latest-offset  (NOT "never").
+    postgres-cdc also accepts "never".  Default "latest-offset" = stream from
+    current log position without snapshot — safe for restarts.
+    Pass "initial" to trigger a full table snapshot first.
     """
     all_statements: list[str] = []
     table_sqls: dict[str, list[str]] = {}
