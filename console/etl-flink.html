@@ -2758,6 +2758,7 @@ function _fmtTime(){ var d=new Date(); return d.toISOString().replace('T',' ').s
 // _genLogLine, LOG_MSGS, _pick removed — no fake log generation
 // All log lines come from _appendRealLog() (real API) and _injectSystemLog() (UI events only)
 
+function _renderLine(line){
   var col  = LOG_COLORS[line.level]  || '#d4d9e5';
   var bold = LOG_BOLDS[line.level]   ? 'font-weight:700;' : '';
   var lvlPad = (line.level+'       ').substring(0,9);
