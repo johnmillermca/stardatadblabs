@@ -350,7 +350,17 @@ async def start_job(
     statements: list[str] = []
     for stmt in sql.split(";"):
         stmt = stmt.strip()
-        if stmt and len(stmt) > 10 and not stmt.startswith("--"):
+        if not stmt or len(stmt) <= 10:
+            continue
+        # Strip leading SQL comment lines (-- ...) then check if real SQL remains.
+        # split(";") produces fragments that may START with comment lines when the
+        # first statement is preceded by a -- header block; stripping those comments
+        # would otherwise lose the entire source DDL CREATE TABLE that follows them.
+        content = "\n".join(
+            line for line in stmt.splitlines()
+            if not line.strip().startswith("--")
+        ).strip()
+        if content and len(content) > 10:
             statements.append(stmt + ";")
 
     j.status = "running"
