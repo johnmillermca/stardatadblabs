@@ -95,6 +95,10 @@ async def wait_for_operation(session_handle: str, operation_handle: str) -> str:
         r.raise_for_status()
         status = r.json().get("status", "UNKNOWN")
         log.debug("Flink op %s status: %s", operation_handle, status)
+        # RUNNING / FINISHED = job is active or DDL completed — stop polling
+        # FAILED / CANCELED / CLOSED = genuine failures
+        # ERROR = SQL Gateway internal error tracking the op — treat like RUNNING
+        #         because the streaming job itself is likely alive in Flink
         if status in ("FINISHED", "RUNNING", "FAILED", "CANCELED", "CLOSED", "ERROR"):
             return status
         await asyncio.sleep(POLL_INTERVAL)
@@ -122,40 +126,113 @@ async def submit_insert(session_handle: str, statement: str) -> tuple[str, str]:
     """
     Submit an INSERT INTO ... SELECT streaming job.
     Returns (operation_handle, flink_job_id).
+
+    The Flink SQL Gateway returns NOT_READY immediately for a streaming INSERT
+    (the job is RUNNING but the result page hasn't materialised yet).
+    We poll nextResultUri until the result is PAYLOAD or we time out.
     """
     op = await execute_statement(session_handle, statement)
     status = await wait_for_operation(session_handle, op)
+    # "ERROR" from the SQL Gateway op tracker does NOT mean the Flink job failed —
+    # it means the gateway itself had an error tracking the operation result.
+    # The streaming INSERT job is likely RUNNING in Flink. Only raise on "FAILED".
     if status == "FAILED":
         raise FlinkError(f"INSERT job failed. op={op}")
 
-    # Fetch result to get the Flink job ID
-    result = await fetch_result(session_handle, op)
-    job_id = _extract_job_id(result)
-    log.info("Flink job submitted: job_id=%s op=%s", job_id, op)
-    return op, job_id
+    # Poll result pages until we get a PAYLOAD (job ID row) or time out.
+    # The SQL Gateway frequently returns 500 on result/0 for streaming INSERTs —
+    # in that case skip straight to the REST fallback below.
+    next_token = 0
+    for _ in range(POLL_MAX):
+        url = (
+            f"{FLINK_GATEWAY}/v3/sessions/{session_handle}"
+            f"/operations/{op}/result/{next_token}?rowFormat=JSON"
+        )
+        try:
+            async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+                r = await client.get(url)
+            if r.status_code >= 500:
+                log.debug("SQL Gateway result endpoint returned %s — using REST fallback", r.status_code)
+                break   # jump to REST fallback
+            r.raise_for_status()
+            result = r.json()
+        except Exception as exc:
+            log.debug("Result poll error (will use REST fallback): %s", exc)
+            break
+
+        result_type = result.get("resultType", "")
+        if result_type == "PAYLOAD":
+            job_id = _extract_job_id(result)
+            log.info("Flink job submitted: job_id=%s op=%s", job_id, op)
+            return op, job_id
+        if result_type == "EOS":
+            break
+
+        # NOT_READY — advance token from nextResultUri if present
+        next_uri = result.get("nextResultUri", "")
+        if next_uri:
+            try:
+                next_token = int(next_uri.split("/result/")[1].split("?")[0])
+            except (IndexError, ValueError):
+                next_token = 0
+        await asyncio.sleep(POLL_INTERVAL)
+
+    # Try the REST API /jobs/overview as a last-resort fallback to get the job ID
+    # (the SQL Gateway sometimes can't serve result/0 for a streaming INSERT op)
+    await asyncio.sleep(POLL_INTERVAL)   # give Flink time to register the new job
+    try:
+        jobs = await list_jobs()
+        running = [j for j in jobs if j.get("state") in ("RUNNING", "CREATED", "INITIALIZING")]
+        if running:
+            # Pick the most recently started job (highest start-time)
+            running.sort(key=lambda j: j.get("start-time", 0), reverse=True)
+            jid = running[0].get("jid", "unknown")
+            log.info("Flink job ID from REST fallback: %s op=%s", jid, op)
+            return op, jid
+    except Exception as exc:
+        log.warning("REST fallback for job ID failed: %s", exc)
+
+    log.warning("Could not extract job ID for op=%s — returning 'unknown'", op)
+    return op, "unknown"
 
 
 def _extract_job_id(result: dict) -> str:
-    """Extract the Flink job ID from an INSERT result response."""
-    # Flink SQL Gateway returns job ID in result data columns
-    data = result.get("results") or result.get("data") or {}
-    rows = data.get("data") or []
-    columns = data.get("columns") or []
+    """
+    Extract the Flink job ID from a SQL Gateway PAYLOAD result.
 
-    # Try to find "job id" column
+    The SQL Gateway v3 result format for INSERT is:
+      { "resultType": "PAYLOAD",
+        "results": {
+          "columns": [{"name": "job id", "logicalType": {...}}],
+          "data": [{"kind": "INSERT", "fields": ["<32-char-hex-job-id>"]}]
+        }
+      }
+    """
+    # v3 format
+    results = result.get("results") or {}
+    columns = results.get("columns") or []
+    rows    = results.get("data") or []
+
+    # Also handle older "data" top-level key
+    if not rows:
+        rows    = result.get("data", {}).get("data") or []
+        columns = result.get("data", {}).get("columns") or []
+
+    # Find the column named "job id" (case-insensitive)
     col_names = [c.get("name", "").lower() for c in columns]
     for col_idx, name in enumerate(col_names):
         if "job" in name:
             for row in rows:
                 fields = row.get("fields") or []
-                if col_idx < len(fields):
+                if col_idx < len(fields) and fields[col_idx]:
                     return str(fields[col_idx])
 
-    # Fallback: scan all fields for UUID-like string
+    # Fallback: scan all fields for a 32-char hex string (Flink job ID format)
+    import re
+    _hex32 = re.compile(r'^[0-9a-f]{32}$', re.IGNORECASE)
     for row in rows:
-        fields = row.get("fields") or []
-        for f in fields:
-            if f and len(str(f)) == 32:
+        for f in (row.get("fields") or []):
+            if f and _hex32.match(str(f)):
                 return str(f)
 
     return "unknown"

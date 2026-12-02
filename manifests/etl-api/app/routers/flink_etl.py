@@ -46,6 +46,7 @@ def _job_out(j: FlinkJob) -> FlinkJobOut:
         canvas_edges=json.loads(j.canvas_edges_json or "[]"),
         generated_sql=j.generated_sql,
         flink_job_id=j.flink_job_id,
+        savepoint_path=j.savepoint_path,
         status=j.status,
         throughput=j.throughput,
         error_msg=j.error_msg,
