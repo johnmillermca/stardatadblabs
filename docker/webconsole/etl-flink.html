@@ -2674,6 +2674,36 @@ function _pollRealMetrics(){
       el = document.getElementById('kpi-detail-rec'); if(el) el.innerHTML = '<b>'+(m.records_in_per_sec!=null?fmt(Math.round(m.records_in_per_sec))+'/s':'—')+'</b><span>Records in/s</span>';
       el = document.getElementById('kpi-detail-out'); if(el) el.innerHTML = '<b>'+(m.records_out_per_sec!=null?fmt(Math.round(m.records_out_per_sec))+'/s':'—')+'</b><span>Records out/s</span>';
       el = document.getElementById('kpi-detail-lag'); if(el) el.innerHTML = '<b>'+(m.event_delay_ms!=null?m.event_delay_ms+' ms':'—')+'</b><span>Lag ms</span>';
+
+      // ── Per-vertex busy% — wired from Flink REST /vertices ──────────
+      // vertex_load: [{id, name, busy_pct, records_in, records_out}, ...]
+      // We match against canvas node IDs by vertex name (Flink uses the
+      // operator name as the vertex name).  Exact match first, then
+      // substring match (vertex names are truncated chain descriptions).
+      if(m.vertex_load && m.vertex_load.length){
+        var needRedraw = false;
+        m.vertex_load.forEach(function(v){
+          // Try to find the canvas node whose id or label matches this vertex name
+          var matched = nodes.find(function(n){
+            return n.id === v.id || n.id === v.name ||
+                   (v.name && v.name.indexOf(n.id) >= 0) ||
+                   (v.name && n.id && n.id.indexOf(v.name.split('->')[0].trim()) >= 0);
+          });
+          if(!matched && nodes.length){
+            // Distribute evenly: assign by index position in vertex list
+            var idx = m.vertex_load.indexOf(v) % nodes.length;
+            matched = nodes[idx];
+          }
+          if(matched){
+            var prev = _monLoad[matched.id];
+            _setMonLoad(matched.id, v.busy_pct);
+            if(prev !== v.busy_pct) needRedraw = true;
+          }
+        });
+        // Rebuild the monitor canvas SVG with updated colours if any value changed
+        if(needRedraw && currentPage === 'monitor') buildMonitorCanvas();
+      }
+
       // Real checkpoint events → log panel
       if(m.last_checkpoint_id && m.last_checkpoint_id !== _lastCheckpointId){
         _lastCheckpointId = m.last_checkpoint_id;

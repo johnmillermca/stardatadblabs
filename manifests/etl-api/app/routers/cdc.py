@@ -291,26 +291,67 @@ async def get_pipeline(
 # START
 # ─────────────────────────────────────────────────────────────
 
+class CdcStartRequest(BaseModel):
+    startup_mode: str = "never"
+    # "never"    — stream from current log position, no snapshot (default; safe for restarts)
+    # "initial"  — full table snapshot then stream
+    # "latest"   — equivalent to "never" for oracle-cdc
+
+
 @router.post("/pipelines/{pipeline_id}/start", response_model=CdcPipelineOut)
 async def start_pipeline(
     pipeline_id: int,
+    body: CdcStartRequest = CdcStartRequest(),
     session: AsyncSession = Depends(get_session),
 ) -> CdcPipelineOut:
     """
     Submit the CDC pipeline to Flink SQL Gateway.
-    1. Parse stored SQL into statements
-    2. Submit to Flink SQL Gateway (open session → DDL → INSERTs → close)
-    3. Store Flink job IDs
+
+    Regenerates Flink SQL from stored metadata on every start so that the
+    latest sql_generator template is used (FileDatabaseHistory, correct
+    scan.startup.mode).  This fixes the DebeziumException: db history topic
+    missing crash that occurs when old SQL referencing the Kafka history topic
+    was stored.
+
+    startup_mode defaults to "never" — safe for restarts (stream from current
+    log position without re-snapshotting).  Pass "initial" for a first-ever
+    start to load existing table data.
     """
     p = await _get_or_404(session, pipeline_id)
 
     if p.status == "running":
         raise HTTPException(400, "Pipeline is already running")
 
-    # Parse statements from stored SQL
-    raw_sql = p.generated_sql
-    # Split on the separator we inserted during generation
-    parts = raw_sql.split("-- ───────────────")
+    # Regenerate SQL from stored metadata using the current sql_generator template.
+    # This guarantees FileDatabaseHistory and the requested startup_mode are used,
+    # regardless of what was stored when the pipeline was first created.
+    columns_map = json.loads(p.columns_json or "{}")
+    pk_map = json.loads(p.pk_map_json or "{}")
+    tables = json.loads(p.tables_json or "[]")
+    if columns_map and pk_map and tables:
+        sql_result = generate_cdc_sql(
+            src_type=p.src_type,
+            schema=p.schema_name,
+            tables=tables,
+            columns_map=columns_map,
+            pk_map=pk_map,
+            target_prefix=p.prefix,
+            table_type=p.table_type,
+            change_mode=p.change_mode,
+            startup_mode=body.startup_mode,
+        )
+        full_sql = "\n\n-- ───────────────\n\n".join(sql_result["statements"])
+        p.generated_sql = full_sql
+        log.info(
+            "CDC pipeline %d SQL regenerated with startup_mode=%s",
+            pipeline_id, body.startup_mode,
+        )
+    else:
+        # Fallback: parse stored SQL (old pipelines without stored column metadata)
+        full_sql = p.generated_sql
+
+    # Split stored/regenerated SQL into individual statements for submission
+    parts = full_sql.split("-- ───────────────")
     statements: list[str] = []
     for part in parts:
         for stmt in part.split(";"):
@@ -326,7 +367,9 @@ async def start_pipeline(
     await session.commit()
 
     try:
-        session_handle, job_ids = await fc.submit_sql_pipeline(statements)
+        session_handle, job_ids = await fc.submit_sql_pipeline(
+            statements, job_name=p.name,
+        )
         p.flink_job_ids_json = json.dumps(job_ids)
         p.flink_session_handle = session_handle
         p.status = "running"

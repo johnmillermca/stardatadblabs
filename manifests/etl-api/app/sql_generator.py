@@ -225,10 +225,16 @@ def generate_cdc_sql(
     target_prefix: str,
     table_type: str,       # native / iceberg
     change_mode: str,      # upsert / append
+    startup_mode: str = "never",  # scan.startup.mode for all CDC sources in this pipeline
 ) -> dict[str, list[str]]:
     """
     Generate all Flink SQL statements for a CDC pipeline.
     Returns {"statements": [...], "table_sqls": {table: [stmts]}}
+
+    startup_mode is forwarded to every source connector as scan.startup.mode.
+    Oracle CDC defaults to "never" (stream from current log position) to avoid
+    the DebeziumException caused by a missing Kafka history topic.  Pass "initial"
+    to trigger a full table snapshot first.
     """
     all_statements: list[str] = []
     table_sqls: dict[str, list[str]] = {}
@@ -248,13 +254,13 @@ def generate_cdc_sql(
         # Source DDL
         if src_type == "oracle":
             src_id = f"src_oracle_{table}"
-            src_ddl = oracle_cdc_source_ddl(table, cols, pks)
+            src_ddl = oracle_cdc_source_ddl(table, cols, pks, startup_mode=startup_mode)
         elif src_type == "mongodb":
             src_id = f"src_mongo_{table}"
-            src_ddl = mongodb_cdc_source_ddl(table, cols, pks)
+            src_ddl = mongodb_cdc_source_ddl(table, cols, pks, startup_mode=startup_mode)
         else:  # postgres
             src_id = f"src_pg_{table}"
-            src_ddl = postgres_cdc_source_ddl(table, cols, pks)
+            src_ddl = postgres_cdc_source_ddl(table, cols, pks, startup_mode=startup_mode)
 
         # Sink DDL
         sink_ddl = doris_sink_ddl(sink_id, target_tbl, cols, pks, enable_delete, table_type)

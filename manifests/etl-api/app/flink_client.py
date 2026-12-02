@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import time
 from typing import Any
 
 import httpx
@@ -122,7 +123,7 @@ async def execute_ddl(session_handle: str, statement: str) -> None:
         raise FlinkError(f"DDL failed with status {status}: {statement[:200]}")
 
 
-async def submit_insert(session_handle: str, statement: str) -> tuple[str, str]:
+async def submit_insert(session_handle: str, statement: str, submit_time_ms: int | None = None) -> tuple[str, str]:
     """
     Submit an INSERT INTO ... SELECT streaming job.
     Returns (operation_handle, flink_job_id).
@@ -130,7 +131,13 @@ async def submit_insert(session_handle: str, statement: str) -> tuple[str, str]:
     The Flink SQL Gateway returns NOT_READY immediately for a streaming INSERT
     (the job is RUNNING but the result page hasn't materialised yet).
     We poll nextResultUri until the result is PAYLOAD or we time out.
+
+    submit_time_ms: epoch-milliseconds recorded just before submission.  The REST
+    fallback filters to jobs that started after this timestamp so it cannot
+    accidentally pick an older job from a previous session.
     """
+    if submit_time_ms is None:
+        submit_time_ms = int(time.time() * 1000)
     op = await execute_statement(session_handle, statement)
     status = await wait_for_operation(session_handle, op)
     # "ERROR" from the SQL Gateway op tracker does NOT mean the Flink job failed —
@@ -182,13 +189,23 @@ async def submit_insert(session_handle: str, statement: str) -> tuple[str, str]:
     await asyncio.sleep(POLL_INTERVAL)   # give Flink time to register the new job
     try:
         jobs = await list_jobs()
-        running = [j for j in jobs if j.get("state") in ("RUNNING", "CREATED", "INITIALIZING")]
-        if running:
-            # Pick the most recently started job (highest start-time)
-            running.sort(key=lambda j: j.get("start-time", 0), reverse=True)
-            jid = running[0].get("jid", "unknown")
-            log.info("Flink job ID from REST fallback: %s op=%s", jid, op)
+        # Filter to jobs that started *after* we submitted this INSERT so we cannot
+        # accidentally pick an older job from a previous session that is still running.
+        # Allow a 10-second window before submit_time_ms to handle clock skew.
+        min_start = submit_time_ms - 10_000
+        candidates = [
+            j for j in jobs
+            if j.get("state") in ("RUNNING", "CREATED", "INITIALIZING")
+            and j.get("start-time", 0) >= min_start
+        ]
+        if candidates:
+            # Pick the most recently started among matching candidates
+            candidates.sort(key=lambda j: j.get("start-time", 0), reverse=True)
+            jid = candidates[0].get("jid", "unknown")
+            log.info("Flink job ID from REST fallback (start-time filter): %s op=%s", jid, op)
             return op, jid
+        # If nothing passes the time filter, fall through to "unknown" rather than
+        # picking a stale job ID that would corrupt our state.
     except Exception as exc:
         log.warning("REST fallback for job ID failed: %s", exc)
 
@@ -388,6 +405,68 @@ async def list_jobs() -> list[dict]:
         return []
 
 
+async def get_job_vertices(job_id: str) -> list[dict]:
+    """
+    Return per-vertex (operator) busy-time metrics for a running job.
+    Calls GET /jobs/{jid}/vertices and for each vertex fetches its
+    busyTimeMsPerSecond metric from /jobs/{jid}/vertices/{vid}/metrics.
+
+    Returns a list of:
+      {"id": str, "name": str, "busy_pct": float, "records_in": int, "records_out": int}
+
+    busy_pct is derived from busyTimeMsPerSecond / 10 (the metric is ms per second,
+    so dividing by 10 converts it to a percentage).
+    """
+    vertices_url = f"{FLINK_REST}/jobs/{job_id}/vertices"
+    try:
+        async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+            r = await client.get(vertices_url)
+        r.raise_for_status()
+        raw_vertices = r.json().get("vertices", [])
+    except Exception as exc:
+        log.warning("get_job_vertices %s failed: %s", job_id, exc)
+        return []
+
+    result: list[dict] = []
+    for v in raw_vertices:
+        vid = v.get("id", "")
+        vname = v.get("name", vid)
+        busy_pct = 0.0
+        records_in = 0
+        records_out = 0
+        if vid:
+            try:
+                metric_keys = "busyTimeMsPerSecond,numRecordsIn,numRecordsOut"
+                murl = f"{FLINK_REST}/jobs/{job_id}/vertices/{vid}/metrics?get={metric_keys}"
+                async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+                    mr = await client.get(murl)
+                mr.raise_for_status()
+                for m in mr.json():
+                    mid = m.get("id", "")
+                    val = m.get("value", 0)
+                    try:
+                        fval = float(val)
+                    except (TypeError, ValueError):
+                        fval = 0.0
+                    if mid == "busyTimeMsPerSecond":
+                        # ms of busy time per second → percentage
+                        busy_pct = round(min(100.0, fval / 10.0), 1)
+                    elif mid == "numRecordsIn":
+                        records_in = int(fval)
+                    elif mid == "numRecordsOut":
+                        records_out = int(fval)
+            except Exception as exc:
+                log.debug("get_job_vertices metrics for %s/%s failed: %s", job_id, vid, exc)
+        result.append({
+            "id": vid,
+            "name": vname,
+            "busy_pct": busy_pct,
+            "records_in": records_in,
+            "records_out": records_out,
+        })
+    return result
+
+
 # ─────────────────────────────────────────────────────────────
 # High-level pipeline submission
 # ─────────────────────────────────────────────────────────────
@@ -395,6 +474,7 @@ async def list_jobs() -> list[dict]:
 async def submit_sql_pipeline(
     statements: list[str],
     savepoint_path: str | None = None,
+    job_name: str = "etl-api",
 ) -> tuple[str, list[str]]:
     """
     Open a session, execute all DDL statements, submit all INSERT statements.
@@ -406,7 +486,7 @@ async def submit_sql_pipeline(
     savepoint_path: when set, inject SET 'execution.savepoint.path' before INSERT
     statements so Flink restores state from that savepoint instead of starting fresh.
     """
-    sid = await open_session()
+    sid = await open_session(session_name=job_name)
     job_ids: list[str] = []
     try:
         ddl_stmts = [s for s in statements if not s.strip().upper().startswith("INSERT")]
@@ -424,9 +504,12 @@ async def submit_sql_pipeline(
             await execute_ddl(sid, sp_stmt)
 
         # Submit all INSERT jobs
+        # Record submission timestamp here so the REST fallback filters
+        # to jobs that started after this point.
+        t_submit = int(time.time() * 1000)
         for ins in insert_stmts:
             log.info("Submitting INSERT: %s", ins[:120])
-            _, job_id = await submit_insert(sid, ins)
+            _, job_id = await submit_insert(sid, ins, submit_time_ms=t_submit)
             job_ids.append(job_id)
     except Exception:
         await close_session(sid)

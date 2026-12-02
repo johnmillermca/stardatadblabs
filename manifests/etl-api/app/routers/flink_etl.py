@@ -358,7 +358,9 @@ async def start_job(
     await session.commit()
 
     try:
-        sid, job_ids = await fc.submit_sql_pipeline(statements, savepoint_path=savepoint_path)
+        sid, job_ids = await fc.submit_sql_pipeline(
+            statements, savepoint_path=savepoint_path, job_name=j.name,
+        )
         j.flink_job_id = job_ids[0] if job_ids else "unknown"
         j.flink_session_handle = sid
         j.savepoint_path = None   # consumed — cleared so a fresh stop will write a new one
@@ -445,7 +447,8 @@ async def get_job_metrics_endpoint(
     Return real Flink metrics for the running job:
     records_in_per_sec, records_out_per_sec, event_delay_ms,
     last_checkpoint_id, last_checkpoint_duration_ms, last_checkpoint_size_mb,
-    last_checkpoint_s (seconds ago), restarts, job_state, error_msg.
+    last_checkpoint_s (seconds ago), restarts, job_state, error_msg,
+    vertex_load (list of per-operator busy% from Flink REST /vertices).
 
     All values are real — fetched from the Flink REST API.
     Returns nulls for any metric unavailable (job not running, etc.).
@@ -464,6 +467,7 @@ async def get_job_metrics_endpoint(
         "last_checkpoint_s": None,
         "restarts": 0,
         "error_msg": j.error_msg,
+        "vertex_load": [],
     }
 
     if not j.flink_job_id or j.flink_job_id == "unknown":
@@ -503,6 +507,13 @@ async def get_job_metrics_endpoint(
                 result["last_checkpoint_s"] = int(time.time() - ts / 1000)
     except Exception:
         pass
+
+    # Per-vertex busy% — only fetched when job is RUNNING to avoid 404s
+    if result["job_state"] == "RUNNING":
+        try:
+            result["vertex_load"] = await fc.get_job_vertices(j.flink_job_id)
+        except Exception:
+            pass
 
     return result
 
