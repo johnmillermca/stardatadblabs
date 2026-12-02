@@ -237,7 +237,7 @@ async def get_job_checkpoints(job_id: str) -> list[dict]:
 
 
 async def cancel_job(job_id: str) -> None:
-    """Cancel a running Flink job."""
+    """Cancel a running Flink job (no savepoint)."""
     url = f"{FLINK_REST}/jobs/{job_id}?mode=cancel"
     try:
         async with httpx.AsyncClient(timeout=TIMEOUT) as client:
@@ -247,6 +247,55 @@ async def cancel_job(job_id: str) -> None:
     except Exception as exc:
         log.warning("cancel_job %s failed: %s", job_id, exc)
         raise FlinkError(f"Cancel failed: {exc}") from exc
+
+
+async def stop_with_savepoint(job_id: str, savepoint_dir: str = "/opt/flink/savepoints") -> str:
+    """
+    Stop a running Flink job with a savepoint (STOP WITH SAVEPOINT).
+    Returns the savepoint path on success, or raises FlinkError.
+    The stop+savepoint is triggered via the REST API and polled until complete.
+    Savepoint dir must be reachable from the JobManager — the JM PVC is at /opt/flink/ha.
+    """
+    trigger_url = f"{FLINK_REST}/jobs/{job_id}/savepoints"
+    payload = {
+        "cancel-job": True,
+        "target-directory": savepoint_dir,
+    }
+    try:
+        async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+            r = await client.post(trigger_url, json=payload)
+        r.raise_for_status()
+        trigger_id = r.json().get("request-id")
+        if not trigger_id:
+            raise FlinkError(f"No request-id in savepoint trigger response: {r.json()}")
+        log.info("Savepoint triggered for job %s, request_id=%s", job_id, trigger_id)
+    except Exception as exc:
+        log.warning("stop_with_savepoint trigger failed for %s: %s", job_id, exc)
+        raise FlinkError(f"Savepoint trigger failed: {exc}") from exc
+
+    # Poll until savepoint completes or fails
+    poll_url = f"{FLINK_REST}/jobs/{job_id}/savepoints/{trigger_id}"
+    for _ in range(POLL_MAX):
+        await asyncio.sleep(POLL_INTERVAL)
+        try:
+            async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+                r = await client.get(poll_url)
+            r.raise_for_status()
+            data = r.json()
+            status = (data.get("status") or {}).get("id", "IN_PROGRESS")
+            if status == "COMPLETED":
+                sp_path = (data.get("operation") or {}).get("location", "")
+                log.info("Savepoint completed: %s", sp_path)
+                return sp_path
+            if status == "FAILED":
+                reason = (data.get("operation") or {}).get("failure-cause", {}).get("class", "unknown")
+                raise FlinkError(f"Savepoint FAILED: {reason}")
+        except FlinkError:
+            raise
+        except Exception as exc:
+            log.debug("Polling savepoint status: %s", exc)
+
+    raise FlinkError(f"Savepoint did not complete within {POLL_MAX * POLL_INTERVAL}s")
 
 
 async def list_jobs() -> list[dict]:
@@ -266,13 +315,19 @@ async def list_jobs() -> list[dict]:
 # High-level pipeline submission
 # ─────────────────────────────────────────────────────────────
 
-async def submit_sql_pipeline(statements: list[str]) -> tuple[str, list[str]]:
+async def submit_sql_pipeline(
+    statements: list[str],
+    savepoint_path: str | None = None,
+) -> tuple[str, list[str]]:
     """
     Open a session, execute all DDL statements, submit all INSERT statements.
     Does NOT close the session on success — the session must stay open for the
     lifetime of the streaming jobs inside it.
     Returns (session_handle, job_ids).
     On failure the session is closed and the exception is re-raised.
+
+    savepoint_path: when set, inject SET 'execution.savepoint.path' before INSERT
+    statements so Flink restores state from that savepoint instead of starting fresh.
     """
     sid = await open_session()
     job_ids: list[str] = []
@@ -284,6 +339,12 @@ async def submit_sql_pipeline(statements: list[str]) -> tuple[str, list[str]]:
         for ddl in ddl_stmts:
             log.info("Executing DDL: %s", ddl[:120])
             await execute_ddl(sid, ddl)
+
+        # Restore from savepoint if provided
+        if savepoint_path:
+            sp_stmt = f"SET 'execution.savepoint.path' = '{savepoint_path}';"
+            log.info("Restoring from savepoint: %s", savepoint_path)
+            await execute_ddl(sid, sp_stmt)
 
         # Submit all INSERT jobs
         for ins in insert_stmts:

@@ -24,7 +24,7 @@ from app import doris_client as dc, flink_client as fc
 from app.database import get_session
 from app.models import FlinkJob
 from app.routers.introspect import SOURCES
-from app.schemas import FlinkJobCreate, FlinkJobOut, FlinkJobUpdate
+from app.schemas import FlinkJobCreate, FlinkJobOut, FlinkJobStart, FlinkJobStop, FlinkJobUpdate
 from app.sql_generator import generate_canvas_sql
 
 log = logging.getLogger(__name__)
@@ -264,18 +264,52 @@ async def get_sql(
 @router.post("/jobs/{job_id}/start", response_model=FlinkJobOut)
 async def start_job(
     job_id: int,
+    body: FlinkJobStart = FlinkJobStart(),
     session: AsyncSession = Depends(get_session),
 ) -> FlinkJobOut:
     """
-    Start a Flink ETL job:
-    1. Ensure ODS_CACHING exists
-    2. Create Doris target table if native
-    3. Submit SQL to Flink SQL Gateway
-    4. Store flink_job_id
+    Start or resume a Flink ETL job.
+
+    startup_mode controls where the CDC source reads from:
+      - "resume"   : restore from the savepoint recorded at last stop (default)
+      - "snapshot" : full snapshot then stream ('initial' in Flink CDC)
+      - "never"    : skip snapshot, stream from current log position only
+      - "timestamp": not yet implemented
+
+    If startup_mode=="resume" and no savepoint is stored, falls back to "never"
+    to avoid the snapshot-flood bug (see reason below).
+
+    Root cause of the bug: each start creates a NEW Flink job ID → new Kafka consumer
+    group → no committed offsets → auto.offset.reset=earliest → full topic replay.
+    Fix: always pass the savepoint path so Flink restores the old consumer group offsets
+    from saved state instead of starting a fresh consumer group at the beginning.
     """
     j = await _get_or_404(session, job_id)
     if j.status == "running":
         raise HTTPException(400, "Job is already running")
+
+    # Resolve effective startup_mode and savepoint
+    startup_mode = body.startup_mode
+    savepoint_path: str | None = body.savepoint_path or j.savepoint_path
+
+    if startup_mode == "resume":
+        if not savepoint_path:
+            # No savepoint available — fall back to "never" to avoid snapshot replay
+            log.warning(
+                "Job %d: resume requested but no savepoint stored — falling back to 'never'",
+                job_id,
+            )
+            startup_mode = "never"
+            savepoint_path = None
+        # else: savepoint_path is set; submit_sql_pipeline will inject it
+
+    # Map UI startup_mode names to Flink CDC scan.startup.mode values
+    _CDC_MODE = {
+        "snapshot": "initial",
+        "never":    "never",
+        "resume":   "never",   # savepoint handles position; CDC itself starts at current log
+    }
+    cdc_startup = _CDC_MODE.get(startup_mode, "never")
 
     # 1. Ensure ODS_CACHING
     try:
@@ -296,8 +330,20 @@ async def start_job(
     except Exception as exc:
         log.warning("Target table creation: %s", exc)
 
-    # 3. Parse and submit SQL
-    sql = _build_sql(j)
+    # 3. Build SQL with the resolved CDC startup mode
+    from app.sql_generator import generate_canvas_sql as _gen
+    nodes = json.loads(j.canvas_nodes_json or "[]")
+    edges = json.loads(j.canvas_edges_json or "[]")
+    sql = _gen(
+        job_name=j.name,
+        nodes=nodes,
+        edges=edges,
+        target_table=j.target_table,
+        table_type=j.table_type,
+        src_columns=cols,
+        src_pks=pks,
+        startup_mode=cdc_startup,
+    )
     j.generated_sql = sql
 
     statements: list[str] = []
@@ -311,10 +357,16 @@ async def start_job(
     await session.commit()
 
     try:
-        job_ids = await fc.submit_sql_pipeline(statements)
+        sid, job_ids = await fc.submit_sql_pipeline(statements, savepoint_path=savepoint_path)
         j.flink_job_id = job_ids[0] if job_ids else "unknown"
+        j.flink_session_handle = sid
+        j.savepoint_path = None   # consumed — cleared so a fresh stop will write a new one
         j.status = "running"
         j.throughput = "starting..."
+        log.info(
+            "Job %d started: flink_job_id=%s startup_mode=%s savepoint=%s",
+            job_id, j.flink_job_id, startup_mode, savepoint_path or "none",
+        )
     except Exception as exc:
         log.error("Flink job %d start failed: %s", job_id, exc)
         j.status = "error"
@@ -334,14 +386,43 @@ async def start_job(
 @router.post("/jobs/{job_id}/stop", response_model=FlinkJobOut)
 async def stop_job(
     job_id: int,
+    body: FlinkJobStop = FlinkJobStop(),
     session: AsyncSession = Depends(get_session),
 ) -> FlinkJobOut:
+    """
+    Stop a running Flink job.
+
+    with_savepoint=true (default): triggers STOP WITH SAVEPOINT, waits for the
+    savepoint to complete, stores the path in savepoint_path so the next start
+    can resume from the exact read position — preventing snapshot replay.
+
+    with_savepoint=false: hard cancel (no state saved). Use only when the job is
+    already failed and cannot be savepointed.
+    """
     j = await _get_or_404(session, job_id)
     if j.flink_job_id:
-        try:
-            await fc.cancel_job(j.flink_job_id)
-        except Exception as exc:
-            log.warning("Cancel job %s: %s", j.flink_job_id, exc)
+        if body.with_savepoint:
+            try:
+                sp_path = await fc.stop_with_savepoint(
+                    j.flink_job_id,
+                    savepoint_dir="/opt/flink/savepoints",
+                )
+                j.savepoint_path = sp_path
+                log.info("Job %d stopped with savepoint: %s", job_id, sp_path)
+            except Exception as exc:
+                log.warning(
+                    "Savepoint stop failed for job %s (%s) — falling back to cancel",
+                    j.flink_job_id, exc,
+                )
+                try:
+                    await fc.cancel_job(j.flink_job_id)
+                except Exception as exc2:
+                    log.warning("Fallback cancel also failed: %s", exc2)
+        else:
+            try:
+                await fc.cancel_job(j.flink_job_id)
+            except Exception as exc:
+                log.warning("Cancel job %s: %s", j.flink_job_id, exc)
     j.status = "stopped"
     j.throughput = "—"
     j.updated_at = datetime.utcnow()

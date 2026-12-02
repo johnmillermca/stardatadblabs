@@ -111,6 +111,18 @@ class FlinkJobUpdate(BaseModel):
     target_table: str | None = None
 
 
+class FlinkJobStart(BaseModel):
+    startup_mode: str = Field(
+        default="resume",
+        description="resume | snapshot | never | timestamp",
+    )
+    savepoint_path: str | None = None   # explicit savepoint override
+
+
+class FlinkJobStop(BaseModel):
+    with_savepoint: bool = True
+
+
 class FlinkJobOut(BaseModel):
     id: int
     name: str
@@ -123,6 +135,7 @@ class FlinkJobOut(BaseModel):
     canvas_edges: list[list[str]]
     generated_sql: str
     flink_job_id: str | None
+    savepoint_path: str | None
     status: str
     throughput: str
     error_msg: str | None

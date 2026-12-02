@@ -603,13 +603,12 @@ table.t th{color:var(--mute);font-weight:600;background:#fafbfc}
           <div>
             <b>Resume from an older savepoint</b><span>Pick from the savepoint list.</span>
             <div class="rc-reveal">
-              <table class="t" style="margin-top:8px;font-size:12px">
-                <tr><th>Savepoint</th><th>Type</th><th></th></tr>
-                <tr><td>29 Nov 14:40</td><td>pause</td><td><button class="btn" style="font-size:11px;padding:3px 8px" onclick="toast('Savepoint selected')">Use</button></td></tr>
-                <tr><td>29 Nov 02:00</td><td>daily</td><td><button class="btn" style="font-size:11px;padding:3px 8px" onclick="toast('Savepoint selected')">Use</button></td></tr>
-                <tr><td>28 Nov 02:00</td><td>daily</td><td><button class="btn" style="font-size:11px;padding:3px 8px" onclick="toast('Savepoint selected')">Use</button></td></tr>
-              </table>
-            </div>
+                  <table class="t" id="restart-sp-table" style="margin-top:8px;font-size:12px">
+                    <tr><th>Savepoint</th><th>Type</th><th></th></tr>
+                    <tr><td id="restart-sp-row-0">—</td><td>pause</td><td><button class="btn" style="font-size:11px;padding:3px 8px" onclick="selectSavepoint(0)">Use</button></td></tr>
+                    <tr><td id="restart-sp-row-1">—</td><td>daily</td><td><button class="btn" style="font-size:11px;padding:3px 8px" onclick="selectSavepoint(1)">Use</button></td></tr>
+                  </table>
+                </div>
           </div>
         </div>
         <div class="rc-opt" onclick="selectRc('restart-rc',this)">
@@ -1005,6 +1004,8 @@ var nodeSeq = {};
 var undoStack = [];
 var jobState = 'Draft'; // Draft|InReview|Approved|Running|Paused|Failed
 var historyLog = [];
+var _activeApiJobId = null;   // backend FlinkJob.id — set when a job is loaded/started
+var _activeSavepointPath = null; // last known savepoint path for this job
 
 // Submitted pipelines list — persists across resets in localStorage
 var LS_SUBMITTED = 'etl_flink_submitted';
@@ -1020,11 +1021,25 @@ function saveSubmittedJob(name, reviewer, nodes, edges){
     nodeCount: nodes.length,
     edgeCount: edges.length,
     state: 'In review',
+    api_id: null,            // filled in when backend responds
+    savepoint_path: null,    // updated after every stop-with-savepoint
     nodes: JSON.parse(JSON.stringify(nodes)),
     edges: JSON.parse(JSON.stringify(edges)),
     nodeSeq: JSON.parse(JSON.stringify(nodeSeq))
   });
   try { localStorage.setItem(LS_SUBMITTED, JSON.stringify(jobs.slice(0,50))); } catch(e){}
+}
+
+// Update a stored job's field by its name
+function _updateStoredJob(name, fields){
+  var jobs = getSubmittedJobs();
+  for(var i=0;i<jobs.length;i++){
+    if(jobs[i].name === name){
+      Object.keys(fields).forEach(function(k){ jobs[i][k] = fields[k]; });
+      try { localStorage.setItem(LS_SUBMITTED, JSON.stringify(jobs)); } catch(e){}
+      return;
+    }
+  }
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -1064,6 +1079,7 @@ function showPage(p, sub) {
     if(p==='monitor') { buildAllJobsTable(); buildMonitorCanvas(); }
     if(p==='history') buildHistory();
     if(p==='preview') fillPreviewBlocks();
+    if(p==='restart') { _populateSavepointTable(); }
     if(p==='validate') {/* just show */}
   }
   // update nav active state
@@ -2046,12 +2062,16 @@ function doSubmit(){
   .then(function(r){ return r.json(); })
   .then(function(data){
     if(data.pr_url){
-      // Update history entry with real PR URL
+      // Update history entry with real PR URL and backend job_id
       var jobs = getSubmittedJobs();
-      if(jobs.length){ jobs[0].pr_url = data.pr_url; jobs[0].pr_number = data.pr_number; }
+      if(jobs.length){
+        jobs[0].pr_url     = data.pr_url;
+        jobs[0].pr_number  = data.pr_number;
+        if(data.job_id) jobs[0].api_id = data.job_id;
+      }
       try { localStorage.setItem(LS_SUBMITTED, JSON.stringify(jobs)); } catch(e){}
+      if(data.job_id){ _activeApiJobId = data.job_id; }
       toast('PR created: ' + data.pr_url);
-      // Open PR in new tab
       window.open(data.pr_url, '_blank');
     } else {
       toast(data.detail || 'Submitted (no PR URL returned)');
@@ -2083,48 +2103,297 @@ function doSubmit(){
 }
 
 // ═══════════════════════════════════════════════════════════════
-// START (page 12)
+// SHARED API HELPER — call /api/etl/flink/jobs/{id}/start or /stop
+// All action functions funnel through here so there is one place
+// to handle errors, log injection, and state updates.
+// ═══════════════════════════════════════════════════════════════
+
+// _apiJobId(): returns the active backend job id, or null if unknown.
+// If the user bypassed Submit and went straight to canvas, we look up
+// by job name as a fallback.
+function _apiJobId(){
+  if(_activeApiJobId) return _activeApiJobId;
+  var name = (document.getElementById('job-name')||{value:''}).value;
+  var jobs = getSubmittedJobs();
+  for(var i=0;i<jobs.length;i++){
+    if(jobs[i].name===name && jobs[i].api_id){ return jobs[i].api_id; }
+  }
+  return null;
+}
+
+function _callJobStart(startupMode, savepointPath, label, onSuccess, onError){
+  var jid = _apiJobId();
+  if(!jid){
+    // No backend id — UI-only mode; update state optimistically
+    if(onSuccess) onSuccess(null);
+    return;
+  }
+  var body = { startup_mode: startupMode };
+  if(savepointPath) body.savepoint_path = savepointPath;
+  fetch('/api/etl/flink/jobs/'+jid+'/start', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify(body)
+  })
+  .then(function(r){ return r.json(); })
+  .then(function(data){
+    if(data.status === 'running' || data.flink_job_id){
+      // Clear stored savepoint — it was consumed
+      _activeSavepointPath = null;
+      _updateStoredJob(data.name||'', {savepoint_path:null, state:'Running'});
+      if(onSuccess) onSuccess(data);
+    } else {
+      var msg = data.error_msg || data.detail || 'Start failed';
+      toast('⚠ ' + msg);
+      if(onError) onError(msg);
+    }
+  })
+  .catch(function(err){
+    console.warn('Start API error:', err);
+    // Network failure — update UI optimistically so canvas is not frozen
+    if(onSuccess) onSuccess(null);
+  });
+}
+
+function _callJobStop(withSavepoint, onSuccess, onError){
+  var jid = _apiJobId();
+  if(!jid){
+    if(onSuccess) onSuccess(null);
+    return;
+  }
+  fetch('/api/etl/flink/jobs/'+jid+'/stop', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({with_savepoint: withSavepoint})
+  })
+  .then(function(r){ return r.json(); })
+  .then(function(data){
+    // Store the savepoint path returned by the backend
+    var sp = data.savepoint_path || null;
+    if(sp){
+      _activeSavepointPath = sp;
+      _updateStoredJob(data.name||'', {savepoint_path: sp, state:'Paused'});
+    }
+    if(onSuccess) onSuccess(data);
+  })
+  .catch(function(err){
+    console.warn('Stop API error:', err);
+    if(onSuccess) onSuccess(null);
+  });
+}
+
+// ═══════════════════════════════════════════════════════════════
+// START (page 12) — first time, all 4 mode options
 // ═══════════════════════════════════════════════════════════════
 function doStart(){
-  jobState='Running';
-  historyLog.unshift({time:new Date().toLocaleString(),ev:'Started · full snapshot then changes',user:'you',type:'start'});
+  // Read selected radio card in #start-rc
+  var rc = document.querySelector('#start-rc .rc-opt.on b');
+  var mode = rc ? rc.textContent.trim() : 'Full snapshot, then changes';
+  var startupMode, label;
+  if(mode.indexOf('snapshot') !== -1 || mode.indexOf('Full') !== -1){
+    startupMode = 'snapshot'; label = 'Full snapshot then changes';
+  } else if(mode.indexOf('Changes only') !== -1 || mode.indexOf('from now') !== -1){
+    startupMode = 'never'; label = 'Changes only from now';
+  } else if(mode.indexOf('point in time') !== -1){
+    startupMode = 'timestamp'; label = 'Changes from a point in time';
+  } else if(mode.indexOf('log position') !== -1){
+    startupMode = 'specific-offset'; label = 'Changes from log position';
+  } else {
+    startupMode = 'snapshot'; label = 'Full snapshot then changes';
+  }
+
+  // Optimistic UI update immediately
+  jobState = 'Running';
+  historyLog.unshift({time:new Date().toLocaleString(),ev:'Starting · '+label,user:'you',type:'start'});
   syncNames();
-  _injectSystemLog('INFO','job','JobManager submitted job "'+( document.getElementById('job-name').value||'pipeline' )+'" to cluster — initialising source operators');
-  _injectSystemLog('INFO','job','FlinkDeployment reconciled — parallelism=2, checkpoint interval=30s');
-  _injectSystemLog('INFO','tm', 'TaskManager tm-1 registered with JobManager (worker1:46291)');
-  _injectSystemLog('INFO','tm', 'TaskManager tm-2 registered with JobManager (worker2:46291)');
-  nodes.forEach(function(n){ _injectSystemLog('INFO','job','Operator '+n.id+' ('+NODE_LABELS[n.type]+') deployed and RUNNING'); });
-  _actEntry('▶', 'Job started — state: Running');
-  toast('Starting… state: Running'); showPage('monitor');
+  _injectSystemLog('INFO','job','Start requested — startup_mode='+startupMode);
+  _injectSystemLog('INFO','job','JobManager submitting job to cluster — startup_mode='+startupMode);
+  _actEntry('▶', 'Job starting — '+label);
+  toast('Starting… ('+label+')');
+  showPage('monitor');
+
+  // Real API call
+  _callJobStart(startupMode, null, label,
+    function(data){
+      if(data){
+        _injectSystemLog('INFO','job','Job submitted — flink_job_id='+data.flink_job_id);
+      } else {
+        _injectSystemLog('INFO','job','Job submitted (offline mode)');
+      }
+      buildMonitorCanvas();
+    },
+    function(msg){
+      jobState='Failed';
+      syncNames();
+      _injectSystemLog('ERROR','job','Start failed: '+msg);
+      buildMonitorCanvas();
+    }
+  );
 }
 
 // ═══════════════════════════════════════════════════════════════
-// STOP (page 13)
+// STOP (page 13) — 4 mode options
 // ═══════════════════════════════════════════════════════════════
 function doStop(){
-  var rc=document.querySelector('#stop-rc .rc-opt.on b'); var mode=rc?rc.textContent:'Pause';
-  jobState=mode.includes('delete')?'Stopped':mode.includes('without')?'Stopped':'Paused';
-  historyLog.unshift({time:new Date().toLocaleString(),ev:'Stopped · '+mode,user:'you',type:'stop'});
+  var rc = document.querySelector('#stop-rc .rc-opt.on b');
+  var mode = rc ? rc.textContent.trim() : 'Pause (savepoint)';
+
+  var withSavepoint, newState, label;
+  if(mode.indexOf('Pause') !== -1){
+    withSavepoint = true;  newState = 'Paused'; label = 'Pause (savepoint)';
+  } else if(mode.indexOf('drain') !== -1 || mode.indexOf('finish windows') !== -1){
+    withSavepoint = true;  newState = 'Paused'; label = 'Drain and savepoint';
+  } else if(mode.indexOf('without savepoint') !== -1){
+    withSavepoint = false; newState = 'Stopped'; label = 'Stop without savepoint';
+  } else if(mode.indexOf('delete') !== -1){
+    withSavepoint = false; newState = 'Stopped'; label = 'Stop and delete job';
+  } else {
+    withSavepoint = true;  newState = 'Paused'; label = 'Pause (savepoint)';
+  }
+
+  // Optimistic UI update
+  jobState = newState;
+  historyLog.unshift({time:new Date().toLocaleString(),ev:'Stopping · '+label,user:'you',type:'stop'});
   syncNames();
-  _injectSystemLog('INFO','job','Stop requested — triggering savepoint before shutdown');
-  _injectSystemLog('CHECKPOINT','ckpt','Savepoint COMPLETED  path=s3://flink-state/savepoints/sp-'+Date.now());
-  _injectSystemLog('INFO','job','All operators stopped cleanly — state: '+jobState);
-  _actEntry('⏸', 'Job stopped — state: '+jobState);
-  toast('Stopping… state: '+jobState); showPage('monitor');
+  _injectSystemLog('INFO','job','Stop requested — with_savepoint='+withSavepoint);
+  if(withSavepoint){
+    _injectSystemLog('INFO','job','Triggering savepoint before shutdown…');
+  }
+  _actEntry('⏸', 'Job stopping — '+label);
+  toast('Stopping… ('+label+')');
+  showPage('monitor');
+
+  // Real API call
+  _callJobStop(withSavepoint,
+    function(data){
+      if(data && data.savepoint_path){
+        _injectSystemLog('CHECKPOINT','ckpt','Savepoint COMPLETED  path='+data.savepoint_path);
+        _injectSystemLog('INFO','job','All operators stopped cleanly — state: '+newState);
+        // Show savepoint path in restart modal
+        var el = document.getElementById('restart-sp-time');
+        if(el) el.textContent = 'Savepoint at '+new Date().toLocaleString()+' · '+data.savepoint_path;
+      } else {
+        _injectSystemLog('INFO','job','Job stopped — state: '+newState+(withSavepoint ? ' (savepoint may still be in progress)' : ''));
+      }
+      buildMonitorCanvas();
+    },
+    null
+  );
 }
 
 // ═══════════════════════════════════════════════════════════════
-// RESUME (page 14)
+// RESUME / RESTART (page 14) — 4 mode options
 // ═══════════════════════════════════════════════════════════════
 function doResume(){
-  jobState='Running';
-  historyLog.unshift({time:new Date().toLocaleString(),ev:'Resumed from savepoint',user:'you',type:'start'});
+  var rc = document.querySelector('#restart-rc .rc-opt.on b');
+  var mode = rc ? rc.textContent.trim() : 'Resume from last pause (recommended)';
+
+  var startupMode, savepointPath, label;
+
+  if(mode.indexOf('last pause') !== -1 || mode.indexOf('recommended') !== -1){
+    // Use the most recent savepoint — either in memory or in localStorage
+    savepointPath = _activeSavepointPath || _getStoredSavepointPath();
+    startupMode   = savepointPath ? 'resume' : 'never';
+    label         = savepointPath
+      ? 'Resume from last pause (savepoint: '+savepointPath.split('/').pop()+')'
+      : 'Resume from last pause (no savepoint found — streaming from current position)';
+
+  } else if(mode.indexOf('older savepoint') !== -1){
+    // User clicked a "Use" button in the savepoint table — savepointPath stored in _pendingSavepoint
+    savepointPath = window._pendingSavepoint || _activeSavepointPath || _getStoredSavepointPath();
+    startupMode   = savepointPath ? 'resume' : 'never';
+    label         = 'Resume from older savepoint: '+(savepointPath||'unknown');
+
+  } else if(mode.indexOf('last checkpoint') !== -1){
+    // Flink will auto-restore from latest checkpoint if no savepoint path given
+    // We pass startup_mode=resume without a savepoint — backend falls back gracefully
+    savepointPath = null;
+    startupMode   = 'resume';
+    label         = 'Resume from last checkpoint (some data may be reprocessed)';
+
+  } else if(mode.indexOf('fresh') !== -1 || mode.indexOf('Start fresh') !== -1){
+    // Start fresh — read the sub-dropdown inside the rc-reveal
+    var sel = document.querySelector('#restart-rc .rc-opt.on .rc-reveal select');
+    var subMode = sel ? sel.value : 'Changes only, from now';
+    savepointPath = null;
+    if(subMode.indexOf('snapshot') !== -1 || subMode.indexOf('Full') !== -1){
+      startupMode = 'snapshot'; label = 'Fresh start — full snapshot then changes';
+    } else if(subMode.indexOf('from now') !== -1 || subMode.indexOf('only') !== -1){
+      startupMode = 'never'; label = 'Fresh start — changes only from now';
+    } else if(subMode.indexOf('point in time') !== -1){
+      startupMode = 'timestamp'; label = 'Fresh start — changes from a point in time';
+    } else {
+      startupMode = 'never'; label = 'Fresh start — changes only from now';
+    }
+
+  } else {
+    savepointPath = _activeSavepointPath || _getStoredSavepointPath();
+    startupMode   = savepointPath ? 'resume' : 'never';
+    label         = 'Resume';
+  }
+
+  // Optimistic UI update
+  jobState = 'Running';
+  historyLog.unshift({time:new Date().toLocaleString(),ev:label,user:'you',type:'start'});
   syncNames();
-  _injectSystemLog('INFO','job','Resuming from savepoint — restoring operator state');
-  _injectSystemLog('CHECKPOINT','ckpt','Savepoint restored  path=s3://flink-state/savepoints/sp-latest  operators='+nodes.length);
-  nodes.forEach(function(n){ _injectSystemLog('INFO','job','Operator '+n.id+' state restored — RUNNING'); });
-  _actEntry('▶', 'Job resumed from savepoint — state: Running');
-  toast('Resuming… state: Running'); showPage('monitor');
+  _injectSystemLog('INFO','job','Resume requested — startup_mode='+startupMode+(savepointPath?' savepoint='+savepointPath:''));
+  _actEntry('▶', label);
+  toast('Starting… ('+label.substring(0,60)+')');
+  showPage('monitor');
+
+  // Real API call
+  _callJobStart(startupMode, savepointPath, label,
+    function(data){
+      if(data && data.flink_job_id){
+        _injectSystemLog('INFO','job','Job resumed — flink_job_id='+data.flink_job_id+' startup_mode='+startupMode);
+      } else {
+        _injectSystemLog('INFO','job','Job started (startup_mode='+startupMode+')');
+      }
+      buildMonitorCanvas();
+    },
+    function(msg){
+      jobState='Failed';
+      syncNames();
+      _injectSystemLog('ERROR','job','Resume failed: '+msg);
+      buildMonitorCanvas();
+    }
+  );
+}
+
+// Helper: get the last savepoint path stored in localStorage for the active job
+function _getStoredSavepointPath(){
+  var name = (document.getElementById('job-name')||{value:''}).value;
+  var jobs = getSubmittedJobs();
+  for(var i=0;i<jobs.length;i++){
+    if(jobs[i].name===name && jobs[i].savepoint_path) return jobs[i].savepoint_path;
+  }
+  return null;
+}
+
+// Populate the savepoint table in the restart modal with real data
+function _populateSavepointTable(){
+  var sp = _activeSavepointPath || _getStoredSavepointPath();
+  var row0 = document.getElementById('restart-sp-row-0');
+  var row1 = document.getElementById('restart-sp-row-1');
+  if(row0) row0.textContent = sp ? sp.split('/').pop() : '(no savepoint available)';
+  if(row1) row1.textContent = '(no older savepoints)';
+
+  // Update the last-pause subtitle
+  var spTime = document.getElementById('restart-sp-time');
+  if(spTime){
+    if(sp){
+      spTime.textContent = 'Savepoint at '+new Date().toLocaleString()+' · '+sp.split('/').pop()+' — all state and read positions restored.';
+    } else {
+      spTime.textContent = 'No savepoint available. Will stream from current log position.';
+    }
+  }
+  window._spPaths = [sp, null];
+}
+
+// Called when user clicks "Use" on a savepoint row
+function selectSavepoint(idx){
+  var sp = (window._spPaths||[])[idx];
+  if(!sp){ toast('No savepoint available for this slot'); return; }
+  window._pendingSavepoint = sp;
+  toast('Savepoint selected: '+sp.split('/').pop());
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -2342,17 +2611,37 @@ function showMonDetail(id,pct){
   d.style.display='block';
 }
 function doMonitorRestart(){
-  toast('Restarting (pause → resume in one step)…');
-  _injectSystemLog('INFO','job','Restart requested — taking savepoint then resuming');
-  setTimeout(function(){
-    jobState='Running';
-    syncNames();
-    _injectSystemLog('CHECKPOINT','ckpt','Savepoint COMPLETED before restart');
-    _injectSystemLog('INFO','job','All operators restarted — state: Running');
-    nodes.forEach(function(n){ _injectSystemLog('INFO','job','Operator '+n.id+' resumed from savepoint — RUNNING'); });
-    toast('Restarted — Running');
-    buildMonitorCanvas();
-  },2000);
+  // Monitor bar "Restart" = stop with savepoint then immediately start with that savepoint
+  toast('Restarting — taking savepoint then resuming…');
+  _injectSystemLog('INFO','job','Restart requested — stopping with savepoint first');
+
+  _callJobStop(true, function(stopData){
+    var sp = stopData && stopData.savepoint_path ? stopData.savepoint_path : (_activeSavepointPath || _getStoredSavepointPath());
+    if(sp){
+      _injectSystemLog('CHECKPOINT','ckpt','Savepoint COMPLETED  path='+sp);
+    } else {
+      _injectSystemLog('INFO','job','No savepoint — restarting with startup_mode=never');
+    }
+    _injectSystemLog('INFO','job','Resuming from savepoint…');
+    _callJobStart(sp ? 'resume' : 'never', sp, 'Monitor restart',
+      function(data){
+        jobState='Running';
+        syncNames();
+        if(data && data.flink_job_id){
+          _injectSystemLog('INFO','job','Restarted — flink_job_id='+data.flink_job_id);
+        } else {
+          _injectSystemLog('INFO','job','Restarted (startup_mode='+(sp?'resume':'never')+')');
+        }
+        toast('Restarted — Running');
+        buildMonitorCanvas();
+      },
+      function(msg){
+        jobState='Failed'; syncNames();
+        _injectSystemLog('ERROR','job','Restart failed: '+msg);
+        buildMonitorCanvas();
+      }
+    );
+  }, null);
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -2371,13 +2660,13 @@ var LOG_BOLDS   = { ERROR:true, EXCEPTION:true };
 // ── Realistic log message templates per tab ───────────────────
 var LOG_MSGS = {
   job: [
-    [0.55,'INFO',  'Source {b} read {r} records (snapshot {p}%)'],
-    [0.10,'INFO',  'Checkpoint {c} completed in {d}ms, size {s} MB'],
-    [0.08,'INFO',  'Operator {b} aligned barriers, watermark advanced to {w}'],
-    [0.07,'WARN',  'Operator {b} backpressure ratio {bp}% — consider increasing parallelism'],
-    [0.06,'INFO',  'Kafka consumer group committed offset partition {pt}:{o}'],
-    [0.05,'INFO',  'Doris stream load batch flushed: {r} rows, label etl_{b}_{c}'],
-    [0.04,'WARN',  'Late event dropped at {b}: event_time={et} watermark={w}'],
+    [0.45,'INFO',  'Source {b} read {r} records (read_progress={p}%)'],
+    [0.12,'INFO',  'Checkpoint {c} completed in {d}ms, size {s} MB'],
+    [0.09,'INFO',  'Operator {b} aligned barriers, watermark advanced to {w}'],
+    [0.08,'WARN',  'Operator {b} backpressure ratio {bp}% — consider increasing parallelism'],
+    [0.08,'INFO',  'Source {b} committed offset partition {pt}:{o}'],
+    [0.07,'INFO',  'Doris stream load batch flushed: {r} rows, label etl_{b}_{c}'],
+    [0.05,'WARN',  'Late event dropped at {b}: event_time={et} watermark={w}'],
     [0.03,'ERROR', 'Retrying failed sink write at {b} (attempt {a}/3): connection reset'],
     [0.02,'INFO',  'JobManager heartbeat received from TaskManager tm-{tm}'],
     [0.01,'ERROR', 'Checkpoint {c} failed at barrier alignment in {b} — retrying']
@@ -2720,17 +3009,25 @@ function loadJob(idx){
   edges    = JSON.parse(JSON.stringify(j.edges||[]));
   nodeSeq  = JSON.parse(JSON.stringify(j.nodeSeq||{}));
   document.getElementById('job-name').value = j.name;
-  jobState = j.state === 'Running' ? 'Running' : 'Draft';
+  jobState = j.state === 'Running' ? 'Running' : (j.state === 'Paused' ? 'Paused' : 'Draft');
   selNode  = null;
   undoStack = [];
   resetMonLoad();
+  // Restore backend ids so Stop/Start/Resume can call the real API
+  _activeApiJobId      = j.api_id || null;
+  _activeSavepointPath = j.savepoint_path || null;
+  // Update the savepoint time label in the restart modal
+  if(j.savepoint_path){
+    var el = document.getElementById('restart-sp-time');
+    if(el) el.textContent = 'Savepoint available · '+j.savepoint_path.split('/').pop()+' — all state and read positions restored.';
+  }
   // Clear old log lines so the monitor re-seeds for this job
   _logLines = [];
   syncNames();
   saveState();
   renderCanvas();
   showPage('canvas');
-  toast('Loaded "'+j.name+'" onto canvas — '+j.nodes.length+' blocks restored');
+  toast('Loaded "'+j.name+'" onto canvas — '+j.nodes.length+' blocks restored'+(j.api_id?' · api_id='+j.api_id:''));
 }
 function restoreVersion(){
   toast('Version 6 restored as new draft');

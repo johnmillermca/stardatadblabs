@@ -273,7 +273,12 @@ def generate_cdc_sql(
 # Flink ETL canvas SQL generator
 # ─────────────────────────────────────────────────────────────────────────────
 
-def _node_source_ddl(node: dict, columns: list[dict], pks: list[str]) -> tuple[str, str]:
+def _node_source_ddl(
+    node: dict,
+    columns: list[dict],
+    pks: list[str],
+    startup_mode: str = "never",
+) -> tuple[str, str]:
     """Generate source DDL for a canvas source node. Returns (src_id, ddl)."""
     sub = node.get("sub", "oracle")
     label_parts = (node.get("label") or "").split("\n")
@@ -281,13 +286,13 @@ def _node_source_ddl(node: dict, columns: list[dict], pks: list[str]) -> tuple[s
 
     if sub == "oracle":
         src_id = f"src_oracle_{table_name}"
-        ddl = oracle_cdc_source_ddl(table_name, columns, pks)
+        ddl = oracle_cdc_source_ddl(table_name, columns, pks, startup_mode=startup_mode)
     elif sub == "mongodb":
         src_id = f"src_mongo_{table_name}"
-        ddl = mongodb_cdc_source_ddl(table_name, columns, pks)
+        ddl = mongodb_cdc_source_ddl(table_name, columns, pks, startup_mode=startup_mode)
     elif sub == "postgres":
         src_id = f"src_pg_{table_name}"
-        ddl = postgres_cdc_source_ddl(table_name, columns, pks)
+        ddl = postgres_cdc_source_ddl(table_name, columns, pks, startup_mode=startup_mode)
     else:
         src_id = f"src_catalog_{table_name}"
         ddl = f"-- Catalog source: {table_name} (configure manually)\n"
@@ -302,6 +307,7 @@ def generate_canvas_sql(
     table_type: str,
     src_columns: list[dict],
     src_pks: list[str],
+    startup_mode: str = "never",
 ) -> str:
     """
     Generate Flink SQL from canvas node graph.
@@ -318,7 +324,7 @@ def generate_canvas_sql(
     # 1. Source DDL
     src_ids: list[str] = []
     for sn in src_nodes:
-        src_id, ddl = _node_source_ddl(sn, src_columns, src_pks)
+        src_id, ddl = _node_source_ddl(sn, src_columns, src_pks, startup_mode=startup_mode)
         lines.append(ddl)
         lines.append("")
         src_ids.append(src_id)

@@ -78,6 +78,8 @@ class FlinkJob(Base):
 
     # Flink
     flink_job_id: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    flink_session_handle: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    savepoint_path: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     # State
     status: Mapped[str] = mapped_column(String(32), default="draft")
