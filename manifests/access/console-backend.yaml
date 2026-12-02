@@ -27,7 +27,7 @@ spec:
         kubernetes.io/hostname: worker1.local
       containers:
         - name: console-backend
-          image: 192.168.1.50:30500/webconsole:v20261201-205203
+          image: 192.168.1.50:30500/webconsole:v20261201-205740
           imagePullPolicy: Always
           ports:
             - containerPort: 80

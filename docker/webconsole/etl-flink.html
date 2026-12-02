@@ -1187,7 +1187,12 @@ function addNode(type, x, y){
   var nx = x!=null ? x : 60 + Math.random()*300;
   var ny = y!=null ? y : 60 + Math.random()*150;
   var id=nextId(type);
-  var n={id:id,type:type,x:nx,y:ny,data:{}};
+  // Pre-populate default data so validation doesn't fire false errors immediately
+  var defaultData = {};
+  if(type==='cdc-oracle'){
+    defaultData = { dbtype:'Oracle', conn:'oracle_cache_testing', table:'CACHE_TESTING.ORDERS', pk:'ORDER_ID', eventTime:'ORDER_DATE' };
+  }
+  var n={id:id,type:type,x:nx,y:ny,data:defaultData};
   pushUndo();
   nodes.push(n);
   renderCanvas();
