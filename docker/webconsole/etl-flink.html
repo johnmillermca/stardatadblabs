@@ -2654,6 +2654,37 @@ function doMonitorRestart(){
 // ═══════════════════════════════════════════════════════════════
 // LOGS ENGINE
 // ═══════════════════════════════════════════════════════════════
+
+// ── _patchMonitorColors ──────────────────────────────────────────
+// Update busy% colours on the monitor SVG in-place, without calling
+// buildMonitorCanvas() (which would restart the interval and recurse).
+// Walks existing <g> elements in mon-svg and patches their rect fill,
+// rect stroke, and busy-text child based on current _monLoad values.
+function _patchMonitorColors(){
+  if(currentPage !== 'monitor') return;
+  var svg = document.getElementById('mon-svg'); if(!svg) return;
+  function loadColor(pct){ return pct<30?'#ebfbee':pct<70?'#fff9db':'#fff0f0'; }
+  function loadBorder(pct){ return pct<30?'#2b8a3e':pct<70?'#e67700':'#c92a2a'; }
+  // Each node is rendered as a <g> whose first <rect> is the background rect.
+  // We identify nodes in order — same order as nodes[] array.
+  var groups = svg.querySelectorAll('g');
+  var gi = 0;
+  nodes.forEach(function(n){
+    var pct = getMonLoad(n.id);
+    var g = groups[gi++]; if(!g) return;
+    var rects = g.querySelectorAll('rect');
+    var bgRect = rects[0]; // first rect = background fill
+    if(bgRect){
+      bgRect.setAttribute('fill', loadColor(pct));
+      bgRect.setAttribute('stroke', loadBorder(pct));
+    }
+    // Update busy-text (second <text> child of the group)
+    var texts = g.querySelectorAll('text');
+    if(texts[0]) texts[0].setAttribute('fill', loadBorder(pct));
+    if(texts[1]) texts[1].textContent = 'busy: '+pct+'%'+(pct>60?' ⚠':'');
+  });
+}
+
 // ═══════════════════════════════════════════════════════════════
 // REAL METRICS POLLER — fetches from /api/etl/flink/jobs/{id}/metrics
 // No random numbers. If the job is not running, shows blanks.
@@ -2675,33 +2706,24 @@ function _pollRealMetrics(){
       el = document.getElementById('kpi-detail-out'); if(el) el.innerHTML = '<b>'+(m.records_out_per_sec!=null?fmt(Math.round(m.records_out_per_sec))+'/s':'—')+'</b><span>Records out/s</span>';
       el = document.getElementById('kpi-detail-lag'); if(el) el.innerHTML = '<b>'+(m.event_delay_ms!=null?m.event_delay_ms+' ms':'—')+'</b><span>Lag ms</span>';
 
-      // ── Per-vertex busy% — wired from Flink REST /vertices ──────────
+      // ── Per-vertex busy% — update _monLoad then patch SVG in-place ──
       // vertex_load: [{id, name, busy_pct, records_in, records_out}, ...]
-      // We match against canvas node IDs by vertex name (Flink uses the
-      // operator name as the vertex name).  Exact match first, then
-      // substring match (vertex names are truncated chain descriptions).
+      // IMPORTANT: never call buildMonitorCanvas() from here — that function
+      // calls _pollRealMetrics() immediately and would cause infinite recursion.
+      // Instead we update the colour/text of existing SVG elements in-place.
       if(m.vertex_load && m.vertex_load.length){
-        var needRedraw = false;
-        m.vertex_load.forEach(function(v){
-          // Try to find the canvas node whose id or label matches this vertex name
+        m.vertex_load.forEach(function(v, vi){
+          // Match vertex to canvas node by name, then fall back to index position
           var matched = nodes.find(function(n){
             return n.id === v.id || n.id === v.name ||
                    (v.name && v.name.indexOf(n.id) >= 0) ||
                    (v.name && n.id && n.id.indexOf(v.name.split('->')[0].trim()) >= 0);
           });
-          if(!matched && nodes.length){
-            // Distribute evenly: assign by index position in vertex list
-            var idx = m.vertex_load.indexOf(v) % nodes.length;
-            matched = nodes[idx];
-          }
-          if(matched){
-            var prev = _monLoad[matched.id];
-            _setMonLoad(matched.id, v.busy_pct);
-            if(prev !== v.busy_pct) needRedraw = true;
-          }
+          if(!matched && nodes.length) matched = nodes[vi % nodes.length];
+          if(matched) _setMonLoad(matched.id, v.busy_pct);
         });
-        // Rebuild the monitor canvas SVG with updated colours if any value changed
-        if(needRedraw && currentPage === 'monitor') buildMonitorCanvas();
+        // Patch existing SVG node colours in-place (no full rebuild)
+        _patchMonitorColors();
       }
 
       // Real checkpoint events → log panel
