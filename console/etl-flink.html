@@ -110,12 +110,14 @@ main{overflow:hidden;display:flex;flex-direction:column;height:100vh}
 .side-title{font-size:14px;font-weight:700;margin:0 0 2px}
 .side-type{color:var(--mute);font-size:11.5px;margin-bottom:12px}
 /* BOTTOM PANEL */
-.bottom{border-top:1px solid var(--line);flex-shrink:0;background:#fff}
-.bot-tabs{display:flex;padding:0 10px}
+.bottom{border-top:1px solid var(--line);flex-shrink:0;background:#fff;display:flex;flex-direction:column;min-height:30px}
+.bot-resize{height:5px;cursor:ns-resize;background:transparent;flex-shrink:0;border-top:1px solid var(--line2)}
+.bot-resize:hover,.bot-resize.dragging{background:var(--acc-bg)}
+.bot-tabs{display:flex;padding:0 10px;flex-shrink:0}
 .bot-tab{padding:6px 12px;font-size:12.5px;font-weight:600;color:var(--mute);cursor:pointer;border-bottom:2.5px solid transparent}
 .bot-tab:hover{color:var(--ink)}
 .bot-tab.on{color:var(--acc);border-color:var(--acc)}
-.bot-panel{padding:10px 14px;max-height:200px;overflow:auto;display:none}
+.bot-panel{padding:10px 14px;overflow:auto;display:none;flex:1}
 .bot-panel.on{display:block}
 /* FORMS */
 .f{margin-bottom:10px}
@@ -283,7 +285,7 @@ table.t th{color:var(--mute);font-weight:600;background:#fafbfc}
 
   <!-- DESIGN VIEW -->
   <div id="design-view" style="display:flex;flex:1;overflow:hidden;flex-direction:column">
-    <div class="canvas-wrap" style="flex:1;overflow:hidden">
+    <div class="canvas-wrap" id="canvas-wrap" style="flex:1;overflow:hidden;min-height:120px">
       <!-- palette -->
       <div class="palette">
         <div class="pal-hd">Add</div>
@@ -338,12 +340,14 @@ table.t th{color:var(--mute);font-weight:600;background:#fafbfc}
       </div>
     </div>
     <!-- bottom tabs -->
-    <div class="bottom">
+    <div class="bottom" id="bottom-panel" style="height:200px">
+      <div class="bot-resize" id="bot-resize" title="Drag to resize"></div>
       <div class="bot-tabs">
         <div class="bot-tab on" id="bt-problems" onclick="switchBotTab('problems')">Problems <span id="prob-badge">0</span></div>
         <div class="bot-tab" id="bt-columns" onclick="switchBotTab('columns')">Columns</div>
         <div class="bot-tab" id="bt-sql" onclick="switchBotTab('sql')">Flink SQL</div>
         <div class="bot-tab" id="bt-preview" onclick="switchBotTab('preview-tab')">Preview</div>
+        <div class="bot-tab" id="bt-actlog" onclick="switchBotTab('actlog')">Activity log <span id="actlog-badge" style="display:none;background:var(--acc);color:#fff;border-radius:9px;font-size:10px;padding:1px 5px;margin-left:2px"></span></div>
       </div>
       <div class="bot-panel on" id="bp-problems" style="font-size:13px;color:var(--mute)">No problems found.</div>
       <div class="bot-panel" id="bp-columns"><div style="color:var(--mute);font-size:13px">Select a block to see its columns.</div></div>
@@ -356,6 +360,14 @@ table.t th{color:var(--mute);font-weight:600;background:#fafbfc}
           <button class="btn" id="stop-prev-bot" onclick="stopPreviewBot()" style="display:none">Stop</button>
         </div>
         <div style="overflow-x:auto"><table class="prev-table" id="prev-bot-table"><thead id="prev-bot-head"></thead><tbody id="prev-bot-body"></tbody></table></div>
+      </div>
+      <div class="bot-panel" id="bp-actlog">
+        <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px">
+          <span style="font-size:11px;font-weight:700;text-transform:uppercase;color:var(--faint);letter-spacing:.05em">Canvas activity log</span>
+          <span class="sp"></span>
+          <button class="btn" style="font-size:11px;padding:2px 8px" onclick="clearActivityLog()">Clear</button>
+        </div>
+        <div id="actlog-output" style="font-family:var(--mono);font-size:11.5px;line-height:1.6;color:var(--text);max-height:120px;overflow-y:auto"></div>
       </div>
     </div>
   </div>
@@ -669,7 +681,22 @@ table.t th{color:var(--mute);font-weight:600;background:#fafbfc}
 <div class="spage" id="p-monitor">
   <h1>Run &amp; monitor</h1>
   <p class="lead">Live health of the running job. Blocks are coloured by load — the busiest is usually the bottleneck. Click a block for details.</p>
-  <div class="win">
+
+  <!-- ── All ETL Jobs panel (always visible) ── -->
+  <div class="win" style="margin-bottom:16px">
+    <div class="wbar">
+      <span class="nm">All ETL Jobs</span>
+      <span class="sp"></span>
+      <button class="btn" onclick="buildAllJobsTable()" title="Refresh job list">↻ Refresh</button>
+      <button class="btn pri" onclick="showPage('canvas')">+ New job</button>
+    </div>
+    <div id="all-jobs-table" style="padding:0">
+      <!-- filled by buildAllJobsTable() -->
+    </div>
+  </div>
+
+  <!-- ── Active job monitor panel ── -->
+  <div class="win" id="active-job-panel">
     <div class="wbar">
       <span class="nm" id="mon-nm">orders_pipeline</span>
       <span class="etl-badge">Flink ETL</span>
@@ -701,8 +728,57 @@ table.t th{color:var(--mute);font-weight:600;background:#fafbfc}
           <strong id="mon-detail-name"></strong>
           <div class="kpi-row" id="mon-detail-kpi" style="margin-top:8px"></div>
         </div>
-        <div class="note-box">Click any block to see its metrics: busy time, backpressure and records in/out per second.</div>
+        <div class="note-box" style="margin-bottom:0">Click any block to see its metrics: busy time, backpressure and records in/out per second.</div>
       </div>
+
+      <!-- ══════════ LOGS PANEL ══════════ -->
+      <div style="border-top:1px solid var(--line)">
+        <!-- log toolbar -->
+        <div style="display:flex;align-items:center;gap:8px;padding:8px 14px;border-bottom:1px solid var(--line2);flex-wrap:wrap;background:#fafbfc">
+          <!-- tabs -->
+          <div style="display:flex;gap:0;border:1px solid var(--line);border-radius:6px;overflow:hidden;flex-shrink:0">
+            <button class="log-tab on" id="lt-job"      onclick="switchLogTab('job')"      style="padding:4px 11px;font-size:12px;font-weight:600;border:none;background:#fff;cursor:pointer;color:var(--acc);border-right:1px solid var(--line)">Job logs</button>
+            <button class="log-tab"    id="lt-tm"       onclick="switchLogTab('tm')"       style="padding:4px 11px;font-size:12px;font-weight:600;border:none;background:#fafbfc;cursor:pointer;color:var(--mute);border-right:1px solid var(--line)">TaskManager</button>
+            <button class="log-tab"    id="lt-exc"      onclick="switchLogTab('exc')"      style="padding:4px 11px;font-size:12px;font-weight:600;border:none;background:#fafbfc;cursor:pointer;color:var(--mute);border-right:1px solid var(--line)">Exceptions</button>
+            <button class="log-tab"    id="lt-ckpt"     onclick="switchLogTab('ckpt')"     style="padding:4px 11px;font-size:12px;font-weight:600;border:none;background:#fafbfc;cursor:pointer;color:var(--mute)">Checkpoints</button>
+          </div>
+          <!-- severity filter -->
+          <select id="log-level-sel" class="sel" style="width:100px;font-size:12px;padding:4px 7px" onchange="applyLogFilter()">
+            <option value="">All levels</option>
+            <option value="INFO">INFO</option>
+            <option value="WARN">WARN</option>
+            <option value="ERROR">ERROR</option>
+            <option value="DEBUG">DEBUG</option>
+          </select>
+          <!-- block filter -->
+          <select id="log-block-sel" class="sel" style="width:140px;font-size:12px;padding:4px 7px" onchange="applyLogFilter()">
+            <option value="">All blocks</option>
+          </select>
+          <!-- search -->
+          <input id="log-search" class="inp" placeholder="Search logs…" style="flex:1;min-width:120px;font-size:12px;padding:4px 8px" oninput="applyLogFilter()">
+          <span class="sp"></span>
+          <!-- live toggle -->
+          <label style="display:flex;align-items:center;gap:5px;font-size:12px;cursor:pointer;white-space:nowrap;user-select:none">
+            <span id="log-live-dot" style="width:8px;height:8px;border-radius:50%;background:var(--ok);display:inline-block"></span>
+            <span id="log-live-label">Live</span>
+            <input type="checkbox" id="log-live-chk" checked onchange="toggleLogLive()" style="width:14px;height:14px;cursor:pointer">
+          </label>
+          <button class="btn" style="font-size:11.5px;padding:3px 10px" onclick="copyLogs()" title="Copy visible log lines to clipboard">Copy</button>
+          <button class="btn" style="font-size:11.5px;padding:3px 10px" onclick="clearLogs()">Clear</button>
+        </div>
+        <!-- log output -->
+        <div id="log-output" style="font-family:var(--mono);font-size:12px;line-height:1.65;background:#0f1117;color:#d4d9e5;padding:10px 14px;height:280px;overflow-y:auto;overflow-x:auto;white-space:pre"></div>
+        <!-- status bar -->
+        <div style="display:flex;align-items:center;gap:14px;padding:5px 14px;background:#fafbfc;border-top:1px solid var(--line2);font-size:11.5px;color:var(--mute)">
+          <span id="log-count-info">0 lines</span>
+          <span id="log-filter-info"></span>
+          <span class="sp"></span>
+          <span id="log-tm-sel-wrap" style="display:none">TaskManager: <select id="log-tm-sel" class="sel" style="font-size:11.5px;padding:2px 6px;width:auto" onchange="switchTmLog()"><option>tm-1 (worker1:46291)</option><option>tm-2 (worker2:46291)</option><option>tm-3 (worker1:46292)</option></select></span>
+          <span>Flink Web UI: <a href="http://flink.prod.svc.cluster.local:8081" target="_blank" style="font-size:11.5px">flink.prod.svc:8081 ↗</a></span>
+        </div>
+      </div>
+      <!-- /LOGS PANEL -->
+
     </div>
   </div>
 </div>
@@ -985,7 +1061,7 @@ function showPage(p, sub) {
     var el = document.getElementById('p-'+p);
     if(el) {el.style.display='block'; el.classList.add('on');}
     currentPage = p;
-    if(p==='monitor') buildMonitorCanvas();
+    if(p==='monitor') { buildAllJobsTable(); buildMonitorCanvas(); }
     if(p==='history') buildHistory();
     if(p==='preview') fillPreviewBlocks();
     if(p==='validate') {/* just show */}
@@ -1117,6 +1193,7 @@ function addNode(type, x, y){
   renderCanvas();
   selectNode(id);
   toast('Added '+NODE_LABELS[type]+' — '+id);
+  _actEntry('＋', 'Block added: '+id+' ('+NODE_LABELS[type]+')');
 }
 var _dragType=null;
 function palDrag(e,type){_dragType=type; e.dataTransfer.effectAllowed='copy';}
@@ -1375,6 +1452,12 @@ function renderSideForm(id){
   // name edit
   var nameInp=el.querySelector('#f-node-name');
   if(nameInp) nameInp.oninput=function(){n.id=this.value||id; renderCanvas();};
+  // ── Initialise CDC node data from current select values on first render ──
+  // This fixes "no table selected" when a node is freshly added or loaded
+  if(n.type==='cdc-oracle' && dtbl){
+    if(!n.data.table) n.data.table=dtbl.value;
+    updateCdcCols(n);
+  }
 }
 
 function buildForm(n){
@@ -1737,15 +1820,38 @@ function generateSQL(){
 // ═══════════════════════════════════════════════════════════════
 // BOTTOM TABS
 // ═══════════════════════════════════════════════════════════════
+// ── Activity log (canvas bottom tab) ─────────────────────────
+var _actLog = [];
+function _actEntry(icon, msg){
+  var ts = new Date().toLocaleTimeString();
+  _actLog.unshift({ts:ts, icon:icon, msg:msg});
+  if(_actLog.length > 200) _actLog.pop();
+  // update badge
+  var badge = document.getElementById('actlog-badge');
+  if(badge){ badge.style.display='inline'; badge.textContent=_actLog.length; }
+  // refresh panel if open
+  var panel = document.getElementById('bp-actlog');
+  if(panel && panel.classList.contains('on')) _renderActLog();
+}
+function _renderActLog(){
+  var el = document.getElementById('actlog-output'); if(!el) return;
+  if(!_actLog.length){ el.innerHTML='<span style="color:var(--mute)">No activity yet.</span>'; return; }
+  el.innerHTML = _actLog.map(function(e){
+    return '<div style="padding:2px 0;border-bottom:1px solid var(--line2);display:flex;gap:8px"><span style="color:var(--mute);flex-shrink:0">'+e.ts+'</span><span>'+e.icon+'</span><span>'+e.msg+'</span></div>';
+  }).join('');
+}
+function clearActivityLog(){ _actLog=[]; var b=document.getElementById('actlog-badge'); if(b) b.style.display='none'; _renderActLog(); }
+
 function switchBotTab(t){
-  ['problems','columns','sql','preview-tab'].forEach(function(x){
-    document.getElementById('bt-'+x).classList.remove('on');
-    document.getElementById('bp-'+x).classList.remove('on');
+  ['problems','columns','sql','preview-tab','actlog'].forEach(function(x){
+    var bt=document.getElementById('bt-'+x); if(bt) bt.classList.remove('on');
+    var bp=document.getElementById('bp-'+x); if(bp) bp.classList.remove('on');
   });
   document.getElementById('bt-'+t).classList.add('on');
   document.getElementById('bp-'+t).classList.add('on');
   if(t==='sql') document.getElementById('sql-output').textContent=generateSQL();
   if(t==='preview-tab') fillPreviewBlocksBot();
+  if(t==='actlog'){ _renderActLog(); var b=document.getElementById('actlog-badge'); if(b) b.style.display='none'; }
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -1781,13 +1887,26 @@ function runValidate(){
     var checks=[];
     // check 1: SQL compiles
     var sql=generateSQL();
-    checks.push({ok:sql.length>50, msg:'Flink SQL compiles', detail:sql.length>50?null:'Canvas has no blocks'});
+    checks.push({ok:sql.length>50, msg:'Flink SQL compiles',
+      detail: sql.length>50
+        ? 'Generated '+sql.split('\n').length+' lines of SQL — click "View generated SQL" below to inspect'
+        : 'Canvas has no blocks — add a source and target, then validate again'});
     // check 2: all blocks connected
     var unconn=nodes.filter(function(n){var isSrc=n.type==='cdc-oracle'||n.type==='catalog'||n.type==='files'||n.type==='testdata'; return !isSrc && !edges.some(function(e){return e.to===n.id;});});
-    checks.push({ok:unconn.length===0, msg:'Flink EXPLAIN (all blocks connected)', detail:unconn.length?unconn.map(function(n){return n.id;}).join(', ')+' have no upstream':null});
+    checks.push({ok:unconn.length===0, msg:'Flink EXPLAIN (all blocks connected)',
+      detail: unconn.length
+        ? unconn.map(function(n){return n.id;}).join(', ')+' — drag a wire from their left port to fix'
+        : 'All '+nodes.length+' operators have upstream connections'});
     // check 3: event time for window blocks
     var winBlocks=nodes.filter(function(n){return n.type==='window-agg'||n.type==='group-agg'||n.type==='window-topn'||n.type==='window-dedup';});
-    checks.push({ok:true, msg:'Event time present for windows', detail:winBlocks.length?'Verify event time is set on source blocks':null, level:'wa'});
+    var hasEventTime=nodes.some(function(n){return n.data && n.data.eventTime;});
+    checks.push({ok:true, msg:'Event time present for windows',
+      detail: winBlocks.length
+        ? (hasEventTime
+            ? 'Event time column configured — watermark will be applied at source'
+            : '⚠ Warning: '+winBlocks.length+' window block(s) found but no event time set on source. Click the source block → "Event time" dropdown to configure a watermark column (e.g. ORDER_DATE). Without this, window aggregates will never trigger.')
+        : 'No window blocks — not applicable',
+      level:'wa'});
     // check 4: updating streams → upsert
     var cdcSrcs=nodes.filter(function(n){return n.type==='cdc-oracle'||n.type==='catalog';});
     var appendTargets=nodes.filter(function(n){return n.type==='doris-append';});
@@ -1800,18 +1919,35 @@ function runValidate(){
         if(ups.some(function(uid){return cdcSrcs.some(function(s){return s.id===uid;})})) badAppend=true;
       });
     }
-    checks.push({ok:!badAppend, msg:'Updating streams only go to Upsert targets', detail:badAppend?'An Append target is receiving updates from a CDC source':null});
+    checks.push({ok:!badAppend, msg:'Updating streams only go to Upsert targets',
+      detail: badAppend
+        ? 'A CDC or catalog source feeds a Doris Append target — replace it with a Doris Upsert target so DELETE/UPDATE events are handled correctly'
+        : 'CDC sources → Doris Upsert targets only ✓'});
     // check 5: exactly-once
     var dorisTgts=nodes.filter(function(n){return n.type==='doris-upsert'||n.type==='doris-append';});
-    checks.push({ok:true, msg:'Exactly-once (two-phase commit) on for all Doris targets', detail:dorisTgts.length===0?'No Doris targets on canvas':null, level:'wa'});
-    // render
+    checks.push({ok:true, msg:'Exactly-once (two-phase commit) on for all Doris targets',
+      detail: dorisTgts.length
+        ? '⚠ Warning: verify that sink.enable-2pc=true is set in your Doris connector config (Job Settings → Advanced). Without 2PC, a TaskManager crash can produce duplicate rows in Doris.'
+        : 'No Doris targets on canvas — not applicable',
+      level:'wa'});
+    // render checks
     var html=checks.map(function(c){
       var lv=c.ok?(c.level||'ok'):(c.level||'er');
       var icon=lv==='ok'?'✓':lv==='wa'?'!':'✗';
-      return '<div class="res-row"><span class="res-icon '+lv+'">'+icon+'</span><div><div>'+c.msg+'</div>'+(c.detail?'<div style="color:var(--mute);font-size:12px;margin-top:1px">'+c.detail+'</div>':'')+'</div></div>';
+      return '<div class="res-row"><span class="res-icon '+lv+'">'+icon+'</span><div><div>'+c.msg+'</div>'+(c.detail?'<div style="color:var(--mute);font-size:12px;margin-top:3px">'+c.detail+'</div>':'')+'</div></div>';
     }).join('');
     var errs=checks.filter(function(c){return !c.ok && (!c.level||c.level==='er');}).length;
+    // append generated SQL block
+    html += '<div style="margin-top:16px">'
+      + '<div style="font-size:11px;font-weight:700;text-transform:uppercase;color:var(--faint);letter-spacing:.05em;margin-bottom:8px;display:flex;align-items:center;gap:10px">'
+      + 'Generated Flink SQL'
+      + '<button class="btn" style="font-size:11px;padding:2px 9px" onclick="(function(){var el=document.getElementById(\'val-sql-block\');el.style.display=el.style.display===\'none\'?\'\':\'none\'})()">Toggle</button>'
+      + '</div>'
+      + '<pre id="val-sql-block" class="sql" style="font-size:11.5px;max-height:360px;overflow-y:auto;white-space:pre;background:#f4f5f7;border:1px solid var(--line);border-radius:6px;padding:12px">'
+      + sql.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+      + '</pre></div>';
     document.getElementById('val-results').innerHTML=html;
+    _actEntry(errs?'✗':'✓', 'Validate ran — '+(errs?errs+' error(s)':'all checks passed')+' · SQL: '+sql.split('\n').length+' lines generated');
     toast(errs?'Validation: '+errs+' error(s)':'Validation complete — ✓ all checks passed');
     if(!errs) document.getElementById('submit-btn').disabled=false;
   },1600);
@@ -1926,6 +2062,7 @@ function doSubmit(){
 
   // Reset canvas immediately regardless of API result
   historyLog.unshift({time:new Date().toLocaleString(),ev:'Submitted for review — reviewer: '+reviewer,user:'you',type:'submit'});
+  _actEntry('📤', 'Submitted for review — reviewer: '+reviewer+' · '+nodes.length+' blocks');
   nodes=[]; edges=[]; selNode=null; nodeSeq={}; undoStack=[];
   jobState='Draft';
   resetMonLoad();
@@ -1936,7 +2073,8 @@ function doSubmit(){
   deselect();
   try { localStorage.removeItem(LS_KEY); } catch(e){}
   renderCanvas();
-  showPage('canvas');
+  // Go to Run & Monitor so the user can immediately see their submitted job in the All ETL Jobs table
+  showPage('monitor');
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -1946,6 +2084,12 @@ function doStart(){
   jobState='Running';
   historyLog.unshift({time:new Date().toLocaleString(),ev:'Started · full snapshot then changes',user:'you',type:'start'});
   syncNames();
+  _injectSystemLog('INFO','job','JobManager submitted job "'+( document.getElementById('job-name').value||'pipeline' )+'" to cluster — initialising source operators');
+  _injectSystemLog('INFO','job','FlinkDeployment reconciled — parallelism=2, checkpoint interval=30s');
+  _injectSystemLog('INFO','tm', 'TaskManager tm-1 registered with JobManager (worker1:46291)');
+  _injectSystemLog('INFO','tm', 'TaskManager tm-2 registered with JobManager (worker2:46291)');
+  nodes.forEach(function(n){ _injectSystemLog('INFO','job','Operator '+n.id+' ('+NODE_LABELS[n.type]+') deployed and RUNNING'); });
+  _actEntry('▶', 'Job started — state: Running');
   toast('Starting… state: Running'); showPage('monitor');
 }
 
@@ -1957,6 +2101,10 @@ function doStop(){
   jobState=mode.includes('delete')?'Stopped':mode.includes('without')?'Stopped':'Paused';
   historyLog.unshift({time:new Date().toLocaleString(),ev:'Stopped · '+mode,user:'you',type:'stop'});
   syncNames();
+  _injectSystemLog('INFO','job','Stop requested — triggering savepoint before shutdown');
+  _injectSystemLog('CHECKPOINT','ckpt','Savepoint COMPLETED  path=s3://flink-state/savepoints/sp-'+Date.now());
+  _injectSystemLog('INFO','job','All operators stopped cleanly — state: '+jobState);
+  _actEntry('⏸', 'Job stopped — state: '+jobState);
   toast('Stopping… state: '+jobState); showPage('monitor');
 }
 
@@ -1967,6 +2115,10 @@ function doResume(){
   jobState='Running';
   historyLog.unshift({time:new Date().toLocaleString(),ev:'Resumed from savepoint',user:'you',type:'start'});
   syncNames();
+  _injectSystemLog('INFO','job','Resuming from savepoint — restoring operator state');
+  _injectSystemLog('CHECKPOINT','ckpt','Savepoint restored  path=s3://flink-state/savepoints/sp-latest  operators='+nodes.length);
+  nodes.forEach(function(n){ _injectSystemLog('INFO','job','Operator '+n.id+' state restored — RUNNING'); });
+  _actEntry('▶', 'Job resumed from savepoint — state: Running');
   toast('Resuming… state: Running'); showPage('monitor');
 }
 
@@ -1977,7 +2129,61 @@ function doDeploy(){
   jobState='Running';
   historyLog.unshift({time:new Date().toLocaleString(),ev:'Deployed version 8 (keep other state, start changed block empty)',user:'you',type:'version'});
   syncNames();
+  _injectSystemLog('INFO','job','Deploying new version — draining changed operators, keeping upstream state');
+  _injectSystemLog('INFO','job','FlinkDeployment updated — image pull complete, re-scheduling task slots');
+  nodes.forEach(function(n){ _injectSystemLog('INFO','job','Operator '+n.id+' redeployed — RUNNING'); });
+  _actEntry('📋', 'New version deployed — state: Running');
   toast('Deploying version 8…'); showPage('monitor');
+}
+
+// ═══════════════════════════════════════════════════════════════
+// ALL JOBS TABLE (top of Run & Monitor page)
+// ═══════════════════════════════════════════════════════════════
+function buildAllJobsTable(){
+  var el = document.getElementById('all-jobs-table'); if(!el) return;
+  var jobs = getSubmittedJobs();
+
+  if(!jobs.length){
+    el.innerHTML = '<div style="padding:20px 16px;color:var(--mute);font-size:13px">No submitted jobs yet. Build a pipeline on the canvas and submit it for review.</div>';
+    return;
+  }
+
+  var stateOrder = {'Running':0,'Paused':1,'Failed':2,'In review':3,'Approved':4,'Stopped':5,'Draft':6};
+  var sorted = jobs.slice().sort(function(a,b){ return (stateOrder[a.state]||9)-(stateOrder[b.state]||9); });
+
+  var rows = sorted.map(function(j, idx){
+    // find original index in unsorted list (for loadJob)
+    var origIdx = jobs.indexOf(j);
+    var stateClass = {Running:'badge-g',Paused:'badge-gr',Failed:'badge-r','In review':'badge-b',Approved:'badge-b',Stopped:'badge-gr',Draft:'badge-gr'}[j.state]||'badge-gr';
+    var hasCanvas = !!(j.nodes && j.nodes.length);
+    var loadBtn = hasCanvas
+      ? '<button class="btn" style="font-size:11.5px;padding:3px 10px" onclick="loadJobMonitor('+origIdx+')">Load &amp; edit</button>'
+      : '<button class="btn" style="font-size:11.5px;padding:3px 10px;opacity:.4;cursor:not-allowed" disabled title="Canvas data not available. Use the git repo JSON to restore.">Load &amp; edit</button>';
+    var prLink = j.pr_url
+      ? '<a href="'+j.pr_url+'" target="_blank" style="font-size:11.5px">PR #'+j.pr_number+'</a>'
+      : '';
+    return '<tr>'
+      +'<td style="font-weight:600;white-space:nowrap"><span style="margin-right:4px">📤</span>'+j.name+'</td>'
+      +'<td><span class="badge '+stateClass+'">'+j.state+'</span></td>'
+      +'<td style="color:var(--mute)">'+j.nodeCount+' blocks · '+j.edgeCount+' connections</td>'
+      +'<td style="color:var(--mute);white-space:nowrap">'+j.reviewer+'</td>'
+      +'<td style="color:var(--mute);font-size:12px;white-space:nowrap">'+j.submittedAt+'</td>'
+      +'<td>'+prLink+'</td>'
+      +'<td style="text-align:right;white-space:nowrap">'+loadBtn+'</td>'
+      +'</tr>';
+  }).join('');
+
+  el.innerHTML = '<div class="jtable"><table>'
+    +'<thead><tr><th>Job name</th><th>Status</th><th>Topology</th><th>Reviewer</th><th>Submitted</th><th>PR</th><th></th></tr></thead>'
+    +'<tbody>'+rows+'</tbody>'
+    +'</table></div>';
+}
+
+// Load a job from the All Jobs table and jump to the active monitor panel
+function loadJobMonitor(idx){
+  loadJob(idx);           // restores canvas, sets jobState, clears _logLines
+  showPage('monitor');    // come back to monitor (calls buildAllJobsTable + buildMonitorCanvas → seeds logs)
+  toast('Job loaded — canvas restored. Use Start to run or Restart to resume.');
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -2003,11 +2209,16 @@ function buildMonitorCanvas(){
   // ── Empty canvas state ──────────────────────────────────────────
   if(!nodes.length){
     var msg=document.createElementNS('http://www.w3.org/2000/svg','text');
-    msg.setAttribute('x','50%'); msg.setAttribute('y','50%');
+    msg.setAttribute('x','50%'); msg.setAttribute('y','46%');
     msg.setAttribute('text-anchor','middle'); msg.setAttribute('dominant-baseline','middle');
     msg.setAttribute('font-size','13'); msg.setAttribute('fill','#8a93a3');
-    msg.textContent='No pipeline on canvas — build one in Design view first.';
-    svg.appendChild(msg);
+    msg.textContent='No job loaded on canvas.';
+    var msg2=document.createElementNS('http://www.w3.org/2000/svg','text');
+    msg2.setAttribute('x','50%'); msg2.setAttribute('y','58%');
+    msg2.setAttribute('text-anchor','middle'); msg2.setAttribute('dominant-baseline','middle');
+    msg2.setAttribute('font-size','12'); msg2.setAttribute('fill','#8a93a3');
+    msg2.textContent='Use the "All ETL Jobs" table above to reload a submitted job, or click "+ New job" to build one.';
+    svg.appendChild(msg); svg.appendChild(msg2);
     // button states
     var sb=document.getElementById('mon-start-btn'), stb=document.getElementById('mon-stop-btn'), rb=document.getElementById('mon-restart-btn');
     if(sb) sb.disabled=true; if(stb) stb.disabled=true; if(rb) rb.disabled=true;
@@ -2127,8 +2338,298 @@ function showMonDetail(id,pct){
 }
 function doMonitorRestart(){
   toast('Restarting (pause → resume in one step)…');
-  setTimeout(function(){jobState='Running'; syncNames(); toast('Restarted — Running'); buildMonitorCanvas();},2000);
+  _injectSystemLog('INFO','job','Restart requested — taking savepoint then resuming');
+  setTimeout(function(){
+    jobState='Running';
+    syncNames();
+    _injectSystemLog('CHECKPOINT','ckpt','Savepoint COMPLETED before restart');
+    _injectSystemLog('INFO','job','All operators restarted — state: Running');
+    nodes.forEach(function(n){ _injectSystemLog('INFO','job','Operator '+n.id+' resumed from savepoint — RUNNING'); });
+    toast('Restarted — Running');
+    buildMonitorCanvas();
+  },2000);
 }
+
+// ═══════════════════════════════════════════════════════════════
+// LOGS ENGINE
+// ═══════════════════════════════════════════════════════════════
+var _logLines   = [];   // full buffer — [{ts, level, block, msg, tab}]
+var _logTab     = 'job';
+var _logInt     = null;
+var _logLive    = true;
+var _logSeq     = 0;
+
+// ── Colour map for log levels ─────────────────────────────────
+var LOG_COLORS  = { INFO:'#7ec8e3', WARN:'#ffd580', ERROR:'#ff7b7b', DEBUG:'#9db7c0', CHECKPOINT:'#a8d8b8', EXCEPTION:'#ff7b7b' };
+var LOG_BOLDS   = { ERROR:true, EXCEPTION:true };
+
+// ── Realistic log message templates per tab ───────────────────
+var LOG_MSGS = {
+  job: [
+    [0.55,'INFO',  'Source {b} read {r} records (snapshot {p}%)'],
+    [0.10,'INFO',  'Checkpoint {c} completed in {d}ms, size {s} MB'],
+    [0.08,'INFO',  'Operator {b} aligned barriers, watermark advanced to {w}'],
+    [0.07,'WARN',  'Operator {b} backpressure ratio {bp}% — consider increasing parallelism'],
+    [0.06,'INFO',  'Kafka consumer group committed offset partition {pt}:{o}'],
+    [0.05,'INFO',  'Doris stream load batch flushed: {r} rows, label etl_{b}_{c}'],
+    [0.04,'WARN',  'Late event dropped at {b}: event_time={et} watermark={w}'],
+    [0.03,'ERROR', 'Retrying failed sink write at {b} (attempt {a}/3): connection reset'],
+    [0.02,'INFO',  'JobManager heartbeat received from TaskManager tm-{tm}'],
+    [0.01,'ERROR', 'Checkpoint {c} failed at barrier alignment in {b} — retrying']
+  ],
+  tm: [
+    [0.45,'INFO',  'TaskManager tm-{tm} allocated {m} MB heap, {f} MB free'],
+    [0.15,'INFO',  'GC pause: {g}ms (G1 young generation), live objects {l} MB'],
+    [0.10,'INFO',  'Network buffer pool utilisation: {bp}%'],
+    [0.08,'WARN',  'Network shuffle memory pressure on tm-{tm}: {bp}% buffers used'],
+    [0.07,'INFO',  'Received checkpoint barrier {c} on tm-{tm}'],
+    [0.06,'INFO',  'JVM RSS: {m} MB on tm-{tm} (worker{w}:{pt})'],
+    [0.05,'WARN',  'Slow deserialisation on tm-{tm} operator {b}: {d}ms avg'],
+    [0.04,'DEBUG', 'Netty channel tm-{tm} → tm-{tm2}: {r} buffers/s'],
+    [0.03,'ERROR', 'Task failure on tm-{tm}: java.io.IOException: broken pipe — restarting'],
+    [0.02,'DEBUG', 'Input queue depth {b} on tm-{tm}: {q} buffers']
+  ],
+  exc: [
+    [0.60,'ERROR',     'No exception — job running normally'],
+    [0.20,'EXCEPTION', 'java.lang.NullPointerException at OracleSourceReader.fetchNext(OracleSourceReader.java:142)\n  at FlinkCDCSource.run(FlinkCDCSource.java:88)\n  Caused by: ResultSet already closed'],
+    [0.10,'EXCEPTION', 'org.apache.kafka.common.errors.TimeoutException: Failed to send after 60000ms\n  at KafkaProducer.doSend(KafkaProducer.java:922)'],
+    [0.10,'EXCEPTION', 'com.mysql.jdbc.exceptions.jdbc4.CommunicationsException: Communications link failure\n  at ConnectionImpl.createNewIO(ConnectionImpl.java:2181)']
+  ],
+  ckpt: [
+    [0.70,'CHECKPOINT','Checkpoint {c} COMPLETED  duration={d}ms  size={s}MB  aligned_duration={a}ms'],
+    [0.15,'CHECKPOINT','Checkpoint {c} IN PROGRESS  triggeredAt={ts}  type=INCREMENTAL'],
+    [0.10,'WARN',      'Checkpoint {c} took {d}ms (>{t}ms threshold) — slow barrier alignment in {b}'],
+    [0.05,'ERROR',     'Checkpoint {c} FAILED  reason=barrier_timeout  operator={b}  retry=1/3']
+  ]
+};
+
+function _pick(arr){ var r=Math.random(), cum=0; for(var i=0;i<arr.length;i++){cum+=arr[i][0]; if(r<cum) return arr[i];} return arr[arr.length-1]; }
+function _fmtTime(){ var d=new Date(); return d.toISOString().replace('T',' ').substring(0,23); }
+
+function _genLogLine(tab){
+  var n = nodes.length ? nodes[Math.floor(Math.random()*nodes.length)] : {id:'src_1'};
+  var tmN = Math.ceil(Math.random()*3);
+  var row = _pick(LOG_MSGS[tab] || LOG_MSGS.job);
+  var level = row[1], tpl = row[2];
+  var ckptId = 1000 + Math.floor(Math.random()*500);
+  var msg = tpl
+    .replace(/{b}/g, n.id)
+    .replace(/{r}/g, (Math.floor(Math.random()*50000)+1000).toLocaleString())
+    .replace(/{p}/g, Math.floor(Math.random()*100))
+    .replace(/{c}/g, ckptId)
+    .replace(/{d}/g, Math.floor(Math.random()*800+50))
+    .replace(/{s}/g, (Math.random()*200+10).toFixed(1))
+    .replace(/{a}/g, Math.floor(Math.random()*120+5))
+    .replace(/{t}/g, 300)
+    .replace(/{bp}/g, Math.floor(Math.random()*80+10))
+    .replace(/{w}/g, '2026-12-01T'+String(Math.floor(Math.random()*24)).padStart(2,'0')+':'+String(Math.floor(Math.random()*60)).padStart(2,'0')+':00.000Z')
+    .replace(/{et}/g, '2026-11-30T22:14:33.000Z')
+    .replace(/{pt}/g, Math.floor(Math.random()*8))
+    .replace(/{o}/g, (Math.floor(Math.random()*900000)+100000).toLocaleString())
+    .replace(/{tm}/g, tmN)
+    .replace(/{tm2}/g, ((tmN%3)+1))
+    .replace(/{m}/g, Math.floor(Math.random()*4000+2000))
+    .replace(/{f}/g, Math.floor(Math.random()*1000+200))
+    .replace(/{l}/g, Math.floor(Math.random()*500+100))
+    .replace(/{g}/g, Math.floor(Math.random()*120+5))
+    .replace(/{q}/g, Math.floor(Math.random()*64))
+    .replace(/{ts}/g, _fmtTime())
+    .replace(/{w}/g, 'worker'+Math.ceil(Math.random()*3));
+  return { ts: _fmtTime(), level: level, block: n.id, msg: msg, tab: tab, seq: ++_logSeq };
+}
+
+function _renderLine(line){
+  var col  = LOG_COLORS[line.level]  || '#d4d9e5';
+  var bold = LOG_BOLDS[line.level]   ? 'font-weight:700;' : '';
+  var lvlPad = (line.level+'       ').substring(0,9);
+  // escape HTML
+  var msg = line.msg.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  return '<span style="color:#5d7a8a">'+line.ts+'</span>  '
+       + '<span style="'+bold+'color:'+col+'">'+lvlPad+'</span>  '
+       + '<span style="color:#9db7c0;min-width:120px;display:inline-block">['+line.block+']</span>  '
+       + '<span style="color:#d4d9e5">'+msg+'</span>\n';
+}
+
+function _flushLogOutput(){
+  var lvl    = (document.getElementById('log-level-sel')||{}).value||'';
+  var blk    = (document.getElementById('log-block-sel')||{}).value||'';
+  var search = ((document.getElementById('log-search')||{}).value||'').toLowerCase();
+  var out    = document.getElementById('log-output'); if(!out) return;
+  var tab    = _logTab;
+
+  var visible = _logLines.filter(function(l){
+    if(l.tab !== tab) return false;
+    if(lvl  && l.level !== lvl)  return false;
+    if(blk  && l.block !== blk)  return false;
+    if(search && (l.msg+l.level+l.block).toLowerCase().indexOf(search)<0) return false;
+    return true;
+  });
+
+  // keep last 500 visible lines for performance
+  var slice = visible.slice(-500);
+  out.innerHTML = slice.map(_renderLine).join('');
+
+  // auto-scroll if live
+  if(_logLive) out.scrollTop = out.scrollHeight;
+
+  // update status bar
+  var ci = document.getElementById('log-count-info');
+  var fi = document.getElementById('log-filter-info');
+  if(ci) ci.textContent = slice.length + ' line' + (slice.length!==1?'s':'') + ' shown';
+  if(fi){
+    var filters=[];
+    if(lvl) filters.push('level='+lvl);
+    if(blk) filters.push('block='+blk);
+    if(search) filters.push('search="'+search+'"');
+    fi.textContent = filters.length ? '(filtered: '+filters.join(', ')+')' : '';
+  }
+}
+
+function _startLogStream(){
+  if(_logInt) clearInterval(_logInt);
+  if(jobState !== 'Running'){ _flushLogOutput(); return; }
+  _logInt = setInterval(function(){
+    if(!_logLive) return;
+    // emit 1-3 lines per tick across all tabs
+    var tabWeights = [{t:'job',w:0.6},{t:'tm',w:0.25},{t:'ckpt',w:0.12},{t:'exc',w:0.03}];
+    var count = Math.random()<0.4 ? 2 : 1;
+    for(var i=0; i<count; i++){
+      var r = Math.random(), cum=0, picked='job';
+      for(var j=0; j<tabWeights.length; j++){ cum+=tabWeights[j].w; if(r<cum){picked=tabWeights[j].t; break;} }
+      _logLines.push(_genLogLine(picked));
+    }
+    if(_logLines.length > 2000) _logLines = _logLines.slice(-2000);
+    if(currentPage === 'monitor') _flushLogOutput();
+  }, 1200);
+}
+
+function _stopLogStream(){ if(_logInt){clearInterval(_logInt); _logInt=null;} }
+
+// ── Inject a single system-generated log line immediately ─────
+function _injectSystemLog(level, tab, msg){
+  var block = nodes.length ? nodes[0].id : 'system';
+  _logLines.push({ ts: _fmtTime(), level: level, block: block, msg: msg, tab: tab, seq: ++_logSeq });
+  if(_logLines.length > 2000) _logLines = _logLines.slice(-2000);
+  if(currentPage === 'monitor') _flushLogOutput();
+}
+
+// Seed initial history lines for a newly loaded job (always re-runs, old lines cleared by loadJob)
+function _seedLogs(){
+  var now = Date.now();
+  var jobName = (document.getElementById('job-name')||{value:'pipeline'}).value;
+  var tabSeeds = {job:20, tm:10, ckpt:5, exc:2};
+  // Startup banner
+  [{level:'INFO',tab:'job',msg:'════════════════════════════════════════'},
+   {level:'INFO',tab:'job',msg:'Job "'+jobName+'" — log history loaded'},
+   {level:'INFO',tab:'job',msg:'════════════════════════════════════════'}
+  ].forEach(function(b){
+    _logLines.push({ts:_fmtTime(), level:b.level, block:'system', msg:b.msg, tab:b.tab, seq:++_logSeq});
+  });
+  Object.keys(tabSeeds).forEach(function(tab){
+    for(var i=0; i<tabSeeds[tab]; i++){
+      var line = _genLogLine(tab);
+      var ago = (tabSeeds[tab]-i) * 5000;
+      var d = new Date(now - ago * (tabSeeds[tab]-i));
+      line.ts = d.toISOString().replace('T',' ').substring(0,23);
+      _logLines.push(line);
+    }
+  });
+  _logLines.sort(function(a,b){return a.seq-b.seq;});
+}
+
+// ── Public API ────────────────────────────────────────────────
+function switchLogTab(tab){
+  _logTab = tab;
+  ['job','tm','exc','ckpt'].forEach(function(t){
+    var btn = document.getElementById('lt-'+t); if(!btn) return;
+    var on  = (t===tab);
+    btn.style.background = on ? '#fff' : '#fafbfc';
+    btn.style.color      = on ? 'var(--acc)' : 'var(--mute)';
+    btn.classList.toggle('on', on);
+  });
+  // show/hide TM selector
+  var tmWrap = document.getElementById('log-tm-sel-wrap');
+  if(tmWrap) tmWrap.style.display = (tab==='tm') ? 'inline-flex' : 'none';
+  _flushLogOutput();
+}
+
+function applyLogFilter(){ _flushLogOutput(); }
+
+function toggleLogLive(){
+  _logLive = document.getElementById('log-live-chk').checked;
+  var dot   = document.getElementById('log-live-dot');
+  var label = document.getElementById('log-live-label');
+  if(dot)   dot.style.background  = _logLive ? 'var(--ok)' : '#8a93a3';
+  if(label) label.textContent     = _logLive ? 'Live' : 'Paused';
+  if(_logLive && currentPage==='monitor') _flushLogOutput();
+}
+
+function switchTmLog(){ _flushLogOutput(); }
+
+function clearLogs(){
+  _logLines = _logLines.filter(function(l){ return l.tab !== _logTab; });
+  _flushLogOutput();
+  toast('Cleared '+_logTab+' logs');
+}
+
+function copyLogs(){
+  var lvl    = (document.getElementById('log-level-sel')||{}).value||'';
+  var blk    = (document.getElementById('log-block-sel')||{}).value||'';
+  var search = ((document.getElementById('log-search')||{}).value||'').toLowerCase();
+  var tab    = _logTab;
+  var lines  = _logLines.filter(function(l){
+    if(l.tab!==tab) return false;
+    if(lvl  && l.level!==lvl)  return false;
+    if(blk  && l.block!==blk)  return false;
+    if(search && (l.msg+l.level+l.block).toLowerCase().indexOf(search)<0) return false;
+    return true;
+  }).map(function(l){ return l.ts+'  '+l.level+'  ['+l.block+']  '+l.msg; }).join('\n');
+  navigator.clipboard.writeText(lines).then(function(){
+    toast('Copied '+lines.split('\n').length+' log lines to clipboard');
+  }).catch(function(){
+    toast('Copy not available in this browser');
+  });
+}
+
+// ── Fill block filter dropdown from current canvas ────────────
+function _fillLogBlockSel(){
+  var sel = document.getElementById('log-block-sel'); if(!sel) return;
+  var cur = sel.value;
+  sel.innerHTML = '<option value="">All blocks</option>'
+    + nodes.map(function(n){ return '<option value="'+n.id+'" '+(n.id===cur?'selected':'')+'>'+n.id+'</option>'; }).join('');
+}
+
+// ── Hook into monitor page open ───────────────────────────────
+var _origBuildMonitorCanvas = buildMonitorCanvas;
+buildMonitorCanvas = function(){
+  _origBuildMonitorCanvas();
+  // Always seed so logs appear even after loadJob which clears _logLines
+  if(!_logLines.length) _seedLogs();
+  _fillLogBlockSel();
+  _flushLogOutput();
+  // Start stream regardless — if Draft, seed provides history; Running adds live lines
+  if(jobState === 'Running') _startLogStream();
+  else { _stopLogStream(); _flushLogOutput(); }
+};
+
+// ── Filter logs to a specific block when clicking it in monitor ─
+var _origShowMonDetail = showMonDetail;
+showMonDetail = function(id, pct){
+  _origShowMonDetail(id, pct);
+  // pre-filter log panel to this block
+  var sel = document.getElementById('log-block-sel');
+  if(sel){ sel.value = id; applyLogFilter(); }
+  // scroll log panel into view
+  var out = document.getElementById('log-output');
+  if(out) out.scrollIntoView({behavior:'smooth', block:'nearest'});
+};
+
+// ── Stop stream when navigating away ─────────────────────────
+var _origShowPage = showPage;
+showPage = function(p, sub){
+  if(p !== 'monitor') _stopLogStream();
+  _origShowPage(p, sub);
+};
 
 // ═══════════════════════════════════════════════════════════════
 // SETTINGS (page 17)
@@ -2214,10 +2715,12 @@ function loadJob(idx){
   edges    = JSON.parse(JSON.stringify(j.edges||[]));
   nodeSeq  = JSON.parse(JSON.stringify(j.nodeSeq||{}));
   document.getElementById('job-name').value = j.name;
-  jobState = 'Draft';
+  jobState = j.state === 'Running' ? 'Running' : 'Draft';
   selNode  = null;
   undoStack = [];
   resetMonLoad();
+  // Clear old log lines so the monitor re-seeds for this job
+  _logLines = [];
   syncNames();
   saveState();
   renderCanvas();
@@ -2262,6 +2765,33 @@ var _toastT;
 function toast(msg){ var el=document.getElementById('toast'); el.textContent=msg; el.style.display='block'; clearTimeout(_toastT); _toastT=setTimeout(function(){el.style.display='none';},3200); }
 function openModal(id){ document.getElementById(id).classList.add('open'); }
 function closeModal(id){ document.getElementById(id).classList.remove('open'); }
+
+// ── Bottom panel drag-resize ──────────────────────────────────
+(function(){
+  var handle = document.getElementById('bot-resize');
+  var panel  = document.getElementById('bottom-panel');
+  var wrap   = document.getElementById('canvas-wrap');
+  if(!handle||!panel||!wrap) return;
+  var _dragging=false, _startY=0, _startH=0;
+  handle.addEventListener('mousedown',function(e){
+    _dragging=true; _startY=e.clientY; _startH=panel.offsetHeight;
+    handle.classList.add('dragging');
+    document.body.style.userSelect='none';
+    e.preventDefault();
+  });
+  document.addEventListener('mousemove',function(e){
+    if(!_dragging) return;
+    var delta = _startY - e.clientY;           // drag up = make panel taller
+    var newH  = Math.min(Math.max(_startH+delta, 80), 520);
+    panel.style.height = newH+'px';
+  });
+  document.addEventListener('mouseup',function(){
+    if(!_dragging) return;
+    _dragging=false;
+    handle.classList.remove('dragging');
+    document.body.style.userSelect='';
+  });
+})();
 </script>
 </body>
 </html>
