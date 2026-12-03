@@ -31,8 +31,7 @@ data:
         # Required so etl-flink.html, etl-cdc.html and etl-sqlmesh.html can reach
         # the ETL API when served from console.stardatadb.com.
         location /api/etl/ {
-            set $etl_api "etl-api.prod.svc.cluster.local";
-            proxy_pass            http://$etl_api:8000/api/etl/;
+            proxy_pass            http://etl-api.prod.svc.cluster.local:8000/api/etl/;
             proxy_set_header      Host              $host;
             proxy_set_header      X-Real-IP         $remote_addr;
             proxy_set_header      X-Forwarded-For   $proxy_add_x_forwarded_for;
