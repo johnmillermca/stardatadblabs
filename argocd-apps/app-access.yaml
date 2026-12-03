@@ -217,3 +217,28 @@ spec:
   syncPolicy:
     automated: { prune: true, selfHeal: true }
     syncOptions: [CreateNamespace=true, ServerSideApply=true]
+
+# ── console-spa (ETL Studio + sub-pages on console.stardatadb.com) ───────────
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: console-spa
+  namespace: argocd
+  finalizers: [resources-finalizer.argocd.io]
+  annotations:
+    argocd.argoproj.io/sync-wave: "5"
+spec:
+  project: platform
+  source:
+    repoURL: https://github.com/johnmillermca/stardatadblabs
+    targetRevision: HEAD
+    path: manifests/access
+    directory:
+      include: "console-spa.yaml"
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: access
+  syncPolicy:
+    automated: { prune: true, selfHeal: true }
+    syncOptions: [CreateNamespace=true, ServerSideApply=true]

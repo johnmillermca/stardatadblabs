@@ -85,11 +85,12 @@ def oracle_cdc_source_ddl(
     # Debezium LogMiner requires a CDB root connection; ORA-65040 fires otherwise.
     # schema-name is qualified as PDB.SCHEMA so Debezium can locate the table.
     #
-    # Schema history: use filesystem (JM PVC at /opt/flink/ha) instead of Kafka.
-    # Kafka-based history requires the topic to be pre-populated from a prior
-    # successful snapshot. With filesystem history Debezium writes/reads the DDL
-    # directly from disk — no Kafka topic dependency, no "topic missing" failure.
-    history_path = f"file:///opt/flink/ha/debezium-history-oracle-{table_name.lower()}"
+    # Schema history: MemoryDatabaseHistory stores DDL in-memory in the TM JVM.
+    # exists() always returns true so validateAndLoadDatabaseHistory never throws
+    # "db history topic missing" — which EmbeddedFlinkDatabaseHistory triggers when
+    # used with startup_mode=latest-offset (no snapshot → registerHistory() never
+    # called → exists()=false → exception).  MemoryDatabaseHistory has no
+    # filesystem path, no cross-node PVC dependency, and no Kafka topic required.
     return f"""CREATE TABLE IF NOT EXISTS `{src_id}` (
 {col_defs}
 ) WITH (
@@ -103,8 +104,7 @@ def oracle_cdc_source_ddl(
   'table-name'         = '{table_name}',
   'scan.startup.mode'  = '{startup_mode}',
   'debezium.log.mining.strategy'                     = 'online_catalog',
-  'debezium.database.history'                        = 'io.debezium.relational.history.FileDatabaseHistory',
-  'debezium.database.history.file.filename'          = '{history_path}',
+  'debezium.database.history'                        = 'io.debezium.relational.history.MemoryDatabaseHistory',
   'debezium.database.history.skip.unparseable.ddl'   = 'true',
   'debezium.database.history.store.only.monitored.tables.ddl' = 'true'
 );"""

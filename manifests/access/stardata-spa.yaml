@@ -48,10 +48,19 @@ data:
             add_header            Cache-Control "no-store" always;
         }
 
+        # index.html and ETL pages do NOT belong on stardata.stardatadb.com.
+        # index.html is the console hub (console.stardatadb.com).
+        # ETL pages (etl-flink.html, etl-cdc.html, etl-sqlmesh.html) belong to
+        # console.stardatadb.com — redirect any direct hit to the correct domain.
+        location = /index.html {
+            return 301 https://console.stardatadb.com/;
+        }
+        location ~* ^/etl-.*\.html$ {
+            return 301 https://console.stardatadb.com$request_uri;
+        }
+
         location / {
-            # DEFAULT PAGE: must be stardata.html — do NOT change to index.html.
-            # index.html is the static mock prototype (wrong page).
-            # stardata.html is the real live-query app served at stardata.stardatadb.com.
+            # Fallback: always serve stardata.html for unknown paths.
             try_files $uri /stardata.html;
         }
 
@@ -88,7 +97,7 @@ spec:
       annotations:
         # Changing this value forces a pod rollout when the ConfigMap changes.
         # Update this checksum whenever stardata-spa-conf is modified.
-        configmap-version: "c21ff16"
+        configmap-version: "f17d3a9"
     spec:
       tolerations:
         - key: dedicated
@@ -115,7 +124,7 @@ spec:
                       - worker4.local
       containers:
         - name: nginx
-          image: 192.168.1.50:30500/webconsole:v20261203-000603
+          image: 192.168.1.50:30500/webconsole:v20261203-013143
           imagePullPolicy: Always
           ports:
             - containerPort: 80

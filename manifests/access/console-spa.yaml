@@ -1,11 +1,15 @@
 # =============================================================================
-# console-spa — serves console.html (the StarData console page) on worker1.
+# console-spa — serves the StarData console SPA on worker1.
+# Domain : console.stardatadb.com
 # Routes:
-#   /auth/* /api/*  → handed upstream to console-backend by webconsole-proxy
-#   /               → console.html (checks /api/me, shows authed or unauthed state)
+#   /api/etl/*  → etl-api.prod.svc.cluster.local:8000  (ETL API proxy)
+#   /           → index.html   (home / ETL hub / StarData sub-pages SPA)
+#   /*.html     → served directly as independent pages (=404 if missing)
+#               etl-flink.html, etl-cdc.html, etl-sqlmesh.html, stargraph.html
+#               stardata.html — each loads independently, no cross-page fallback
 #
 # Exposed via ClusterIP service console-spa.access.svc.cluster.local:80
-# which webconsole-proxy routes console.stardatadb.com / to.
+# which webconsole-proxy → oauth2-proxy → spa-router route to.
 # =============================================================================
 ---
 apiVersion: v1
@@ -15,11 +19,27 @@ metadata:
   namespace: access
 data:
   default.conf: |
+    resolver 10.96.0.10 valid=10s ipv6=off;
+
     server {
         listen 80;
         server_name console.stardatadb.com _;
 
         root /usr/share/nginx/html;
+
+        # Proxy /api/etl/<path> → ETL API service in prod namespace
+        # Required so etl-flink.html, etl-cdc.html and etl-sqlmesh.html can reach
+        # the ETL API when served from console.stardatadb.com.
+        location /api/etl/ {
+            set $etl_api "etl-api.prod.svc.cluster.local";
+            proxy_pass            http://$etl_api:8000/api/etl/;
+            proxy_set_header      Host              $host;
+            proxy_set_header      X-Real-IP         $remote_addr;
+            proxy_set_header      X-Forwarded-For   $proxy_add_x_forwarded_for;
+            proxy_http_version    1.1;
+            proxy_read_timeout    300s;
+            add_header            Cache-Control "no-store" always;
+        }
 
         location / {
             try_files $uri /console.html;
@@ -29,7 +49,7 @@ data:
             add_header Cache-Control "no-cache, no-store, must-revalidate" always;
             add_header Pragma        "no-cache" always;
             add_header Expires       "0" always;
-            try_files $uri /console.html;
+            try_files $uri =404;
         }
 
         location /healthz {
@@ -60,7 +80,7 @@ spec:
         kubernetes.io/hostname: worker1.local
       containers:
         - name: nginx
-          image: 192.168.1.50:30500/webconsole:v20261202-034217
+          image: 192.168.1.50:30500/webconsole:v20261203-013143
           imagePullPolicy: Always
           ports:
             - containerPort: 80
