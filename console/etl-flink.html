@@ -1610,7 +1610,9 @@ function updateCdcCols(n){
   var cols=COLS[key]||COLS.ORDERS;
   if(colsTa) colsTa.value=cols.join('\n');
   if(pkInp) {pkInp.value=PKS[key]||'ID'; n.data.pk=pkInp.value;}
-  renderCanvas();
+  // Note: do NOT call renderCanvas() here — it would cause infinite recursion:
+  // renderCanvas → renderSideForm → updateCdcCols → renderCanvas → ...
+  // The node label updates via renderCanvas() in dtbl.onchange (user-driven only).
 }
 function buildFilterForm(n){
   var d=n.data||{};
