@@ -97,7 +97,7 @@ spec:
       annotations:
         # Changing this value forces a pod rollout when the ConfigMap changes.
         # Update this checksum whenever stardata-spa-conf is modified.
-        configmap-version: "b31f7d2"
+        configmap-version: "c48a9e1"
     spec:
       tolerations:
         - key: dedicated
@@ -124,7 +124,7 @@ spec:
                       - worker4.local
       containers:
         - name: nginx
-          image: 192.168.1.50:30500/webconsole:v20261203-021728
+          image: 192.168.1.50:30500/webconsole:v20261203-022428
           imagePullPolicy: Always
           ports:
             - containerPort: 80
