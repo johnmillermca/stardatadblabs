@@ -1855,34 +1855,36 @@ function renderSrcTables() {
 // SELECT * FROM cache_system.<table_name> ORDER BY batch_id DESC.
 var LHS_SYNCED_TABLES = [
   {
-    tbl: 'orders', appDb: 'sales', appTbl: 'orders',
-    target: 'polaris.sales_iceberg.orders',
-    lastSnapId: 8842301, lastBatch: '2 min ago', upserted: 128430, deleted: 312,
+    tbl: 'orders', appDb: 'cache_testing', appTbl: 'orders',
+    target: 'stardata_iceberg.cache_testing_iceberg.orders',
+    lastSnapId: 4806, lastBatch: '2 min ago', upserted: 128430, deleted: 312,
     status: 'completed upsert', blocked: false, blockedMsg: '',
     batches: [
-      { id:47, type:'UPSERT',  from:8800000, to:8842301, rows:1024, maxCreated:'2026-11-25 01:58:00', maxUpdated:'2026-11-25 01:58:12', status:'completed upsert', started:'2026-11-25 02:00:01', finished:'2026-11-25 02:00:14' },
-      { id:46, type:'DELETE',  from:8750000, to:8800000, rows:12,   maxCreated:'2026-11-25 01:48:00', maxUpdated:'2026-11-25 01:48:00', status:'deleted',          started:'2026-11-25 01:55:00', finished:'2026-11-25 01:55:02' },
-      { id:45, type:'UPSERT',  from:8750000, to:8800000, rows:950,  maxCreated:'2026-11-25 01:48:00', maxUpdated:'2026-11-25 01:48:33', status:'completed upsert', started:'2026-11-25 01:50:00', finished:'2026-11-25 01:50:11' },
+      { id:4806, type:'UPSERT', from:0, to:0, rows:1024, maxCreated:'2026-12-02 23:50:07', maxUpdated:'2026-12-02 23:50:07', status:'completed upsert', started:'2026-12-02 23:49:53', finished:'2026-12-02 23:50:07' },
+      { id:4805, type:'UPSERT', from:0, to:0, rows:950,  maxCreated:'2026-12-02 23:49:00', maxUpdated:'2026-12-02 23:49:00', status:'completed upsert', started:'2026-12-02 23:48:46', finished:'2026-12-02 23:49:00' },
+      { id:4804, type:'UPSERT', from:0, to:0, rows:980,  maxCreated:'2026-12-02 23:47:53', maxUpdated:'2026-12-02 23:47:53', status:'completed upsert', started:'2026-12-02 23:47:39', finished:'2026-12-02 23:47:53' },
     ]
   },
   {
-    tbl: 'customers', appDb: 'sales', appTbl: 'customers',
-    target: 'polaris.sales_iceberg.customers',
-    lastSnapId: 4421088, lastBatch: '6 h ago', upserted: 54210, deleted: 88,
-    status: 'failed', blocked: true,
-    blockedMsg: 'MERGE INTO failed: schema mismatch on column "email_hash" — Iceberg type string, Doris type LARGEINT',
+    tbl: 'customers', appDb: 'cache_testing', appTbl: 'customers',
+    target: 'stardata_iceberg.cache_testing_iceberg.customers',
+    lastSnapId: 4791, lastBatch: '6 h ago', upserted: 54210, deleted: 88,
+    status: 'completed upsert', blocked: false, blockedMsg: '',
     batches: [
-      { id:12, type:'UPSERT', from:4400000, to:4421088, rows:0, maxCreated:'2026-11-24 20:00:00', maxUpdated:'2026-11-24 20:00:00', status:'failed', started:'2026-11-24 20:00:05', finished:'2026-11-24 20:00:07' },
-      { id:11, type:'DELETE', from:4350000, to:4400000, rows:4, maxCreated:'2026-11-24 14:00:00', maxUpdated:'2026-11-24 14:00:00', status:'deleted', started:'2026-11-24 14:05:00', finished:'2026-11-24 14:05:01' },
+      { id:4791, type:'UPSERT', from:0, to:0, rows:120, maxCreated:'2026-12-02 23:50:03', maxUpdated:'2026-12-02 23:50:03', status:'completed upsert', started:'2026-12-02 23:49:49', finished:'2026-12-02 23:50:03' },
+      { id:4790, type:'UPSERT', from:0, to:0, rows:88,  maxCreated:'2026-12-02 23:48:56', maxUpdated:'2026-12-02 23:48:56', status:'completed upsert', started:'2026-12-02 23:48:42', finished:'2026-12-02 23:48:56' },
+      { id:4789, type:'UPSERT', from:0, to:0, rows:95,  maxCreated:'2026-12-02 23:47:50', maxUpdated:'2026-12-02 23:47:50', status:'completed upsert', started:'2026-12-02 23:47:36', finished:'2026-12-02 23:47:50' },
     ]
   },
   {
-    tbl: 'products', appDb: 'inventory', appTbl: 'products',
-    target: 'polaris.inventory_iceberg.products',
-    lastSnapId: 991200, lastBatch: '12 h ago', upserted: 8800, deleted: 20,
+    tbl: 'products', appDb: 'cache_testing', appTbl: 'products',
+    target: 'stardata_iceberg.cache_testing_iceberg.products',
+    lastSnapId: 4784, lastBatch: '12 h ago', upserted: 8800, deleted: 20,
     status: 'completed upsert', blocked: false, blockedMsg: '',
     batches: [
-      { id:8, type:'UPSERT', from:988000, to:991200, rows:120, maxCreated:'2026-11-24 14:00:00', maxUpdated:'2026-11-24 14:00:40', status:'completed upsert', started:'2026-11-24 14:00:00', finished:'2026-11-24 14:00:03' },
+      { id:4784, type:'UPSERT', from:0, to:0, rows:120, maxCreated:'2026-12-02 23:50:08', maxUpdated:'2026-12-02 23:50:08', status:'completed upsert', started:'2026-12-02 23:49:54', finished:'2026-12-02 23:50:08' },
+      { id:4783, type:'UPSERT', from:0, to:0, rows:88,  maxCreated:'2026-12-02 23:49:01', maxUpdated:'2026-12-02 23:49:01', status:'completed upsert', started:'2026-12-02 23:48:47', finished:'2026-12-02 23:49:01' },
+      { id:4782, type:'UPSERT', from:0, to:0, rows:95,  maxCreated:'2026-12-02 23:47:54', maxUpdated:'2026-12-02 23:47:54', status:'completed upsert', started:'2026-12-02 23:47:40', finished:'2026-12-02 23:47:54' },
     ]
   },
 ];
