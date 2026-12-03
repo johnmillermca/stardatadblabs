@@ -99,8 +99,6 @@ main{overflow:hidden;display:flex;flex-direction:column;height:100vh}
   cursor:crosshair;
   z-index:25;
 }
-/* node inner/bar are click-transparent so clicks always reach the cnode div */
-.cn-bar,.cn-inner,.cn-title,.cn-sub{pointer-events:none}
 .cnode:hover .port-out,.cnode.sel .port-out{opacity:1;pointer-events:auto;}
 .port-out:hover,.port-out.dragging{border-color:var(--acc);background:var(--acc);color:#fff;}
 .cv-area.connecting .port-out{opacity:1;pointer-events:auto;}
