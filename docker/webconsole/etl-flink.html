@@ -1157,7 +1157,7 @@ document.addEventListener('click',function(e){
 // ═══════════════════════════════════════════════════════════════
 // CANVAS: NODES + EDGES  (localStorage-backed persistence)
 // ═══════════════════════════════════════════════════════════════
-var LS_KEY = 'etl_flink_canvas';
+var LS_KEY = 'etl_flink_canvas_v2';
 function saveState(){
   try {
     localStorage.setItem(LS_KEY, JSON.stringify({
@@ -1236,6 +1236,7 @@ function renderCanvas(){
   cv.querySelectorAll('.cnode').forEach(function(n){n.remove();});
   // draw nodes
   nodes.forEach(function(n){
+    if(!n.data) n.data={};  // guard against stale localStorage nodes with no data object
     var div=document.createElement('div');
     div.className='cnode'+(n.id===selNode?' sel':'');
     div.id='cn-'+n.id;
@@ -1246,7 +1247,7 @@ function renderCanvas(){
     var isCdc=n.type==='cdc-oracle'||n.type==='catalog'||n.type==='files'||n.type==='testdata';
     var title=document.createElement('div'); title.className='cn-title'; title.textContent=n.id;
     var sub=document.createElement('div'); sub.className='cn-sub';
-    sub.textContent=isCdc&&n.data.table ? (n.data.table.split('.').pop()||NODE_LABELS[n.type]) : NODE_LABELS[n.type]||n.type;
+    sub.textContent=isCdc&&n.data&&n.data.table ? (n.data.table.split('.').pop()||NODE_LABELS[n.type]) : NODE_LABELS[n.type]||n.type;
     inner.appendChild(title); inner.appendChild(sub);
     // input port (all except sources)
     if(!isCdc){

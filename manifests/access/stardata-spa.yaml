@@ -124,7 +124,7 @@ spec:
                       - worker4.local
       containers:
         - name: nginx
-          image: 192.168.1.50:30500/webconsole:v20261203-024908
+          image: 192.168.1.50:30500/webconsole:v20261203-025956
           imagePullPolicy: Always
           ports:
             - containerPort: 80
