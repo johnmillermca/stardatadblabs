@@ -36,10 +36,10 @@ class FlinkError(Exception):
 # Session management
 # ─────────────────────────────────────────────────────────────
 
-async def open_session(session_name: str = "etl-api") -> str:
+async def open_session(session_name: str = "etl-api", properties: dict | None = None) -> str:
     """Open a SQL Gateway session, return session_handle."""
     url = f"{FLINK_GATEWAY}/v3/sessions"
-    payload = {"sessionName": session_name, "properties": {}}
+    payload = {"sessionName": session_name, "properties": properties or {}}
     async with httpx.AsyncClient(timeout=TIMEOUT) as client:
         r = await client.post(url, json=payload)
     r.raise_for_status()
@@ -486,7 +486,15 @@ async def submit_sql_pipeline(
     savepoint_path: when set, inject SET 'execution.savepoint.path' before INSERT
     statements so Flink restores state from that savepoint instead of starting fresh.
     """
-    sid = await open_session(session_name=job_name)
+    sid = await open_session(
+        session_name=job_name,
+        properties={
+            # Enable checkpointing — without this the interval is Long.MAX_VALUE
+            # and the Doris stream-load sink never commits rows to storage.
+            "execution.checkpointing.interval": "30s",
+            "execution.checkpointing.mode": "AT_LEAST_ONCE",
+        },
+    )
     job_ids: list[str] = []
     try:
         ddl_stmts = [s for s in statements if not s.strip().upper().startswith("INSERT")]
