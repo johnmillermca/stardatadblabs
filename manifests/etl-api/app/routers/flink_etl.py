@@ -259,6 +259,111 @@ async def get_sql(
 
 
 # ─────────────────────────────────────────────────────────────
+# STATELESS SQL PREVIEW  (no job record needed)
+# ─────────────────────────────────────────────────────────────
+
+from pydantic import BaseModel as _PreviewBase
+class PreviewSqlRequest(_PreviewBase):
+    job_name: str = "new_pipeline"
+    nodes: list[dict] = []
+    edges: list[list[str]] = []
+    target_table: str = ""
+    table_type: str = "native"
+    startup_mode: str = "latest-offset"
+
+
+@router.post("/preview-sql")
+async def preview_sql(body: PreviewSqlRequest) -> dict:
+    """
+    Generate Flink SQL from raw canvas nodes without a saved job record.
+    Called by the UI's Flink SQL tab so the preview is always generated
+    by the same backend logic that runs the job.
+
+    nodes must use the CanvasNode shape:
+      { id, kind (src/trf/tgt), sub (oracle/doris/filter/…), label ("id\\ntable_name"), x, y }
+
+    The UI sends its raw node format; we normalise it here:
+      type=cdc-oracle  → kind=src, sub=oracle
+      type=doris-upsert/doris-append → kind=tgt, sub=doris
+      others           → kind=trf, sub=<type>
+    label is set to   "<node.id>\\n<data.table split on . pop>"
+    """
+    # Normalise raw canvas nodes (UI format) to CanvasNode shape
+    gen_nodes: list[dict] = []
+    src_table = ""
+    target_table = body.target_table
+
+    for n in body.nodes:
+        t = n.get("type") or n.get("kind") or ""
+        d = n.get("data") or {}
+        raw_table = (d.get("table") or "").split(".")[-1]
+
+        if t in ("cdc-oracle", "catalog", "files", "testdata") or t == "src":
+            if not src_table:
+                src_table = raw_table
+            gen_nodes.append({
+                "id": n.get("id", ""),
+                "kind": "src",
+                "sub": "oracle" if t in ("cdc-oracle", "src") else ("oracle" if t == "catalog" else t),
+                "label": n.get("id", "") + "\n" + raw_table,
+                "x": n.get("x", 0), "y": n.get("y", 0),
+            })
+        elif t in ("doris-upsert", "doris-append") or t == "tgt":
+            if not target_table:
+                target_table = raw_table
+            gen_nodes.append({
+                "id": n.get("id", ""),
+                "kind": "tgt",
+                "sub": "doris",
+                "label": n.get("id", "") + "\n" + raw_table,
+                "x": n.get("x", 0), "y": n.get("y", 0),
+            })
+        else:
+            cond = (n.get("label") or d.get("condition") or "")
+            gen_nodes.append({
+                "id": n.get("id", ""),
+                "kind": n.get("kind", "trf"),
+                "sub": t or n.get("sub", "filter"),
+                "label": n.get("id", "") + "\n" + cond,
+                "x": n.get("x", 0), "y": n.get("y", 0),
+            })
+
+    # Introspect real columns from Oracle if we have a src table
+    cols: list[dict] = []
+    pks: list[str] = []
+    if src_table:
+        try:
+            cols, pks = await _resolve_src_columns("oracle", src_table)
+        except Exception:
+            pass
+    if not cols:
+        cols = [{"name": "id", "type": "BIGINT", "nullable": False, "key": True}]
+        pks = ["id"]
+
+    if not target_table:
+        target_table = body.job_name
+
+    sql = generate_canvas_sql(
+        job_name=body.job_name,
+        nodes=gen_nodes,
+        edges=body.edges,
+        target_table=target_table,
+        table_type=body.table_type,
+        src_columns=cols,
+        src_pks=pks,
+        startup_mode=body.startup_mode,
+    )
+
+    return {
+        "sql": sql,
+        "columns": cols,
+        "primary_keys": pks,
+        "target_table": target_table,
+        "src_table": src_table,
+    }
+
+
+# ─────────────────────────────────────────────────────────────
 # START
 # ─────────────────────────────────────────────────────────────
 

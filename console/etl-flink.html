@@ -1750,139 +1750,55 @@ function getNodeCols(n){
 // ═══════════════════════════════════════════════════════════════
 // FLINK SQL GENERATION
 // ═══════════════════════════════════════════════════════════════
-function generateSQL(){
-  var lines=["SET 'execution.checkpointing.interval' = '30s';",""];
-  var visited=new Set();
-  function walk(id){
-    if(visited.has(id)) return; visited.add(id);
-    var ups=edges.filter(function(e){return e.to===id;});
-    ups.forEach(function(e){walk(e.from);});
-    var n=nodes.find(function(x){return x.id===id;}); if(!n) return;
-    var d=n.data||{};
-    var cols=getNodeCols(n);
-    var colDefs=cols.map(function(c){return '  `'+c.split(' ')[0]+'` '+c.split(' ').slice(1).join(' ');}).join(',\n');
-    var pk=d.pk||'ORDER_ID';
-    if(n.type==='cdc-oracle'){
-      var tbl=(d.table||'CACHE_TESTING.ORDERS').split('.').pop();
-      var schema='CACHE_TESTING';
-      var startupMode=d.startMode||'latest-offset';
-      lines.push('-- Source: '+n.id+' (Oracle CDC)');
-      lines.push('CREATE TABLE IF NOT EXISTS `'+n.id+'` (');
-      lines.push(colDefs+',');
-      lines.push('  PRIMARY KEY (`'+pk+'`) NOT ENFORCED');
-      lines.push(") WITH (");
-      lines.push("  'connector'                                        = 'oracle-cdc',");
-      lines.push("  'hostname'                                         = 'oracle-xe.prod.svc.cluster.local',");
-      lines.push("  'port'                                             = '1521',");
-      lines.push("  'username'                                         = 'C##DBZUSER',");
-      lines.push("  'password'                                         = '${ORACLE_PASS}',");
-      lines.push("  'database-name'                                    = 'XE',");
-      lines.push("  'schema-name'                                      = '"+schema+"',");
-      lines.push("  'table-name'                                       = '"+tbl+"',");
-      lines.push("  'scan.startup.mode'                                = '"+startupMode+"',");
-      lines.push("  'debezium.log.mining.strategy'                     = 'online_catalog',");
-      lines.push("  'debezium.database.history'                        = 'io.debezium.relational.history.MemoryDatabaseHistory',");
-      lines.push("  'debezium.database.history.skip.unparseable.ddl'   = 'true',");
-      lines.push("  'debezium.database.history.store.only.monitored.tables.ddl' = 'true'");
-      lines.push(');'); lines.push('');
-    } else if(n.type==='catalog'){
-      lines.push('-- Source: '+n.id+' (Catalog)');
-      lines.push("-- Configure catalog connector manually for: "+(d.table||'table'));
-      lines.push('');
-    } else if(n.type==='filter'){
-      var up=edges.filter(function(e){return e.to===n.id;}).map(function(e){return e.from;})[0]||'src';
-      lines.push('-- Filter: '+n.id);
-      lines.push('CREATE VIEW `'+n.id+'` AS');
-      lines.push('SELECT * FROM `'+up+'`');
-      lines.push('WHERE '+(d.condition||'1=1')+';'); lines.push('');
-    } else if(n.type==='columns'){
-      var up=edges.filter(function(e){return e.to===n.id;}).map(function(e){return e.from;})[0]||'src';
-      lines.push('-- Columns: '+n.id);
-      lines.push('CREATE VIEW `'+n.id+'` AS');
-      lines.push('SELECT *, '+(d.expr||'/* add expressions */')+' FROM `'+up+'`;'); lines.push('');
-    } else if(n.type==='dedup'){
-      var up=edges.filter(function(e){return e.to===n.id;}).map(function(e){return e.from;})[0]||'src';
-      lines.push('-- Deduplicate: '+n.id);
-      lines.push('CREATE VIEW `'+n.id+'` AS');
-      lines.push('SELECT * FROM (');
-      lines.push('  SELECT *, ROW_NUMBER() OVER (PARTITION BY `'+(d.key||'ORDER_ID')+'` ORDER BY `'+(d.orderBy||'ORDER_DATE')+'`) AS _rn');
-      lines.push('  FROM `'+up+'`');
-      lines.push(') WHERE _rn = 1;'); lines.push('');
-    } else if(n.type==='topn'){
-      var up=edges.filter(function(e){return e.to===n.id;}).map(function(e){return e.from;})[0]||'src';
-      lines.push('-- Top-N: '+n.id);
-      lines.push('CREATE VIEW `'+n.id+'` AS');
-      lines.push('SELECT * FROM (');
-      lines.push('  SELECT *, ROW_NUMBER() OVER (PARTITION BY `'+(d.partBy||'CUSTOMER_ID')+'` ORDER BY `'+(d.orderBy||'TOTAL_AMOUNT')+' DESC`) AS _rn');
-      lines.push('  FROM `'+up+'`');
-      lines.push(') WHERE _rn <= '+(d.n||5)+';'); lines.push('');
-    } else if(n.type==='window-agg'){
-      var up=edges.filter(function(e){return e.to===n.id;}).map(function(e){return e.from;})[0]||'src';
-      lines.push('-- Window aggregate: '+n.id);
-      lines.push('CREATE VIEW `'+n.id+'` AS');
-      lines.push('SELECT `'+(d.groupBy||'CUSTOMER_ID')+'`, window_start, window_end,');
-      lines.push('  '+(d.outputs||'COUNT(*) AS cnt').replace(/\n/g,',\n  '));
-      lines.push('FROM TABLE(TUMBLE(TABLE `'+up+'`, DESCRIPTOR(ORDER_DATE), INTERVAL \''+(d.size||'1')+'\'  MINUTE))');
-      lines.push('GROUP BY `'+(d.groupBy||'CUSTOMER_ID')+'`, window_start, window_end;'); lines.push('');
-    } else if(n.type==='group-agg'){
-      var up=edges.filter(function(e){return e.to===n.id;}).map(function(e){return e.from;})[0]||'src';
-      lines.push('-- Group aggregate: '+n.id);
-      lines.push('CREATE VIEW `'+n.id+'` AS');
-      lines.push('SELECT `'+(d.groupBy||'CUSTOMER_ID')+'`,');
-      lines.push('  '+(d.outputs||'COUNT(*) AS cnt, SUM(TOTAL_AMOUNT) AS revenue').replace(/\n/g,',\n  '));
-      lines.push('FROM `'+up+'`');
-      lines.push('GROUP BY `'+(d.groupBy||'CUSTOMER_ID')+'`;'); lines.push('');
-    } else if(n.type==='lookup'){
-      var up=edges.filter(function(e){return e.to===n.id;}).map(function(e){return e.from;})[0]||'src';
-      lines.push('-- Lookup: '+n.id);
-      lines.push('-- (Lookup join SQL generated at compile time from connection details)');
-      lines.push('CREATE VIEW `'+n.id+'` AS SELECT l.*, r.FIRST_NAME, r.EMAIL FROM `'+up+'` l LEFT JOIN `'+(d.dimTable||'ODS_CACHING.customers')+'` FOR SYSTEM_TIME AS OF l.proc_time AS r ON l.CUSTOMER_ID = r.CUSTOMER_ID;'); lines.push('');
-    } else if(n.type==='temporal-join'){
-      var up=edges.filter(function(e){return e.to===n.id;}).map(function(e){return e.from;})[0]||'src';
-      lines.push('-- Temporal join: '+n.id);
-      lines.push('CREATE VIEW `'+n.id+'` AS');
-      lines.push('SELECT l.*, r.*');
-      lines.push('FROM `'+up+'` l');
-      lines.push('LEFT JOIN `'+(d.dimTable||'ODS_CACHING.fx_rates')+'` FOR SYSTEM_TIME AS OF l.ORDER_DATE AS r');
-      lines.push('ON l.PAYMENT_METHOD = r.currency;'); lines.push('');
-    } else if(n.type==='doris-upsert'||n.type==='doris-append'){
-      var up=edges.filter(function(e){return e.to===n.id;}).map(function(e){return e.from;})[0]||'src';
-      var tgtTbl=d.table||'ODS_CACHING.orders';
-      var colList=cols.map(function(c){return '`'+c.split(' ')[0]+'`';}).join(', ');
-      lines.push('-- Target: '+n.id+' (Doris '+(n.type==='doris-upsert'?'Upsert':'Append')+')');
-      lines.push('CREATE TABLE IF NOT EXISTS `sink_'+n.id+'` (');
-      lines.push(colDefs+',');
-      lines.push('  PRIMARY KEY (`'+pk+'`) NOT ENFORCED');
-      lines.push(") WITH (");
-      lines.push("  'connector'              = 'doris',");
-      lines.push("  'fenodes'                = 'stardata-fe.prod.svc.cluster.local:8030',");
-      lines.push("  'table.identifier'       = '"+tgtTbl+"',");
-      lines.push("  'username'               = 'root',");
-      lines.push("  'password'               = '${DORIS_PASS}',");
-      lines.push("  'sink.properties.format' = 'json',");
-      lines.push("  'sink.enable-delete'     = '"+(n.type==='doris-upsert'?'true':'false')+"',");
-      lines.push("  'sink.label-prefix'      = 'etl_"+n.id+"'");
-      lines.push(');');
-      lines.push('INSERT INTO `sink_'+n.id+'` SELECT '+colList+' FROM `'+up+'`;'); lines.push('');
-    } else if(n.type==='quality'){
-      var up=edges.filter(function(e){return e.to===n.id;}).map(function(e){return e.from;})[0]||'src';
-      lines.push('-- Quality rules: '+n.id);
-      var rules=(d.rules||'').split('\n').map(function(r){var parts=r.split(':'); return parts.length>1?parts[1].trim():r;}).filter(Boolean);
-      var goodCond=rules.length?'('+rules.join(') AND (')+')'   :'1=1';
-      var badCond=rules.length?'NOT (('+rules.join(') AND (')+'))':'1=0';
-      lines.push('CREATE VIEW `'+n.id+'` AS SELECT * FROM `'+up+'` WHERE '+goodCond+';');
-      lines.push('-- (Bad rows written to rejects table with reason)'); lines.push('');
-    } else if(n.type==='rejects'){
-      lines.push('-- (Rejects handled by upstream quality/filter block)'); lines.push('');
-    }
+// generateSQL() — calls the ETL API backend (/api/etl/flink/preview-sql).
+// The backend uses the same generate_canvas_sql() that actually runs the job,
+// so the preview is always accurate and consistent.
+// Returns the last cached SQL string synchronously (for validate checks);
+// async updates happen via _fetchSqlFromBackend().
+var _cachedSQL = '';
+function generateSQL(){ return _cachedSQL; }
+
+function _fetchSqlFromBackend(onDone){
+  if(!nodes.length){
+    _cachedSQL = '-- Add a source and target block to generate SQL.';
+    if(onDone) onDone(_cachedSQL);
+    return;
   }
-  // find sinks (nodes with no outgoing edges)
-  var sinkIds=nodes.filter(function(n){return !edges.some(function(e){return e.from===n.id;});}).map(function(n){return n.id;});
-  sinkIds.forEach(function(id){walk(id);});
-  // also walk any disconnected nodes
-  nodes.forEach(function(n){if(!visited.has(n.id)) walk(n.id);});
-  return lines.join('\n');
+  var jobName = (document.getElementById('job-name')||{value:'new_pipeline'}).value || 'new_pipeline';
+  var tgtNode = nodes.find(function(n){ return n.type==='doris-upsert'||n.type==='doris-append'; });
+  var targetTable = tgtNode ? ((tgtNode.data||{}).table||'').split('.').pop() : jobName;
+  var payload = {
+    job_name: jobName,
+    nodes: nodes,
+    edges: edges,
+    target_table: targetTable,
+    table_type: 'native',
+    startup_mode: 'latest-offset'
+  };
+  fetch('/api/etl/flink/preview-sql', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(payload)
+  })
+  .then(function(r){ return r.json(); })
+  .then(function(data){
+    _cachedSQL = data.sql || '-- (empty)';
+    // Also update column display if columns returned
+    if(data.columns && data.columns.length){
+      _cachedColumns = data.columns;
+      _cachedPKs     = data.primary_keys || [];
+    }
+    if(onDone) onDone(_cachedSQL);
+  })
+  .catch(function(err){
+    _cachedSQL = '-- Error fetching SQL from backend: ' + err;
+    if(onDone) onDone(_cachedSQL);
+  });
 }
+
+// Column cache (populated by _fetchSqlFromBackend)
+var _cachedColumns = [];
+var _cachedPKs     = [];
 
 // ═══════════════════════════════════════════════════════════════
 // BOTTOM TABS
@@ -1916,7 +1832,11 @@ function switchBotTab(t){
   });
   document.getElementById('bt-'+t).classList.add('on');
   document.getElementById('bp-'+t).classList.add('on');
-  if(t==='sql') document.getElementById('sql-output').textContent=generateSQL();
+  if(t==='sql'){
+    var out = document.getElementById('sql-output');
+    out.textContent = '-- Generating SQL from backend…';
+    _fetchSqlFromBackend(function(sql){ out.textContent = sql; });
+  }
   if(t==='preview-tab') fillPreviewBlocksBot();
   if(t==='actlog'){ _renderActLog(); var b=document.getElementById('actlog-badge'); if(b) b.style.display='none'; }
 }
@@ -1949,12 +1869,11 @@ function updateProblems(){
 function runValidate(){
   var btn=document.getElementById('val-btn'); if(!btn) return;
   btn.disabled=true; btn.textContent='⏳ Validating…';
-  setTimeout(function(){
+  _fetchSqlFromBackend(function(sql){
     btn.disabled=false; btn.textContent='Validate';
     var checks=[];
     // check 1: SQL compiles
-    var sql=generateSQL();
-    checks.push({ok:sql.length>50, msg:'Flink SQL compiles',
+    checks.push({ok:sql.length>50 && sql.indexOf('CREATE TABLE')!==-1, msg:'Flink SQL compiles',
       detail: sql.length>50
         ? 'Generated '+sql.split('\n').length+' lines of SQL — click "View generated SQL" below to inspect'
         : 'Canvas has no blocks — add a source and target, then validate again'});
@@ -2017,7 +1936,7 @@ function runValidate(){
     _actEntry(errs?'✗':'✓', 'Validate ran — '+(errs?errs+' error(s)':'all checks passed')+' · SQL: '+sql.split('\n').length+' lines generated');
     toast(errs?'Validation: '+errs+' error(s)':'Validation complete — ✓ all checks passed');
     if(!errs) document.getElementById('submit-btn').disabled=false;
-  },1600);
+  });
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -2170,10 +2089,77 @@ function _apiJobId(){
 function _callJobStart(startupMode, savepointPath, label, onSuccess, onError){
   var jid = _apiJobId();
   if(!jid){
-    // No backend id — UI-only mode; update state optimistically
-    if(onSuccess) onSuccess(null);
+    // No backend record yet — auto-create one from the current canvas, then start.
+    _autoCreateJobThenStart(startupMode, savepointPath, label, onSuccess, onError);
     return;
   }
+  _doStartByJobId(jid, startupMode, savepointPath, onSuccess, onError);
+}
+
+// Auto-creates a FlinkJob record from the current canvas nodes, then starts it.
+function _autoCreateJobThenStart(startupMode, savepointPath, label, onSuccess, onError){
+  var jobName  = (document.getElementById('job-name')||{value:'new_pipeline'}).value || 'new_pipeline';
+  var srcNode  = nodes.find(function(n){ return n.type==='cdc-oracle'||n.type==='catalog'||n.type==='files'||n.type==='testdata'; });
+  var tgtNode  = nodes.find(function(n){ return n.type==='doris-upsert'||n.type==='doris-append'; });
+  if(!srcNode || !tgtNode){
+    toast('⚠ Canvas needs a source and a Doris target before starting');
+    if(onError) onError('No source or target on canvas');
+    return;
+  }
+  var srcTable    = ((srcNode.data||{}).table||'').split('.').pop() || 'ORDERS';
+  var targetTable = ((tgtNode.data||{}).table||'').split('.').pop() || jobName;
+  var tableType   = tgtNode.type === 'doris-append' ? 'native' : 'native';
+
+  var createBody = {
+    name: jobName,
+    src_type: srcNode.type === 'cdc-oracle' ? 'oracle' : (srcNode.type === 'catalog' ? 'oracle' : 'oracle'),
+    src_table: srcTable,
+    target_table: targetTable,
+    target_db: 'ODS_CACHING',
+    table_type: tableType,
+    canvas_nodes: nodes.map(function(n){
+      return { id: n.id, kind: (n.type==='cdc-oracle'||n.type==='catalog'||n.type==='files'||n.type==='testdata') ? 'src'
+                                : (n.type==='doris-upsert'||n.type==='doris-append') ? 'tgt' : 'trf',
+               sub: n.type==='cdc-oracle' ? 'oracle' : n.type==='doris-upsert'||n.type==='doris-append' ? 'doris' : n.type,
+               label: n.id+'\n'+((n.data||{}).table||'').split('.').pop(),
+               x: n.x, y: n.y };
+    }),
+    canvas_edges: edges.map(function(e){ return [e.from, e.to]; })
+  };
+
+  _injectSystemLog('INFO','job','Creating job record on backend for "'+jobName+'"…');
+  fetch('/api/etl/flink/jobs', {
+    method: 'POST',
+    headers: {'Content-Type':'application/json'},
+    body: JSON.stringify(createBody)
+  })
+  .then(function(r){ return r.json(); })
+  .then(function(created){
+    if(!created.id){
+      var msg = created.detail || 'Job creation failed';
+      toast('⚠ ' + msg);
+      if(onError) onError(msg);
+      return;
+    }
+    _activeApiJobId = created.id;
+    // Also persist to localStorage so _apiJobId() finds it on future navigations
+    var jobs = getSubmittedJobs();
+    var exists = jobs.some(function(j){ return j.name === jobName; });
+    if(!exists){ jobs.unshift({ name: jobName, api_id: created.id, savepoint_path: null, state: 'Running' }); }
+    else { jobs.forEach(function(j){ if(j.name===jobName) j.api_id = created.id; }); }
+    try { localStorage.setItem(LS_SUBMITTED, JSON.stringify(jobs)); } catch(e){}
+    _injectSystemLog('INFO','job','Job record created — id='+created.id+', submitting to Flink…');
+    _doStartByJobId(created.id, startupMode, savepointPath, onSuccess, onError);
+  })
+  .catch(function(err){
+    console.warn('Auto-create job failed:', err);
+    // Fall through to UI-only mode so canvas is not frozen
+    _injectSystemLog('WARN','job','Backend unreachable — running in offline mode');
+    if(onSuccess) onSuccess(null);
+  });
+}
+
+function _doStartByJobId(jid, startupMode, savepointPath, onSuccess, onError){
   var body = { startup_mode: startupMode };
   if(savepointPath) body.savepoint_path = savepointPath;
   fetch('/api/etl/flink/jobs/'+jid+'/start', {
@@ -2243,7 +2229,9 @@ function doStart(){
   } else if(mode.indexOf('log position') !== -1){
     startupMode = 'specific-offset'; label = 'Changes from log position';
   } else {
-    startupMode = 'snapshot'; label = 'Full snapshot then changes';
+    // Default: stream from current log position (safe for Oracle CDC — avoids
+    // snapshot phase which requires a durable DDL history store).
+    startupMode = 'never'; label = 'Changes only from now';
   }
 
   // Optimistic UI update immediately
