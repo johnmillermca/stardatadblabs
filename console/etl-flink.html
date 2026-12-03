@@ -97,7 +97,10 @@ main{overflow:hidden;display:flex;flex-direction:column;height:100vh}
   opacity:0;transition:opacity .15s,border-color .15s,background .15s,color .15s;
   pointer-events:none;
   cursor:crosshair;
+  z-index:25;
 }
+/* node inner/bar are click-transparent so clicks always reach the cnode div */
+.cn-bar,.cn-inner,.cn-title,.cn-sub{pointer-events:none}
 .cnode:hover .port-out,.cnode.sel .port-out{opacity:1;pointer-events:auto;}
 .port-out:hover,.port-out.dragging{border-color:var(--acc);background:var(--acc);color:#fff;}
 .cv-area.connecting .port-out{opacity:1;pointer-events:auto;}
@@ -1261,7 +1264,7 @@ function renderCanvas(){
       po.title='Drag to connect';
       // Unified pointer handler: mousedown starts drag; if mouse never moves it acts as a click.
       po.onmousedown=function(e){
-        e.stopPropagation(); e.preventDefault();
+        e.stopPropagation();
         var moved=false;
         var startX=e.clientX, startY=e.clientY;
         po.classList.add('dragging');
@@ -1459,22 +1462,53 @@ function renderSideForm(id){
   var n=nodes.find(function(x){return x.id===id;}); if(!n) return;
   var el=document.getElementById('side-form');
   el.innerHTML='<div class="side-title">'+n.id+'</div><div class="side-type">'+NODE_SUBTYPES[n.type]+'</div>'+buildForm(n);
-  // wire dynamic selects
+
+  // ── CDC source wiring ──────────────────────────────────────────
   var dbt=el.querySelector('#f-dbtype');
-  if(dbt) dbt.onchange=function(){updateCdcConns(n);};
+  if(dbt) dbt.onchange=function(){n.data.dbtype=this.value; updateCdcConns(n);};
   var dconn=el.querySelector('#f-conn');
-  if(dconn) dconn.onchange=function(){updateCdcTables(n);};
+  if(dconn) dconn.onchange=function(){n.data.conn=this.value; updateCdcTables(n);};
   var dtbl=el.querySelector('#f-table');
   if(dtbl) dtbl.onchange=function(){updateCdcCols(n);};
-  // window type radio
+  // start mode
+  var startMode=el.querySelector('#f-start-mode');
+  if(startMode) startMode.onchange=function(){n.data.startMode=this.value;};
+  // snapshot chunk size
+  var chunkSize=el.querySelector('#f-chunk-size');
+  if(chunkSize) chunkSize.oninput=function(){n.data.chunkSize=this.value;};
+  // event time column
+  var evtime=el.querySelector('#f-evtime');
+  if(evtime) evtime.onchange=function(){n.data.eventTime=this.value;};
+  // watermark delay
+  var wmDelay=el.querySelector('#f-wm-delay');
+  if(wmDelay) wmDelay.oninput=function(){n.data.wmDelay=this.value;};
+
+  // ── Filter wiring ──────────────────────────────────────────────
+  var filterCond=el.querySelector('#f-filter-cond');
+  if(filterCond) filterCond.oninput=function(){n.data.condition=this.value;};
+
+  // ── Top-N wiring ───────────────────────────────────────────────
+  var topnPart=el.querySelector('#f-topn-part');
+  if(topnPart) topnPart.oninput=function(){n.data.partBy=this.value;};
+  var topnOrder=el.querySelector('#f-topn-order');
+  if(topnOrder) topnOrder.oninput=function(){n.data.orderBy=this.value;};
+  var topnN=el.querySelector('#f-topn-n');
+  if(topnN) topnN.oninput=function(){n.data.n=this.value;};
+
+  // ── Doris target wiring ────────────────────────────────────────
+  var dorisTbl=el.querySelector('#f-doris-table');
+  if(dorisTbl) dorisTbl.onchange=function(){n.data.table=this.value;};
+
+  // ── window type radio ──────────────────────────────────────────
   el.querySelectorAll('.wt-radio').forEach(function(r){r.onchange=function(){updateWindowFields(n,r.value);};});
   // write mode radio
   el.querySelectorAll('.wm-radio').forEach(function(r){r.onchange=function(){updateWriteMode(r.value);};});
-  // name edit
+
+  // ── Name edit ──────────────────────────────────────────────────
   var nameInp=el.querySelector('#f-node-name');
   if(nameInp) nameInp.oninput=function(){n.id=this.value||id; renderCanvas();};
+
   // ── Initialise CDC node data from current select values on first render ──
-  // This fixes "no table selected" when a node is freshly added or loaded
   if(n.type==='cdc-oracle' && dtbl){
     if(!n.data.table) n.data.table=dtbl.value;
     updateCdcCols(n);
@@ -1529,16 +1563,19 @@ function buildCdcForm(n){
   var cols=d.table ? (COLS[(d.table||'').split('.').pop()]||[]) : COLS.ORDERS;
   var colsText=cols.join('\n');
   var pk=d.pk||'ORDER_ID';
+  var startModeVal=d.startMode||'latest-offset';
+  var wmDelayVal=d.wmDelay||'2';
+  var evtimeVal=d.eventTime||'ORDER_DATE';
   return f('Name','<input class="inp" id="f-node-name" value="'+n.id+'">')+
   f('Database type','<select class="sel" id="f-dbtype"><option'+(dbtype==='Oracle'?' selected':'')+'>Oracle</option><option'+(dbtype==='PostgreSQL'?' selected':'')+'>PostgreSQL</option><option'+(dbtype==='MongoDB'?' selected':'')+'>MongoDB</option></select>')+
   f('Connection','<select class="sel" id="f-conn">'+connOpts+'</select><div class="fh">Admin-created — no passwords here</div>')+
   f('Table','<select class="sel" id="f-table">'+tblOpts+'</select>')+
   f('Columns (auto-loaded)','<textarea class="textarea" id="f-cols" style="min-height:80px;font-size:11px" readonly>'+colsText+'</textarea>')+
   f('Primary key','<input class="inp" id="f-pk" value="'+pk+'" readonly style="background:#fafbfc">')+
-  f('Event time','<div style="display:flex;gap:6px;align-items:center"><select class="sel" id="f-evtime" style="flex:1"><option>ORDER_DATE</option><option>UPDATED_AT</option><option>SHIPPED_DATE</option><option>None</option></select><span style="color:var(--mute);font-size:12px">· watermark</span><input class="inp" type="number" value="2" style="width:50px" min="0"><span style="color:var(--mute);font-size:12px">s</span></div>')+
+  f('Event time','<div style="display:flex;gap:6px;align-items:center"><select class="sel" id="f-evtime" style="flex:1"><option'+(evtimeVal==='ORDER_DATE'?' selected':'')+'>ORDER_DATE</option><option'+(evtimeVal==='UPDATED_AT'?' selected':'')+'>UPDATED_AT</option><option'+(evtimeVal==='SHIPPED_DATE'?' selected':'')+'>SHIPPED_DATE</option><option'+(evtimeVal==='None'?' selected':'')+'>None</option></select><span style="color:var(--mute);font-size:12px">· watermark</span><input class="inp" id="f-wm-delay" type="number" value="'+wmDelayVal+'" style="width:50px" min="0"><span style="color:var(--mute);font-size:12px">s</span></div>')+
   '<details class="adv"><summary>Advanced options</summary>'+
-  f('Start mode','<select class="sel"><option>never (stream from now — recommended)</option><option>initial (snapshot then stream)</option><option>latest-offset</option><option>timestamp</option></select>')+
-  f('Snapshot chunk size','<input class="inp" type="number" value="8096">')+
+  f('Start mode','<select class="sel" id="f-start-mode"><option'+(startModeVal==='latest-offset'?' selected':'')+' value="latest-offset">latest-offset (stream from now — default)</option><option'+(startModeVal==='initial'?' selected':'')+' value="initial">initial (snapshot then stream)</option><option'+(startModeVal==='never'?' selected':'')+' value="never">never (no snapshot, postgres only)</option><option'+(startModeVal==='timestamp'?' selected':'')+' value="timestamp">timestamp</option></select>')+
+  f('Snapshot chunk size','<input class="inp" id="f-chunk-size" type="number" value="'+(d.chunkSize||8096)+'">')+
   f('Metadata columns','<div class="pills"><span class="pill" onclick="this.classList.toggle(\'on\')">database</span><span class="pill" onclick="this.classList.toggle(\'on\')">table</span><span class="pill on" onclick="this.classList.toggle(\'on\')">operation time</span></div>')+
   '</details>';
 }
@@ -1657,8 +1694,10 @@ function insertWinExample(){
 }
 function buildDorisForm(n, mode){
   var d=n.data||{};
+  var tblVal=d.table||'ODS_CACHING.cdc_orders';
+  var dorisOpts=['ODS_CACHING.cdc_orders','ODS_CACHING.orders','ODS_CACHING.customers','ODS_CACHING.products','ODS_CACHING.payments','+ New (create from columns)…'].map(function(t){return '<option'+(t===tblVal?' selected':'')+'>'+t+'</option>';}).join('');
   return f('Name','<input class="inp" id="f-node-name" value="'+n.id+'">')+
-  f('Doris table','<select class="sel"><option>ODS_CACHING.orders</option><option>ODS_CACHING.customers</option><option>ODS_CACHING.products</option><option>ODS_CACHING.payments</option><option>+ New (create from columns)…</option></select>')+
+  f('Doris table','<select class="sel" id="f-doris-table">'+dorisOpts+'</select>')+
   f('Write mode','<div class="rc-wrap"><div class="rc-opt'+(mode==='upsert'?' on':'')+'" onclick="selectRc(\'wm-rc\',this)"><div class="rc-dot"></div><div><b>Upsert</b><span>Insert or update by key. Accepts updating streams.</span><div class="rc-reveal">'+f('Key columns','<input class="inp" value="ORDER_ID" placeholder="column, column...">')+'</div></div></div><div class="rc-opt'+(mode==='append'?' on':'')+'" onclick="selectRc(\'wm-rc\',this)"><div class="rc-dot"></div><div><b>Append</b><span>Insert only. Needs insert-only stream.</span></div></div></div>')+
   '<div class="chk" onclick="toggleChk(this)"><span class="chk-box on"></span>Exactly-once (two-phase commit)</div>'+
   '<details class="adv"><summary>Advanced options</summary>'+
@@ -1721,23 +1760,25 @@ function generateSQL(){
     if(n.type==='cdc-oracle'){
       var tbl=(d.table||'CACHE_TESTING.ORDERS').split('.').pop();
       var schema='CACHE_TESTING';
-      var hp='/opt/flink/ha/debezium-history-oracle-'+tbl.toLowerCase();
+      var startupMode=d.startMode||'latest-offset';
       lines.push('-- Source: '+n.id+' (Oracle CDC)');
       lines.push('CREATE TABLE IF NOT EXISTS `'+n.id+'` (');
       lines.push(colDefs+',');
       lines.push('  PRIMARY KEY (`'+pk+'`) NOT ENFORCED');
       lines.push(") WITH (");
-      lines.push("  'connector'         = 'oracle-cdc',");
-      lines.push("  'hostname'          = 'oracle-xe.prod.svc.cluster.local',");
-      lines.push("  'port'              = '1521',");
-      lines.push("  'username'          = 'C##DBZUSER',");
-      lines.push("  'password'          = '${ORACLE_PASS}',");
-      lines.push("  'database-name'     = 'XE',");
-      lines.push("  'schema-name'       = '"+schema+"',");
-      lines.push("  'table-name'        = '"+tbl+"',");
-      lines.push("  'scan.startup.mode' = 'never',");
-      lines.push("  'debezium.database.history' = 'io.debezium.relational.history.FileDatabaseHistory',");
-      lines.push("  'debezium.database.history.file.filename' = 'file://"+hp+"'");
+      lines.push("  'connector'                                        = 'oracle-cdc',");
+      lines.push("  'hostname'                                         = 'oracle-xe.prod.svc.cluster.local',");
+      lines.push("  'port'                                             = '1521',");
+      lines.push("  'username'                                         = 'C##DBZUSER',");
+      lines.push("  'password'                                         = '${ORACLE_PASS}',");
+      lines.push("  'database-name'                                    = 'XE',");
+      lines.push("  'schema-name'                                      = '"+schema+"',");
+      lines.push("  'table-name'                                       = '"+tbl+"',");
+      lines.push("  'scan.startup.mode'                                = '"+startupMode+"',");
+      lines.push("  'debezium.log.mining.strategy'                     = 'online_catalog',");
+      lines.push("  'debezium.database.history'                        = 'io.debezium.relational.history.MemoryDatabaseHistory',");
+      lines.push("  'debezium.database.history.skip.unparseable.ddl'   = 'true',");
+      lines.push("  'debezium.database.history.store.only.monitored.tables.ddl' = 'true'");
       lines.push(');'); lines.push('');
     } else if(n.type==='catalog'){
       lines.push('-- Source: '+n.id+' (Catalog)');
