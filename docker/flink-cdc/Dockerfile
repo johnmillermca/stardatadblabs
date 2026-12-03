@@ -1,3 +1,18 @@
+FROM docker.io/eclipse-temurin:17-jdk AS builder
+
+# ── Compile SchemalessHistory against the oracle CDC JAR ─────────────────────
+# The oracle CDC jar contains MemoryDatabaseHistory (and all its transitive
+# Debezium dependencies) so it is sufficient as a compile-time classpath.
+COPY jars/flink-cdc-pipeline-connector-oracle-3.7.0-1.20.jar /tmp/oracle-cdc.jar
+COPY src/main/java/stardata/SchemalessHistory.java /tmp/stardata/SchemalessHistory.java
+
+RUN mkdir -p /tmp/classes/stardata && \
+    javac -cp /tmp/oracle-cdc.jar \
+          -d /tmp/classes \
+          /tmp/stardata/SchemalessHistory.java && \
+    jar cf /tmp/stardata-history.jar -C /tmp/classes .
+
+# ─────────────────────────────────────────────────────────────────────────────
 FROM docker.io/apache/flink:1.20.1-java17
 
 # ── CDC + Kafka + Doris connectors ───────────────────────────────────────────
@@ -12,6 +27,7 @@ FROM docker.io/apache/flink:1.20.1-java17
 #   flink-connector-mongodb          2.0.0-1.20.0 — MongoDB source
 #   flink-doris-connector-1.20       26.3.0       — Doris sink (stream load)
 #   ojdbc11                          23.x         — Oracle JDBC driver
+#   stardata-history                 local        — SchemalessHistory fix
 
 COPY jars/flink-sql-connector-kafka-3.4.0-1.20.jar          /opt/flink/lib/
 COPY jars/flink-cdc-runtime-3.7.0-1.20.jar                  /opt/flink/lib/
@@ -20,3 +36,4 @@ COPY jars/flink-cdc-pipeline-connector-postgres-3.7.0-1.20.jar /opt/flink/lib/
 COPY jars/flink-connector-mongodb-2.0.0-1.20.0.jar          /opt/flink/lib/
 COPY jars/flink-doris-connector-1.20-26.3.0.jar             /opt/flink/lib/
 COPY jars/ojdbc11.jar                                        /opt/flink/lib/
+COPY --from=builder /tmp/stardata-history.jar                /opt/flink/lib/
