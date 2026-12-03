@@ -125,6 +125,10 @@ spec:
             # Oracle XE requires >64MB shared memory
             - name: shm
               mountPath: /dev/shm
+            # Init SQL executed on first-time DB creation (fresh PVC only)
+            - name: dbz-grants
+              mountPath: /docker-entrypoint-initdb.d
+              readOnly: true
           resources:
             requests:
               memory: 3Gi
@@ -151,6 +155,34 @@ spec:
           emptyDir:
             medium: Memory
             sizeLimit: 3Gi
+        - name: dbz-grants
+          configMap:
+            name: oracle-dbz-grants
+---
+# Init SQL for C##DBZUSER — runs only on first-time DB initialisation
+# (gvenzl/oracle-xe executes /docker-entrypoint-initdb.d/*.sql on fresh PVC).
+# Grants are idempotent so safe to re-run.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: oracle-dbz-grants
+  namespace: prod
+data:
+  00_dbzuser_grants.sql: |
+    -- Grants required by Debezium LogMiner CDC connector
+    -- Executed against CDB root (sysdba) on first-time Oracle initialisation.
+    GRANT CREATE SESSION          TO C##DBZUSER CONTAINER=ALL;
+    GRANT SET CONTAINER           TO C##DBZUSER CONTAINER=ALL;
+    GRANT SELECT ANY TRANSACTION  TO C##DBZUSER CONTAINER=ALL;
+    GRANT LOGMINING               TO C##DBZUSER CONTAINER=ALL;
+    GRANT SELECT ANY TABLE        TO C##DBZUSER CONTAINER=ALL;
+    GRANT FLASHBACK ANY TABLE     TO C##DBZUSER CONTAINER=ALL;
+    GRANT SELECT_CATALOG_ROLE     TO C##DBZUSER CONTAINER=ALL;
+    GRANT EXECUTE_CATALOG_ROLE    TO C##DBZUSER CONTAINER=ALL;
+    -- Required for LogMiner flush table (redo_log_catalog strategy)
+    GRANT CREATE TABLE            TO C##DBZUSER CONTAINER=ALL;
+    GRANT CREATE SEQUENCE         TO C##DBZUSER CONTAINER=ALL;
+    GRANT UNLIMITED TABLESPACE    TO C##DBZUSER CONTAINER=ALL;
 ---
 apiVersion: v1
 kind: Service

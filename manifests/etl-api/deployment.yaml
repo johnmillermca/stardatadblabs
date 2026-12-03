@@ -45,7 +45,7 @@ spec:
                       - worker4.local
       containers:
         - name: etl-api
-          image: 192.168.1.50:30500/stardata/etl-api:latest
+          image: 192.168.1.50:30500/stardata/etl-api:20261203-052746
           imagePullPolicy: Always
           ports:
             - containerPort: 8000
