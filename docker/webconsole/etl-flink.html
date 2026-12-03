@@ -1266,23 +1266,27 @@ function renderCanvas(){
       // Unified pointer handler: mousedown starts drag; if mouse never moves it acts as a click.
       po.onmousedown=function(e){
         e.stopPropagation();
+        e.preventDefault(); // prevent text selection during drag; click on node body still fires via div.onclick
         var moved=false;
         var startX=e.clientX, startY=e.clientY;
-        po.classList.add('dragging');
-        portDragStart(n.id);
         function onMove(ev){
-          if(Math.abs(ev.clientX-startX)>3||Math.abs(ev.clientY-startY)>3) moved=true;
+          if(!moved && (Math.abs(ev.clientX-startX)>4||Math.abs(ev.clientY-startY)>4)){
+            // Only enter connect mode once we confirm it's a drag, not a click
+            moved=true;
+            po.classList.add('dragging');
+            portDragStart(n.id);
+          }
         }
         function onUp(ev){
           document.removeEventListener('mousemove',onMove);
           document.removeEventListener('mouseup',onUp);
           po.classList.remove('dragging');
           if(!moved){
-            // treated as click — stay in connect mode (wire follows cursor)
-            _portDragging=false;
+            // Pure click on the port — just select the node, don't enter connect mode
+            selectNode(n.id);
             return;
           }
-          // drag release: check target
+          // Drag completed — check if released on a port-in target
           _portDragging=false;
           document.querySelectorAll('.port-out.dragging').forEach(function(el){el.classList.remove('dragging');});
           var target=ev.target;
@@ -1294,7 +1298,7 @@ function renderCanvas(){
             }
             target=target.parentElement;
           }
-          // released on empty canvas — cancel
+          // Released on empty canvas — cancel connect
           _connectFrom=null; _mousePos=null;
           renderEdges();
           document.getElementById('cv').classList.remove('connecting');
