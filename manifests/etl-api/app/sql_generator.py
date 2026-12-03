@@ -102,6 +102,7 @@ def oracle_cdc_source_ddl(
   'username'           = '{ORACLE_USER}',
   'password'           = '{ORACLE_PASS}',
   'database-name'      = '{ORACLE_CDB}',
+  'debezium.database.pdb.name'                       = '{ORACLE_PDB}',
   'schema-name'        = 'CACHE_TESTING',
   'table-name'         = '{table_name}',
   'scan.startup.mode'  = '{startup_mode}',
