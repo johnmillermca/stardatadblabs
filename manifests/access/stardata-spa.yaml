@@ -49,6 +49,9 @@ data:
         }
 
         location / {
+            # DEFAULT PAGE: must be stardata.html — do NOT change to index.html.
+            # index.html is the static mock prototype (wrong page).
+            # stardata.html is the real live-query app served at stardata.stardatadb.com.
             try_files $uri /stardata.html;
         }
 
@@ -82,6 +85,10 @@ spec:
     metadata:
       labels:
         app: stardata-spa
+      annotations:
+        # Changing this value forces a pod rollout when the ConfigMap changes.
+        # Update this checksum whenever stardata-spa-conf is modified.
+        configmap-version: "c21ff16"
     spec:
       tolerations:
         - key: dedicated
