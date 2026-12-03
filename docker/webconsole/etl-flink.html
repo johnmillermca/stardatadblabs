@@ -2974,51 +2974,141 @@ function saveSettingsModal(){
 }
 
 // ═══════════════════════════════════════════════════════════════
-// HISTORY (page 18)
+// HISTORY (page 18) — queries backend for ALL jobs (all statuses)
 // ═══════════════════════════════════════════════════════════════
 function buildHistory(){
   var el=document.getElementById('hist-list'); if(!el) return;
-  var html='';
+  el.innerHTML='<div style="color:var(--mute);font-size:13px;padding:12px 0">Loading jobs from backend…</div>';
 
-  // ── Submitted pipelines (persistent across all jobs) ──────────
-  var submitted=getSubmittedJobs();
-  if(submitted.length){
-    html+='<div style="font-size:11px;font-weight:700;color:var(--faint);text-transform:uppercase;letter-spacing:.06em;margin-bottom:8px">Submitted pipelines</div>';
-    html+=submitted.map(function(j,idx){
-      var stateCol=j.state==='In review'?'var(--acc)':j.state==='Approved'?'#6741d9':j.state==='Running'?'var(--ok)':'var(--mute)';
-      var hasCanvas=!!(j.nodes&&j.nodes.length);
-      var loadBtn=hasCanvas
-        ?'<button class="btn" style="font-size:11.5px;padding:3px 10px" onclick="loadJob('+idx+')">Load</button>'
-        :'<button class="btn" style="font-size:11.5px;padding:3px 10px;opacity:.4;cursor:not-allowed" disabled title="Canvas data not available — submitted before Load was supported. Use git repo JSON to restore.">Load</button>';
-      return '<div class="hist-row" style="align-items:center">'
-        +'<div style="flex:1">'
-          +'<span class="hist-ev" style="font-size:13px">📤 '+j.name+'</span>'
-          +'<div style="font-size:12px;color:var(--mute);margin-top:2px">'+j.nodeCount+' blocks · '+j.edgeCount+' connections · reviewer: '+j.reviewer+'</div>'
-        +'</div>'
-        +'<div style="display:flex;align-items:center;gap:10px;flex-shrink:0">'
-          +loadBtn
-          +'<div style="text-align:right">'
-            +'<div style="font-size:12px;font-weight:700;color:'+stateCol+'">'+j.state+'</div>'
-            +'<div class="hist-time" style="margin-top:2px">'+j.submittedAt+'</div>'
-          +'</div>'
-        +'</div>'
-      +'</div>';
-    }).join('');
-    if(historyLog.length){
-      html+='<div style="border-top:1px solid var(--line2);margin:10px 0 10px"></div>';
-      html+='<div style="font-size:11px;font-weight:700;color:var(--faint);text-transform:uppercase;letter-spacing:.06em;margin-bottom:8px">Current job activity</div>';
-    }
-  } else {
-    html+='<div style="color:var(--mute);font-size:13px;padding:20px 0 8px">No submitted pipelines yet.</div>';
-  }
+  fetch('/api/etl/flink/jobs')
+    .then(function(r){ return r.json(); })
+    .then(function(jobs){
+      var html='';
 
-  // ── Current job event log ─────────────────────────────────────
-  var icons={start:'▶',stop:'⏸',version:'📋',submit:'📤',sp:'💾'};
-  html+=historyLog.map(function(h){
-    return '<div class="hist-row"><div><span class="hist-ev">'+(icons[h.type]||'·')+' '+h.ev+'</span></div><div><div class="hist-time">'+h.time+'</div><div class="hist-time" style="margin-top:2px">'+h.user+'</div></div></div>';
-  }).join('');
+      if(!jobs || !jobs.length){
+        html='<div style="color:var(--mute);font-size:13px;padding:20px 0">No jobs found. Create one on the canvas.</div>';
+      } else {
+        // Group by status
+        var groups = { running:[], paused:[], failed:[], draft:[], other:[] };
+        jobs.forEach(function(j){
+          var s = (j.status||'draft').toLowerCase();
+          if(groups[s]) groups[s].push(j); else groups.other.push(j);
+        });
+        var order = ['running','paused','failed','draft','other'];
+        var labels = {running:'Running',paused:'Paused',failed:'Failed',draft:'Draft / Stopped',other:'Other'};
+        var stateColors = {running:'var(--ok)',paused:'var(--acc)',failed:'var(--err)',draft:'var(--mute)',other:'var(--mute)'};
 
-  el.innerHTML=html;
+        order.forEach(function(grp){
+          var list = groups[grp];
+          if(!list.length) return;
+          html+='<div style="font-size:10.5px;font-weight:700;color:var(--faint);text-transform:uppercase;letter-spacing:.06em;margin:14px 0 6px">'+labels[grp]+'</div>';
+          list.forEach(function(j){
+            var col = stateColors[grp];
+            var updated = j.updated_at ? j.updated_at.replace('T',' ').slice(0,16) : '';
+            var srcLabel = (j.src_type||'').toUpperCase()+' → '+j.target_db+'.'+j.target_table;
+            html+='<div class="hist-row" style="align-items:center;gap:10px">'
+              +'<div style="flex:1;min-width:0">'
+                +'<div style="font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+j.name+'</div>'
+                +'<div style="font-size:11.5px;color:var(--mute);margin-top:2px">'+srcLabel+' · id='+j.id+'</div>'
+              +'</div>'
+              +'<div style="font-size:11px;color:'+col+';font-weight:700;flex-shrink:0">'+j.status+'</div>'
+              +'<div style="font-size:11px;color:var(--faint);flex-shrink:0;text-align:right">'+updated+'</div>'
+              +'<button class="btn" style="font-size:11.5px;padding:3px 10px;flex-shrink:0" onclick="loadJobFromApi('+j.id+')">Open</button>'
+            +'</div>';
+          });
+        });
+      }
+
+      // ── Current session event log ──────────────────────────────
+      if(historyLog.length){
+        html+='<div style="border-top:1px solid var(--line2);margin:16px 0 10px"></div>';
+        html+='<div style="font-size:10.5px;font-weight:700;color:var(--faint);text-transform:uppercase;letter-spacing:.06em;margin-bottom:6px">Current session events</div>';
+        var icons={start:'▶',stop:'⏸',version:'📋',submit:'📤',sp:'💾'};
+        html+=historyLog.map(function(h){
+          return '<div class="hist-row"><div><span class="hist-ev">'+(icons[h.type]||'·')+' '+h.ev+'</span></div><div><div class="hist-time">'+h.time+'</div></div></div>';
+        }).join('');
+      }
+
+      el.innerHTML=html;
+    })
+    .catch(function(err){
+      // Fall back to localStorage list if API unreachable
+      var submitted=getSubmittedJobs();
+      var html='<div style="color:var(--warn);font-size:12px;margin-bottom:10px">⚠ Could not reach backend ('+err+'). Showing local cache only.</div>';
+      if(submitted.length){
+        html+=submitted.map(function(j,idx){
+          var hasCanvas=!!(j.nodes&&j.nodes.length);
+          var loadBtn=hasCanvas
+            ?'<button class="btn" style="font-size:11.5px;padding:3px 10px" onclick="loadJob('+idx+')">Load</button>'
+            :'<button class="btn" style="font-size:11.5px;padding:3px 10px;opacity:.4" disabled>Load</button>';
+          return '<div class="hist-row" style="align-items:center">'
+            +'<div style="flex:1"><span class="hist-ev">📤 '+j.name+'</span></div>'
+            +'<div style="display:flex;align-items:center;gap:10px">'+loadBtn+'<div style="font-size:12px;color:var(--mute)">'+j.state+'</div></div>'
+          +'</div>';
+        }).join('');
+      } else {
+        html+='<div style="color:var(--mute);font-size:13px">No local cache found.</div>';
+      }
+      el.innerHTML=html;
+    });
+}
+
+// loadJobFromApi(id) — fetches the job record from the backend and restores
+// the canvas so the user can edit and re-run it from any browser/session.
+function loadJobFromApi(jobId){
+  toast('Loading job '+jobId+'…');
+  fetch('/api/etl/flink/jobs/'+jobId)
+    .then(function(r){ return r.json(); })
+    .then(function(j){
+      if(!j || !j.id){ toast('⚠ Job not found'); return; }
+
+      // Restore canvas nodes from backend canvas_nodes
+      var beNodes = j.canvas_nodes || [];
+      if(beNodes.length){
+        // Convert backend CanvasNode format → canvas node format
+        nodes = beNodes.map(function(n){
+          var parts = (n.label||'').split('\n');
+          var tbl = parts[1] || '';
+          var nodeType = n.sub==='oracle'?'cdc-oracle': n.sub==='doris'?'doris-upsert': n.sub||'filter';
+          return { id: n.id, type: nodeType, x: n.x||100, y: n.y||100,
+                   label: parts[0]||n.id, data: { table: tbl, pk: (j.src_pks||['ORDER_ID'])[0]||'ORDER_ID' } };
+        });
+        edges = (j.canvas_edges||[]).map(function(e){ return {from:e[0],to:e[1]}; });
+      } else {
+        // No canvas nodes saved yet — create minimal source+target from job metadata
+        nodes = [
+          { id:'src_1', type:'cdc-oracle', x:80, y:120,
+            label: j.src_table, data:{ table:'CACHE_TESTING.'+j.src_table } },
+          { id:'tgt_1', type:'doris-upsert', x:360, y:120,
+            label: j.target_table, data:{ table: j.target_db+'.'+j.target_table } }
+        ];
+        edges = [{from:'src_1',to:'tgt_1'}];
+      }
+      nodeSeq = {};
+      undoStack = [];
+      selNode = null;
+
+      document.getElementById('job-name').value = j.name;
+      jobState = j.status==='running'?'Running': j.status==='paused'?'Paused':'Draft';
+      _activeApiJobId      = j.id;
+      _activeSavepointPath = j.savepoint_path || null;
+
+      // Persist to localStorage so _apiJobId() finds it after page reload
+      var jobs = getSubmittedJobs();
+      var exists = jobs.some(function(x){ return x.name===j.name; });
+      if(!exists){ jobs.unshift({name:j.name, api_id:j.id, savepoint_path:j.savepoint_path||null, state:j.status, nodes:nodes, edges:edges, nodeSeq:{}}); }
+      else { jobs.forEach(function(x){ if(x.name===j.name){ x.api_id=j.id; x.state=j.status; } }); }
+      try{ localStorage.setItem(LS_SUBMITTED, JSON.stringify(jobs.slice(0,50))); } catch(e){}
+
+      resetMonLoad();
+      syncNames();
+      showPage('canvas');
+      redraw();
+      toast('Loaded: '+j.name+' (id='+j.id+')');
+    })
+    .catch(function(err){
+      toast('⚠ Failed to load job: '+err);
+    });
 }
 function showDiff(){
   var d=document.getElementById('diff-result'); if(!d) return;
