@@ -332,6 +332,12 @@ ORACLE_JDBC_URL = (
 ORACLE_USER  = os.getenv("ORACLE_USER",  "C##DBZUSER")
 ORACLE_PASS  = os.getenv("ORACLE_PASS",  os.getenv("ORACLE_PASSWORD", ""))
 
+# Doris FE serves JDBC drivers via its HTTP port; BE downloads from this URL.
+# A bare filename (e.g. "ojdbc11.jar") only works if the jar already lives in
+# the BE's local jdbc_drivers directory, which it doesn't in our cluster.
+_DORIS_FE_HTTP = os.getenv("DORIS_FE_HTTP", "http://stardata-fe.prod.svc.cluster.local:8030")
+ORACLE_JDBC_DRIVER_URL = f"{_DORIS_FE_HTTP}/api/drivers/ojdbc11.jar"
+
 
 async def bulk_load_from_oracle(
     src_schema: str,
@@ -377,7 +383,7 @@ CREATE CATALOG `{catalog_name}` PROPERTIES (
     'user'         = '{ORACLE_USER}',
     'password'     = '{ORACLE_PASS}',
     'jdbc_url'     = '{ORACLE_JDBC_URL}',
-    'driver_url'   = 'ojdbc11.jar',
+    'driver_url'   = '{ORACLE_JDBC_DRIVER_URL}',
     'driver_class' = 'oracle.jdbc.OracleDriver'
 )"""
                 await cur.execute(create_catalog)
