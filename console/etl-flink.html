@@ -2931,8 +2931,13 @@ function _flushLogOutput(){
 
   var visible = _logLines.filter(function(l){
     if(l.tab !== tab) return false;
-    if(lvl  && l.level !== lvl)  return false;
-    if(blk  && l.block !== blk)  return false;
+    // Level filter: normalize WARN/WARNING, treat CHECKPOINT/EXCEPTION as ERROR class
+    if(lvl){
+      var ll = l.level === 'WARNING' ? 'WARN' : l.level;
+      if(ll !== lvl) return false;
+    }
+    // Block filter: substring match so partial logger names also work
+    if(blk && l.block.toLowerCase().indexOf(blk.toLowerCase()) < 0) return false;
     if(search && (l.msg+l.level+l.block).toLowerCase().indexOf(search)<0) return false;
     return true;
   });
@@ -2964,9 +2969,12 @@ function _startLogStream(){ _flushLogOutput(); }  // kept for call-site compatib
 function _stopLogStream(){ if(_logInt){clearInterval(_logInt); _logInt=null;} }
 
 // Append a REAL log line from the API (checkpoints, job state changes, errors)
-function _appendRealLog(level, tab, msg){
-  var block = nodes.length ? nodes[0].id : 'system';
-  _logLines.push({ ts: _fmtTime(), level: level, block: block, msg: msg, tab: tab, seq: ++_logSeq });
+// block is optional — defaults to 'system' (not nodes[0] which confuses the block filter)
+function _appendRealLog(level, tab, msg, block){
+  var blk = block || 'system';
+  // Normalize WARNING → WARN for consistent filtering
+  var lvl = (level === 'WARNING') ? 'WARN' : level;
+  _logLines.push({ ts: _fmtTime(), level: lvl, block: blk, msg: msg, tab: tab, seq: ++_logSeq });
   if(_logLines.length > 2000) _logLines = _logLines.slice(-2000);
   if(currentPage === 'monitor') _flushLogOutput();
 }
@@ -3016,6 +3024,9 @@ function _stopTabPolling(){
   if(_tabPollInt){ clearInterval(_tabPollInt); _tabPollInt = null; }
 }
 
+// Flink TM log line regex — same format as JM logs
+var _tmLogRe = /^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d+)\s+(TRACE|DEBUG|INFO|WARN|WARNING|ERROR|FATAL)\s+(\S+)(?:\s+\[.*?\])?\s+-\s+(.*)/;
+
 function _fetchTabData(tab){
   var jid = _apiJobId(); if(!jid) return;
   if(tab === 'job'){
@@ -3023,27 +3034,40 @@ function _fetchTabData(tab){
       .then(function(r){ return r.json(); })
       .then(function(d){
         (d.lines || []).forEach(function(l){
-          var msg = (l.logger ? '['+l.logger+'] ' : '') + (l.msg || '');
+          // Use the logger as the block — short form already computed by backend
+          var blk   = l.logger || 'flink';
           var level = (l.level||'INFO').trim().toUpperCase();
-          // avoid duplicate injection
+          level = (level === 'WARNING') ? 'WARN' : level;
+          var msg   = l.msg || '';
+          // avoid duplicate injection (same ts + msg)
           if(!_logLines.some(function(x){ return x.tab==='job' && x.msg===msg && x.ts===l.ts; })){
-            _logLines.push({ ts: l.ts||_fmtTime(), level: level||'INFO', block: nodes.length?nodes[0].id:'flink', msg: msg, tab: 'job', seq: ++_logSeq });
+            _logLines.push({ ts: l.ts||_fmtTime(), level: level, block: blk, msg: msg, tab: 'job', seq: ++_logSeq });
           }
         });
         if(_logLines.length > 2000) _logLines = _logLines.slice(-2000);
-        if(currentPage==='monitor' && _logTab==='job') _flushLogOutput();
+        if(currentPage==='monitor' && _logTab==='job'){ _fillLogBlockSel(); _flushLogOutput(); }
       }).catch(function(){});
   } else if(tab === 'tm'){
     fetch('/api/etl/flink/jobs/'+jid+'/taskmanagers')
       .then(function(r){ return r.json(); })
       .then(function(d){
-        // Clear existing TM lines then repopulate (they are always a fresh snapshot)
+        // Clear existing TM lines then repopulate (always a fresh snapshot)
         _logLines = _logLines.filter(function(l){ return l.tab !== 'tm'; });
         (d.taskmanagers || []).forEach(function(l){
-          var tmBlock = l.tm_id ? l.tm_id.substring(0,12) : 'taskmanager';
-          _logLines.push({ ts: _fmtTime(), level: 'INFO', block: tmBlock, msg: l.raw||'', tab: 'tm', seq: ++_logSeq });
+          // Parse structured TM log line; fall back to raw with TM ID as block
+          var m = _tmLogRe.exec(l.raw||'');
+          if(m){
+            var lvl = (m[2]==='WARNING')?'WARN':m[2];
+            // Short logger: last 2 segments
+            var full = m[3]; var parts = full.split('.');
+            var blk = parts.length > 2 ? parts.slice(-2).join('.') : full;
+            _logLines.push({ ts: m[1], level: lvl, block: blk, msg: m[4], tab: 'tm', seq: ++_logSeq });
+          } else {
+            var tmBlock = l.tm_id ? l.tm_id.split('-')[0] : 'taskmanager';
+            _logLines.push({ ts: '', level: 'INFO', block: tmBlock, msg: (l.raw||'').trim(), tab: 'tm', seq: ++_logSeq });
+          }
         });
-        if(currentPage==='monitor' && _logTab==='tm') _flushLogOutput();
+        if(currentPage==='monitor' && _logTab==='tm'){ _fillLogBlockSel(); _flushLogOutput(); }
       }).catch(function(){});
   } else if(tab === 'exc'){
     fetch('/api/etl/flink/jobs/'+jid+'/exceptions')
@@ -3052,37 +3076,36 @@ function _fetchTabData(tab){
         _logLines = _logLines.filter(function(l){ return l.tab !== 'exc'; });
         var excs = d.exceptions || [];
         if(!excs.length){
-          _logLines.push({ ts: _fmtTime(), level: 'INFO', block: 'exceptions', msg: 'No exceptions recorded.', tab: 'exc', seq: ++_logSeq });
+          _logLines.push({ ts: _fmtTime(), level: 'INFO', block: 'no-exceptions', msg: 'No exceptions recorded.', tab: 'exc', seq: ++_logSeq });
         } else {
           excs.forEach(function(e){
-            var ts = e.timestamp ? new Date(e.timestamp).toISOString().replace('T',' ').substring(0,23) : _fmtTime();
-            var task = e.task ? '['+e.task+'] ' : '';
-            var loc  = e.location ? ' @ '+e.location : '';
-            _logLines.push({ ts: ts, level: 'EXCEPTION', block: 'exception', msg: task+(e.exception||'')+loc, tab: 'exc', seq: ++_logSeq });
+            var ts  = e.timestamp ? new Date(e.timestamp).toISOString().replace('T',' ').substring(0,23) : _fmtTime();
+            var blk = e.task || 'exception';
+            var loc = e.location ? ' @ '+e.location : '';
+            _logLines.push({ ts: ts, level: 'ERROR', block: blk, msg: (e.exception||'')+loc, tab: 'exc', seq: ++_logSeq });
           });
         }
-        if(currentPage==='monitor' && _logTab==='exc') _flushLogOutput();
+        if(currentPage==='monitor' && _logTab==='exc'){ _fillLogBlockSel(); _flushLogOutput(); }
       }).catch(function(){});
   } else if(tab === 'ckpt'){
     fetch('/api/etl/flink/jobs/'+jid+'/metrics')
       .then(function(r){ return r.json(); })
       .then(function(m){
-        // Inject checkpoint details into the ckpt tab
         if(m.last_checkpoint_id && m.last_checkpoint_id !== _lastCheckpointId){
           _lastCheckpointId = m.last_checkpoint_id;
           var dur  = m.last_checkpoint_duration_ms != null ? m.last_checkpoint_duration_ms+'ms' : '?';
           var size = m.last_checkpoint_size_mb    != null ? m.last_checkpoint_size_mb+'MB' : '?';
           var ago  = m.last_checkpoint_s          != null ? m.last_checkpoint_s+'s ago' : '';
-          _logLines.push({ ts: _fmtTime(), level: 'CHECKPOINT', block: 'checkpoint', msg: 'id='+m.last_checkpoint_id+' COMPLETED  duration='+dur+'  size='+size+'  '+ago, tab: 'ckpt', seq: ++_logSeq });
+          _logLines.push({ ts: _fmtTime(), level: 'INFO', block: 'checkpoint', msg: 'id='+m.last_checkpoint_id+' COMPLETED  duration='+dur+'  size='+size+'  '+ago, tab: 'ckpt', seq: ++_logSeq });
         } else if(!_logLines.some(function(l){ return l.tab==='ckpt'; })){
-          _logLines.push({ ts: _fmtTime(), level: 'INFO', block: 'checkpoint', msg: m.last_checkpoint_id ? 'Last checkpoint: id='+m.last_checkpoint_id+' (no new checkpoint since last poll)' : 'No checkpoints yet.', tab: 'ckpt', seq: ++_logSeq });
+          _logLines.push({ ts: _fmtTime(), level: 'INFO', block: 'checkpoint', msg: m.last_checkpoint_id ? 'Last checkpoint: id='+m.last_checkpoint_id : 'No checkpoints yet.', tab: 'ckpt', seq: ++_logSeq });
         }
-        if(currentPage==='monitor' && _logTab==='ckpt') _flushLogOutput();
+        if(currentPage==='monitor' && _logTab==='ckpt'){ _fillLogBlockSel(); _flushLogOutput(); }
       }).catch(function(){});
   }
 }
 
-function applyLogFilter(){ _flushLogOutput(); }
+function applyLogFilter(){ _fillLogBlockSel(); _flushLogOutput(); }
 
 function toggleLogLive(){
   _logLive = document.getElementById('log-live-chk').checked;
@@ -3120,12 +3143,23 @@ function copyLogs(){
   });
 }
 
-// ── Fill block filter dropdown from current canvas ────────────
+// ── Fill block filter dropdown from actual log data for current tab ───────────
+// Populates with the unique block values present in _logLines[tab=_logTab],
+// sorted by frequency desc so the most common source appears first.
 function _fillLogBlockSel(){
   var sel = document.getElementById('log-block-sel'); if(!sel) return;
   var cur = sel.value;
+  // Count occurrences of each block value in the current tab
+  var counts = {};
+  _logLines.forEach(function(l){
+    if(l.tab !== _logTab) return;
+    if(l.block) counts[l.block] = (counts[l.block]||0) + 1;
+  });
+  var sorted = Object.keys(counts).sort(function(a,b){ return counts[b]-counts[a]; });
   sel.innerHTML = '<option value="">All blocks</option>'
-    + nodes.map(function(n){ return '<option value="'+n.id+'" '+(n.id===cur?'selected':'')+'>'+n.id+'</option>'; }).join('');
+    + sorted.map(function(b){ return '<option value="'+b+'" '+(b===cur?'selected':'')+'>'+b+'</option>'; }).join('');
+  // Restore previous selection if it still exists in the new list
+  if(cur && counts[cur]) sel.value = cur;
 }
 
 // ── Hook into monitor page open ───────────────────────────────
