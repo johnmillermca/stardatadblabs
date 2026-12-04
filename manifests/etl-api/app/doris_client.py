@@ -325,18 +325,16 @@ async def create_iceberg_table(
 
 
 # ── Oracle JDBC bulk-load ────────────────────────────────────────────────────
-ORACLE_JDBC_URL = (
-    f"jdbc:oracle:thin:@//{os.getenv('ORACLE_HOST','oracle-xe.prod.svc.cluster.local')}"
-    f":{os.getenv('ORACLE_PORT','1521')}/{os.getenv('ORACLE_CDB','XE')}"
-)
-ORACLE_USER  = os.getenv("ORACLE_USER",  "C##DBZUSER")
-ORACLE_PASS  = os.getenv("ORACLE_PASS",  os.getenv("ORACLE_PASSWORD", ""))
+# Name of the persistent Doris JDBC catalog that already points at Oracle XEPDB1.
+# This catalog is pre-provisioned in the cluster (user=CACHE_TESTING, driver confirmed
+# working) so the bulk-load path reuses it instead of creating a temporary one.
+# Override via env if the catalog is renamed.
+ORACLE_DORIS_CATALOG = os.getenv("ORACLE_DORIS_CATALOG", "oracle_cache_testing")
 
-# Doris FE serves JDBC drivers via its HTTP port; BE downloads from this URL.
-# A bare filename (e.g. "ojdbc11.jar") only works if the jar already lives in
-# the BE's local jdbc_drivers directory, which it doesn't in our cluster.
-_DORIS_FE_HTTP = os.getenv("DORIS_FE_HTTP", "http://stardata-fe.prod.svc.cluster.local:8030")
-ORACLE_JDBC_DRIVER_URL = f"{_DORIS_FE_HTTP}/api/drivers/ojdbc11.jar"
+# Rows per batch when bulk-loading large tables via PK range.
+# Each batch is a separate INSERT ... SELECT ... WHERE pk BETWEEN lo AND hi,
+# so a timeout or failure only loses the current batch, not the whole load.
+BULK_BATCH_SIZE = int(os.getenv("BULK_BATCH_SIZE", "50000"))
 
 
 async def bulk_load_from_oracle(
@@ -346,75 +344,139 @@ async def bulk_load_from_oracle(
     dst_table:  str,
     columns:    list[dict],
     where_clause: str = "",
+    pk_col: str = "",
+    batch_size: int = 0,
 ) -> int:
     """
-    Bulk-copy existing rows from Oracle → Doris using Doris JDBC catalog.
+    Bulk-copy existing rows from Oracle → Doris in PK-range batches using
+    the pre-provisioned Doris JDBC catalog (oracle_cache_testing).
 
-    1. Creates a temporary JDBC catalog pointing at Oracle (idempotent DROP+CREATE).
-    2. Runs INSERT INTO ODS_CACHING.<dst_table> SELECT <cols> FROM catalog.table [WHERE ...].
-    3. Drops the catalog when done.
+    When pk_col is resolvable (detected from columns if not given), the load
+    proceeds as:
+        for lo in range(min_pk, max_pk+1, batch_size):
+            INSERT INTO dst SELECT cols FROM catalog.src
+            WHERE pk BETWEEN lo AND lo+batch_size-1 [AND <where_clause>]
 
-    Returns row count inserted.
+    Each batch commits independently — a failure only loses the in-flight
+    batch, not prior batches.  Falls back to a single INSERT if no integer
+    PK can be determined.
 
-    This is used as a one-shot initial load when scan.startup.mode=latest-offset
-    so the Flink CDC job only streams new changes without hitting the SCN=0 bug
-    in flink-cdc-pipeline-connector-oracle-3.7.0.
+    Returns total row count in the destination table after the load completes.
+
+    Used as a one-shot initial load when scan.startup.mode=latest-offset so
+    the Flink CDC job only streams new changes without the SCN=0 bug in
+    flink-cdc-pipeline-connector-oracle-3.7.0.
     """
-    catalog_name = f"oracle_etl_{src_table.lower()}"
+    _batch = batch_size or BULK_BATCH_SIZE
     col_list = ", ".join(f"`{c['name']}`" for c in columns)
-    where_sql = f" WHERE {where_clause}" if where_clause else ""
+    src_ref  = f"`{ORACLE_DORIS_CATALOG}`.`{src_schema}`.`{src_table}`"
+    dst_ref  = f"`{dst_db}`.`{dst_table}`"
+
+    # ── Resolve PK column (prefer explicit arg, then first key column, then first col)
+    if not pk_col:
+        pk_col = next(
+            (c["name"] for c in columns if c.get("key")),
+            columns[0]["name"] if columns else "",
+        )
+
+    # ── Only batch on numeric PKs (Oracle NUMBER / INT / BIGINT)
+    _pk_type = next(
+        (c.get("type", "") for c in columns if c["name"] == pk_col), ""
+    ).upper().split("(")[0].strip()
+    _numeric_types = {"NUMBER", "INT", "INTEGER", "BIGINT", "INT4", "INT8", "SMALLINT", "NUMERIC"}
+    use_batching = bool(pk_col and _pk_type in _numeric_types)
 
     log.info(
-        "bulk_load_from_oracle: %s.%s.%s → %s.%s where=%r",
-        src_schema, src_table, catalog_name, dst_db, dst_table, where_clause,
+        "bulk_load_from_oracle: %s → %s where=%r pk=%s(%s) batch=%s batching=%s",
+        src_ref, dst_ref, where_clause, pk_col, _pk_type, _batch, use_batching,
     )
 
-    try:
-        async with _conn(dst_db) as conn:
-            async with conn.cursor() as cur:
-                # 1. Drop catalog if it already exists (idempotent)
-                await cur.execute(f"DROP CATALOG IF EXISTS `{catalog_name}`")
-                log.info("Dropped catalog %s (if existed)", catalog_name)
-
-                # 2. Create JDBC catalog pointing at Oracle
-                create_catalog = f"""
-CREATE CATALOG `{catalog_name}` PROPERTIES (
-    'type'         = 'jdbc',
-    'user'         = '{ORACLE_USER}',
-    'password'     = '{ORACLE_PASS}',
-    'jdbc_url'     = '{ORACLE_JDBC_URL}',
-    'driver_url'   = '{ORACLE_JDBC_DRIVER_URL}',
-    'driver_class' = 'oracle.jdbc.OracleDriver'
-)"""
-                await cur.execute(create_catalog)
-                log.info("Created JDBC catalog %s", catalog_name)
-
-                # 3. INSERT INTO doris SELECT FROM oracle catalog
-                insert_sql = (
-                    f"INSERT INTO `{dst_db}`.`{dst_table}` ({col_list}) "
-                    f"SELECT {col_list} "
-                    f"FROM `{catalog_name}`.`{src_schema}`.`{src_table}`"
-                    f"{where_sql}"
-                )
-                log.info("Running bulk INSERT: %s", insert_sql[:300])
-                await cur.execute(insert_sql)
-
-                # 4. Get row count
-                await cur.execute(f"SELECT COUNT(*) FROM `{dst_db}`.`{dst_table}`")
-                row = await cur.fetchone()
-                count = int(row[0]) if row else 0
-                log.info("Bulk load complete: %d rows in %s.%s", count, dst_db, dst_table)
-                return count
-
-    except aiomysql.Error as exc:
-        log.error("bulk_load_from_oracle failed: %s", exc)
-        raise DorisError(f"Bulk load failed: {exc}") from exc
-    finally:
-        # 5. Always drop the catalog
+    if not use_batching:
+        # ── Single-shot fallback (non-numeric PK or no PK) ───────────────────
+        base_where = f" WHERE {where_clause}" if where_clause else ""
+        insert_sql = (
+            f"INSERT INTO {dst_ref} ({col_list}) "
+            f"SELECT {col_list} FROM {src_ref}{base_where}"
+        )
+        log.info("Single-shot INSERT (no numeric PK): %s", insert_sql[:300])
         try:
             async with _conn(dst_db) as conn:
                 async with conn.cursor() as cur:
-                    await cur.execute(f"DROP CATALOG IF EXISTS `{catalog_name}`")
-            log.info("Dropped catalog %s", catalog_name)
-        except Exception as exc:
-            log.warning("Failed to drop catalog %s: %s", catalog_name, exc)
+                    await cur.execute(insert_sql)
+        except aiomysql.Error as exc:
+            log.error("bulk_load_from_oracle (single-shot) failed: %s", exc)
+            raise DorisError(f"Bulk load failed: {exc}") from exc
+    else:
+        # ── Batched load via PK range ─────────────────────────────────────────
+        # 1. Get PK bounds from Oracle through the JDBC catalog
+        range_where = f" WHERE {where_clause}" if where_clause else ""
+        bounds_sql = (
+            f"SELECT MIN(`{pk_col}`), MAX(`{pk_col}`) "
+            f"FROM {src_ref}{range_where}"
+        )
+        try:
+            async with _conn(dst_db) as conn:
+                async with conn.cursor() as cur:
+                    await cur.execute(bounds_sql)
+                    bounds = await cur.fetchone()
+        except aiomysql.Error as exc:
+            raise DorisError(f"Bulk load: failed to fetch PK bounds: {exc}") from exc
+
+        if not bounds or bounds[0] is None:
+            log.info("bulk_load_from_oracle: source is empty, nothing to load")
+            return 0
+
+        min_pk, max_pk = int(bounds[0]), int(bounds[1])
+        total_batches = (max_pk - min_pk) // _batch + 1
+        log.info(
+            "bulk_load_from_oracle: pk range [%d, %d], %d batches of %d",
+            min_pk, max_pk, total_batches, _batch,
+        )
+
+        # 2. Stream batches
+        loaded_batches = 0
+        lo = min_pk
+        while lo <= max_pk:
+            hi = lo + _batch - 1
+            # Compose WHERE: pk range AND optional user filter
+            batch_where = f"`{pk_col}` BETWEEN {lo} AND {hi}"
+            if where_clause:
+                batch_where = f"({where_clause}) AND {batch_where}"
+            insert_sql = (
+                f"INSERT INTO {dst_ref} ({col_list}) "
+                f"SELECT {col_list} FROM {src_ref} "
+                f"WHERE {batch_where}"
+            )
+            try:
+                async with _conn(dst_db) as conn:
+                    async with conn.cursor() as cur:
+                        await cur.execute(insert_sql)
+                loaded_batches += 1
+                if loaded_batches % 10 == 0:
+                    log.info(
+                        "bulk_load_from_oracle: batch %d/%d done (pk %d–%d)",
+                        loaded_batches, total_batches, lo, hi,
+                    )
+            except aiomysql.Error as exc:
+                log.error(
+                    "bulk_load_from_oracle: batch %d failed (pk %d–%d): %s",
+                    loaded_batches + 1, lo, hi, exc,
+                )
+                raise DorisError(f"Bulk load failed at batch pk {lo}–{hi}: {exc}") from exc
+            lo = hi + 1
+
+        log.info(
+            "bulk_load_from_oracle: all %d batches complete", loaded_batches,
+        )
+
+    # ── Final count ───────────────────────────────────────────────────────────
+    try:
+        async with _conn(dst_db) as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(f"SELECT COUNT(*) FROM {dst_ref}")
+                row = await cur.fetchone()
+                count = int(row[0]) if row else 0
+        log.info("Bulk load complete: %d rows in %s", count, dst_ref)
+        return count
+    except aiomysql.Error as exc:
+        raise DorisError(f"Bulk load count failed: {exc}") from exc
