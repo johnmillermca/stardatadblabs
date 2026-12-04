@@ -468,9 +468,16 @@ async def start_job(
             "resume":   "never",
         }
     else:
-        # oracle-cdc and mongodb-cdc: map "never"/"resume" → "latest-offset"
+        # Oracle CDC 3.7.0 + SchemalessHistory: scan.startup.mode=initial causes
+        # SCN=0 in the stream split (IncrementalSourceEnumerator creates the stream
+        # split before snapshot completes and sets offset.scn=0).  The streaming
+        # phase then fails: "REDO LOG files do not contain the offset scn 0."
+        # This is a bug in flink-cdc-pipeline-connector-oracle-3.7.0-1.20.jar.
+        # Workaround: use latest-offset (stream from current log position) for all
+        # oracle startup modes.  Existing data is loaded via the doris_client
+        # bulk-load path (INSERT INTO doris SELECT * FROM oracle JDBC catalog).
         _CDC_MODE = {
-            "snapshot": "initial",
+            "snapshot": "latest-offset",
             "never":    "latest-offset",
             "resume":   "latest-offset",
         }
@@ -499,6 +506,45 @@ async def start_job(
             log.info("Native target table ensured: ODS_CACHING.%s", j.target_table)
     except Exception as exc:
         log.warning("Target table creation: %s", exc)
+
+    # 2b. Oracle initial snapshot via Doris JDBC bulk-load
+    # Oracle CDC 3.7.0 has a bug where scan.startup.mode=initial sets SCN=0 in
+    # the stream split causing DebeziumException.  We work around this by:
+    #   - Always using latest-offset for the Flink CDC job (streams new changes only)
+    #   - Running a one-shot bulk INSERT INTO doris SELECT FROM oracle JDBC catalog
+    #     when startup_mode=snapshot, to load all existing rows first.
+    # The WHERE clause is extracted from any filter nodes on the canvas so the
+    # initial load is consistent with what the streaming job will produce.
+    if startup_mode == "snapshot" and _connector not in ("postgres", "mongodb"):
+        # Extract WHERE conditions from canvas filter nodes
+        filter_nodes = [
+            n for n in json.loads(j.canvas_nodes_json or "[]")
+            if n.get("kind") == "trf" and n.get("sub") == "filter"
+        ]
+        where_parts = []
+        for fn in filter_nodes:
+            cond = (fn.get("label") or "").split("\n")
+            if len(cond) > 1 and cond[1].strip():
+                where_parts.append(cond[1].strip())
+        where_clause = " AND ".join(where_parts) if where_parts else ""
+
+        log.info(
+            "Job %d [3b] bulk-loading existing Oracle data → Doris "
+            "(where=%r, table=%s)", job_id, where_clause, j.src_table,
+        )
+        try:
+            loaded = await dc.bulk_load_from_oracle(
+                src_schema="CACHE_TESTING",
+                src_table=j.src_table,
+                dst_db="ODS_CACHING",
+                dst_table=j.target_table,
+                columns=cols,
+                where_clause=where_clause,
+            )
+            log.info("Job %d bulk-load complete: %d rows loaded", job_id, loaded)
+        except Exception as exc:
+            # Non-fatal — Flink will continue streaming new changes
+            log.warning("Job %d bulk-load failed (Flink CDC will still stream): %s", job_id, exc)
 
     # 3. Build SQL with the resolved CDC startup mode
     from app.sql_generator import generate_canvas_sql as _gen

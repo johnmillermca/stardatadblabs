@@ -322,3 +322,93 @@ async def create_iceberg_table(
     except Exception as exc:
         log.warning("Polaris table creation failed for %s.%s: %s", namespace, table_name, exc)
         raise DorisError(f"Polaris table creation failed: {exc}") from exc
+
+
+# ── Oracle JDBC bulk-load ────────────────────────────────────────────────────
+ORACLE_JDBC_URL = (
+    f"jdbc:oracle:thin:@//{os.getenv('ORACLE_HOST','oracle-xe.prod.svc.cluster.local')}"
+    f":{os.getenv('ORACLE_PORT','1521')}/{os.getenv('ORACLE_CDB','XE')}"
+)
+ORACLE_USER  = os.getenv("ORACLE_USER",  "C##DBZUSER")
+ORACLE_PASS  = os.getenv("ORACLE_PASS",  os.getenv("ORACLE_PASSWORD", ""))
+
+
+async def bulk_load_from_oracle(
+    src_schema: str,
+    src_table:  str,
+    dst_db:     str,
+    dst_table:  str,
+    columns:    list[dict],
+    where_clause: str = "",
+) -> int:
+    """
+    Bulk-copy existing rows from Oracle → Doris using Doris JDBC catalog.
+
+    1. Creates a temporary JDBC catalog pointing at Oracle (idempotent DROP+CREATE).
+    2. Runs INSERT INTO ODS_CACHING.<dst_table> SELECT <cols> FROM catalog.table [WHERE ...].
+    3. Drops the catalog when done.
+
+    Returns row count inserted.
+
+    This is used as a one-shot initial load when scan.startup.mode=latest-offset
+    so the Flink CDC job only streams new changes without hitting the SCN=0 bug
+    in flink-cdc-pipeline-connector-oracle-3.7.0.
+    """
+    catalog_name = f"oracle_etl_{src_table.lower()}"
+    col_list = ", ".join(f"`{c['name']}`" for c in columns)
+    where_sql = f" WHERE {where_clause}" if where_clause else ""
+
+    log.info(
+        "bulk_load_from_oracle: %s.%s.%s → %s.%s where=%r",
+        src_schema, src_table, catalog_name, dst_db, dst_table, where_clause,
+    )
+
+    try:
+        async with _conn(dst_db) as conn:
+            async with conn.cursor() as cur:
+                # 1. Drop catalog if it already exists (idempotent)
+                await cur.execute(f"DROP CATALOG IF EXISTS `{catalog_name}`")
+                log.info("Dropped catalog %s (if existed)", catalog_name)
+
+                # 2. Create JDBC catalog pointing at Oracle
+                create_catalog = f"""
+CREATE CATALOG `{catalog_name}` PROPERTIES (
+    'type'         = 'jdbc',
+    'user'         = '{ORACLE_USER}',
+    'password'     = '{ORACLE_PASS}',
+    'jdbc_url'     = '{ORACLE_JDBC_URL}',
+    'driver_url'   = 'ojdbc11.jar',
+    'driver_class' = 'oracle.jdbc.OracleDriver'
+)"""
+                await cur.execute(create_catalog)
+                log.info("Created JDBC catalog %s", catalog_name)
+
+                # 3. INSERT INTO doris SELECT FROM oracle catalog
+                insert_sql = (
+                    f"INSERT INTO `{dst_db}`.`{dst_table}` ({col_list}) "
+                    f"SELECT {col_list} "
+                    f"FROM `{catalog_name}`.`{src_schema}`.`{src_table}`"
+                    f"{where_sql}"
+                )
+                log.info("Running bulk INSERT: %s", insert_sql[:300])
+                await cur.execute(insert_sql)
+
+                # 4. Get row count
+                await cur.execute(f"SELECT COUNT(*) FROM `{dst_db}`.`{dst_table}`")
+                row = await cur.fetchone()
+                count = int(row[0]) if row else 0
+                log.info("Bulk load complete: %d rows in %s.%s", count, dst_db, dst_table)
+                return count
+
+    except aiomysql.Error as exc:
+        log.error("bulk_load_from_oracle failed: %s", exc)
+        raise DorisError(f"Bulk load failed: {exc}") from exc
+    finally:
+        # 5. Always drop the catalog
+        try:
+            async with _conn(dst_db) as conn:
+                async with conn.cursor() as cur:
+                    await cur.execute(f"DROP CATALOG IF EXISTS `{catalog_name}`")
+            log.info("Dropped catalog %s", catalog_name)
+        except Exception as exc:
+            log.warning("Failed to drop catalog %s: %s", catalog_name, exc)
