@@ -174,7 +174,7 @@ async def list_jobs(
 
     out = []
     for j in jobs:
-        # Enrich live status
+        # Enrich live status and persist any state change back to DB
         if j.flink_job_id and j.status == "running":
             try:
                 js = await fc.get_job_status(j.flink_job_id)
@@ -183,10 +183,15 @@ async def list_jobs(
                     metrics = await fc.get_job_metrics(j.flink_job_id)
                     rps = metrics.get("records_per_second", 0)
                     j.throughput = f"{rps:.0f} rows/s" if rps else "< 1 row/s"
-                elif state in ("FAILED",):
+                elif state in ("FAILED", "NOT_FOUND"):
                     j.status = "error"
+                    j.error_msg = f"Flink state: {state}"
+                    j.updated_at = datetime.utcnow()
+                    await session.commit()
                 elif state in ("CANCELED", "FINISHED"):
                     j.status = "stopped"
+                    j.updated_at = datetime.utcnow()
+                    await session.commit()
             except Exception:
                 pass
         out.append(_job_out(j))
@@ -203,6 +208,22 @@ async def get_job(
     session: AsyncSession = Depends(get_session),
 ) -> FlinkJobOut:
     j = await _get_or_404(session, job_id)
+    # Reconcile live Flink state on every detail fetch — same logic as list_jobs
+    if j.flink_job_id and j.status == "running":
+        try:
+            js = await fc.get_job_status(j.flink_job_id)
+            state = js.get("state", "UNKNOWN")
+            if state in ("FAILED", "NOT_FOUND"):
+                j.status = "error"
+                j.error_msg = f"Flink state: {state}"
+                j.updated_at = datetime.utcnow()
+                await session.commit()
+            elif state in ("CANCELED", "FINISHED"):
+                j.status = "stopped"
+                j.updated_at = datetime.utcnow()
+                await session.commit()
+        except Exception:
+            pass
     return _job_out(j)
 
 
@@ -392,7 +413,25 @@ async def start_job(
     """
     j = await _get_or_404(session, job_id)
     if j.status == "running":
-        raise HTTPException(400, "Job is already running")
+        # DB says running — verify the real Flink state before blocking.
+        real_state = "UNKNOWN"
+        if j.flink_job_id and j.flink_job_id != "unknown":
+            try:
+                js = await fc.get_job_status(j.flink_job_id)
+                real_state = js.get("state", "UNKNOWN")
+            except Exception:
+                pass
+        if real_state == "RUNNING":
+            raise HTTPException(400, "Job is already running")
+        # Flink says it's not running — update DB and allow restart
+        log.info(
+            "Job %d DB status=running but Flink state=%s — allowing restart",
+            job_id, real_state,
+        )
+        j.status = "error"
+        j.error_msg = f"Previous run ended with Flink state: {real_state}"
+        j.updated_at = datetime.utcnow()
+        await session.commit()
 
     # Resolve effective startup_mode and savepoint
     startup_mode = body.startup_mode
@@ -437,7 +476,11 @@ async def start_job(
         }
     cdc_startup = _CDC_MODE.get(startup_mode, "latest-offset")
 
+    log.info("Job %d [1/5] startup_mode=%s cdc_startup=%s connector=%s",
+             job_id, startup_mode, cdc_startup, _connector)
+
     # 1. Ensure ODS_CACHING
+    log.info("Job %d [2/5] ensuring ODS_CACHING database", job_id)
     try:
         await dc.ensure_ods_caching()
     except Exception as exc:
@@ -446,6 +489,7 @@ async def start_job(
     # 2. Create target table (native or iceberg)
     cols = json.loads(j.src_columns_json or "[]")
     pks = json.loads(j.src_pks_json or '["id"]')
+    log.info("Job %d [3/5] ensuring target table %s (type=%s)", job_id, j.target_table, j.table_type)
     try:
         if j.table_type == "iceberg":
             await dc.create_iceberg_table(j.target_table, cols, pks, namespace="ODS_CACHING")
@@ -488,10 +532,12 @@ async def start_job(
         if content and len(content) > 10:
             statements.append(stmt + ";")
 
+    log.info("Job %d [4/5] built %d SQL statements — committing status=running", job_id, len(statements))
     j.status = "running"
     j.error_msg = None
     await session.commit()
 
+    log.info("Job %d [5/5] submitting to Flink SQL Gateway (savepoint=%s)", job_id, savepoint_path or "none")
     try:
         sid, job_ids = await fc.submit_sql_pipeline(
             statements, savepoint_path=savepoint_path, job_name=j.name,

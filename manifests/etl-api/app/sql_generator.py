@@ -93,6 +93,18 @@ def oracle_cdc_source_ddl(
     # (the per-instance map is empty; the history was populated in the prior attempt).
     # SchemalessHistory is compiled from docker/flink-cdc/src/main/java/stardata/ and
     # deployed as /opt/flink/lib/stardata-history.jar in the flink-cdc image.
+    # When startup_mode=initial, Oracle CDC does a chunk snapshot then switches
+    # to LogMiner streaming.  Without an explicit starting SCN, Debezium defaults
+    # to SCN 0, which is never in the redo logs and throws:
+    #   "Online REDO LOG files do not contain the offset scn 0. Please perform a new snapshot."
+    # Fix: set snapshot.mode=schema_only_recovery so after the initial data
+    # snapshot the streaming phase starts from the current SCN — not SCN 0.
+    # For latest-offset we still need this so LogMiner doesn't try to replay from 0.
+    extra_snapshot = (
+        "\n  'debezium.snapshot.mode'                           = 'schema_only_recovery',"
+        if startup_mode in ("initial", "latest-offset")
+        else ""
+    )
     return f"""CREATE TABLE IF NOT EXISTS `{src_id}` (
 {col_defs}
 ) WITH (
@@ -105,7 +117,7 @@ def oracle_cdc_source_ddl(
   'debezium.database.pdb.name'                       = '{ORACLE_PDB}',
   'schema-name'        = 'CACHE_TESTING',
   'table-name'         = '{table_name}',
-  'scan.startup.mode'  = '{startup_mode}',
+  'scan.startup.mode'  = '{startup_mode}',{extra_snapshot}
   'debezium.log.mining.strategy'                     = 'redo_log_catalog',
   'debezium.database.history'                        = 'stardata.SchemalessHistory',
   'debezium.database.history.skip.unparseable.ddl'   = 'true',
@@ -204,7 +216,7 @@ def doris_sink_ddl(
   'sink.properties.read_json_by_line' = 'true',
   'sink.enable-delete'     = {delete_prop},
   'sink.label-prefix'      = 'etl_{target_table.lower()}',
-  'sink.buffer-flush.max-rows' = '10000',
+  'sink.buffer-flush.max-rows' = '1',
   'sink.buffer-flush.interval' = '5000'
 );"""
 
@@ -247,7 +259,7 @@ def generate_cdc_sql(
 
     # Enable checkpointing so Doris stream load commits periodically.
     # Without this, Doris buffers rows in memory but never commits them to storage.
-    all_statements.append("SET 'execution.checkpointing.interval' = '30s';")
+    all_statements.append("SET 'execution.checkpointing.interval' = '5s';")
 
     for table in tables:
         cols = columns_map.get(table, [])
@@ -335,7 +347,7 @@ def generate_canvas_sql(
         "",
         # Checkpointing must be enabled explicitly — without it the interval is
         # Long.MAX_VALUE and the Doris stream-load sink never commits.
-        "SET 'execution.checkpointing.interval' = '30s';",
+        "SET 'execution.checkpointing.interval' = '5s';",
         "SET 'execution.checkpointing.mode' = 'AT_LEAST_ONCE';",
         "",
     ]

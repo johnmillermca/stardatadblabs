@@ -263,11 +263,19 @@ async def get_job_status(job_id: str) -> dict[str, Any]:
     """
     Get live Flink job status from the REST API.
     Returns {"state": str, "name": str, "start-time": int, ...}
+
+    A 404 means Flink has no record of this job ID — the cluster was
+    restarted or the job was purged.  We return state="NOT_FOUND" so
+    callers can distinguish "cluster unreachable" (UNKNOWN) from
+    "job definitively gone" (NOT_FOUND) and act accordingly.
     """
     url = f"{FLINK_REST}/jobs/{job_id}"
     try:
         async with httpx.AsyncClient(timeout=TIMEOUT) as client:
             r = await client.get(url)
+        if r.status_code == 404:
+            log.warning("get_job_status %s: 404 — job not found in Flink", job_id)
+            return {"state": "NOT_FOUND", "jid": job_id}
         r.raise_for_status()
         return r.json()
     except Exception as exc:
@@ -279,7 +287,17 @@ async def get_job_metrics(job_id: str) -> dict[str, Any]:
     """
     Get throughput/checkpoint metrics for a running job.
     Returns {"records_per_second": float, "checkpoints": int, "lag_ms": int}
+
+    Flink's metrics endpoint returns HTTP 200 with an empty list even for
+    unknown/dead job IDs — this makes a dead job look "running but idle".
+    We first verify the job exists (get_job_status) and return empty dict
+    if the job is NOT_FOUND or in a terminal state.
     """
+    # Guard: don't pretend metrics are valid if the job is dead
+    status = await get_job_status(job_id)
+    if status.get("state") in ("NOT_FOUND", "FAILED", "CANCELED", "FINISHED"):
+        return {}
+
     metric_keys = (
         "numRecordsOutPerSecond,"
         "numBytesOutPerSecond,"
@@ -491,7 +509,8 @@ async def submit_sql_pipeline(
         properties={
             # Enable checkpointing — without this the interval is Long.MAX_VALUE
             # and the Doris stream-load sink never commits rows to storage.
-            "execution.checkpointing.interval": "30s",
+            # 5s interval = rows visible in Doris within ~5 seconds of arrival.
+            "execution.checkpointing.interval": "5s",
             "execution.checkpointing.mode": "AT_LEAST_ONCE",
         },
     )
@@ -500,10 +519,13 @@ async def submit_sql_pipeline(
         ddl_stmts = [s for s in statements if not s.strip().upper().startswith("INSERT")]
         insert_stmts = [s for s in statements if s.strip().upper().startswith("INSERT")]
 
+        log.info("submit_sql_pipeline: session=%s ddl=%d insert=%d", sid, len(ddl_stmts), len(insert_stmts))
+
         # Execute all DDL first
-        for ddl in ddl_stmts:
-            log.info("Executing DDL: %s", ddl[:120])
+        for i, ddl in enumerate(ddl_stmts, 1):
+            log.info("DDL [%d/%d]: %s", i, len(ddl_stmts), ddl[:200])
             await execute_ddl(sid, ddl)
+            log.info("DDL [%d/%d] OK", i, len(ddl_stmts))
 
         # Restore from savepoint if provided
         if savepoint_path:
@@ -515,9 +537,10 @@ async def submit_sql_pipeline(
         # Record submission timestamp here so the REST fallback filters
         # to jobs that started after this point.
         t_submit = int(time.time() * 1000)
-        for ins in insert_stmts:
-            log.info("Submitting INSERT: %s", ins[:120])
+        for i, ins in enumerate(insert_stmts, 1):
+            log.info("INSERT [%d/%d] submitting: %s", i, len(insert_stmts), ins[:200])
             _, job_id = await submit_insert(sid, ins, submit_time_ms=t_submit)
+            log.info("INSERT [%d/%d] submitted: flink_job_id=%s", i, len(insert_stmts), job_id)
             job_ids.append(job_id)
     except Exception:
         await close_session(sid)

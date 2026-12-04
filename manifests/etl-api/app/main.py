@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 import os
+from datetime import datetime
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -23,6 +24,7 @@ from sqlalchemy import select, text
 from app.database import get_engine, get_session_factory, init_db
 from app.models import Base, CdcPipeline, FlinkJob, RunHistory, SqlmeshModel
 from app.routers import cdc, doris_ddl, flink_etl, introspect, sqlmesh_etl
+import app.flink_client as fc
 
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO"),
@@ -64,15 +66,72 @@ app.include_router(flink_etl.router)
 app.include_router(sqlmesh_etl.router)
 
 
-# ─── Startup: create all ORM tables ───────────────────────────
+# ─── Startup: create tables + reconcile stale Flink job state ─
 @app.on_event("startup")
 async def on_startup() -> None:
     """
-    Create PostgreSQL tables if they don't exist.
-    This is idempotent: safe to run on every startup.
+    1. Create PostgreSQL tables if they don't exist (idempotent).
+    2. Reconcile any jobs that are marked 'running' in the DB against
+       the live Flink cluster.  If Flink no longer knows the job ID
+       (404) or returns a terminal state (FAILED/CANCELED/FINISHED),
+       mark the DB record as 'error' so the UI shows the correct state
+       and Start is not permanently blocked.
+
+    This runs every time the pod restarts — covering cluster restarts,
+    OOMKills, rollouts, and any scenario that leaves the DB stale.
     """
     await init_db()
     log.info("ETL API started — DB tables ensured.")
+
+    factory = get_session_factory()
+    async with factory() as session:
+        result = await session.execute(
+            select(FlinkJob).where(FlinkJob.status == "running")
+        )
+        running_jobs = result.scalars().all()
+
+    if not running_jobs:
+        log.info("Startup reconciliation: no jobs in running state.")
+        return
+
+    log.info("Startup reconciliation: checking %d running job(s) against Flink...", len(running_jobs))
+    reconciled = 0
+    async with factory() as session:
+        for j in running_jobs:
+            if not j.flink_job_id or j.flink_job_id == "unknown":
+                j.status = "error"
+                j.error_msg = "No Flink job ID recorded — job never submitted successfully"
+                j.updated_at = datetime.utcnow()
+                session.add(j)
+                reconciled += 1
+                log.warning("Job %d (%s): no flink_job_id — marked error", j.id, j.name)
+                continue
+
+            try:
+                js = await fc.get_job_status(j.flink_job_id)
+                state = js.get("state", "UNKNOWN")
+            except Exception as exc:
+                state = "UNKNOWN"
+                log.warning("Job %d (%s): could not reach Flink — %s", j.id, j.name, exc)
+
+            if state == "RUNNING":
+                log.info("Job %d (%s): confirmed RUNNING in Flink ✓", j.id, j.name)
+            elif state in ("FAILED", "CANCELED", "FINISHED", "UNKNOWN"):
+                new_status = "error" if state in ("FAILED", "UNKNOWN") else "stopped"
+                j.status = new_status
+                j.error_msg = f"Detected on startup: Flink state was {state}"
+                j.updated_at = datetime.utcnow()
+                session.add(j)
+                reconciled += 1
+                log.warning(
+                    "Job %d (%s): Flink state=%s → DB status=%s",
+                    j.id, j.name, state, new_status,
+                )
+
+        if reconciled:
+            await session.commit()
+
+    log.info("Startup reconciliation complete: %d job(s) corrected.", reconciled)
 
 
 # ─── Health check ─────────────────────────────────────────────

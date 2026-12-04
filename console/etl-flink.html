@@ -2449,35 +2449,115 @@ function doDeploy(){
 // ═══════════════════════════════════════════════════════════════
 function buildAllJobsTable(){
   var el = document.getElementById('all-jobs-table'); if(!el) return;
-  var jobs = getSubmittedJobs();
+  el.innerHTML = '<div style="padding:14px 16px;color:var(--mute);font-size:13px">Loading…</div>';
 
-  if(!jobs.length){
+  // Always fetch from the backend API so every job (including ones created
+  // via API or curl, not just localStorage) appears in the table.
+  fetch('/api/etl/flink/jobs')
+    .then(function(r){ return r.json(); })
+    .then(function(apiJobs){
+      _renderAllJobsTable(el, apiJobs || []);
+    })
+    .catch(function(){
+      // API unreachable — fall back to localStorage only
+      _renderAllJobsTable(el, []);
+    });
+}
+
+function _renderAllJobsTable(el, apiJobs){
+  var lsJobs = getSubmittedJobs();
+
+  // Merge: API is the source of truth for status/flink_job_id.
+  // localStorage adds reviewer, submittedAt, pr_url, canvas nodes.
+  var lsMap = {};
+  lsJobs.forEach(function(j){ lsMap[j.name] = j; });
+
+  // Build unified list from API (all jobs) enriched with localStorage metadata
+  var merged = apiJobs.map(function(aj){
+    var ls = lsMap[aj.name] || {};
+    // Normalise status → display state
+    var stateMap = {running:'Running', error:'Failed', stopped:'Stopped', draft:'Draft', in_review:'In review', paused:'Paused'};
+    return {
+      api_id:      aj.id,
+      name:        aj.name,
+      state:       stateMap[aj.status] || aj.status || 'Draft',
+      status:      aj.status,
+      nodeCount:   (aj.canvas_nodes||ls.nodes||[]).length,
+      edgeCount:   (aj.canvas_edges||ls.edges||[]).length,
+      reviewer:    ls.reviewer || '—',
+      submittedAt: ls.submittedAt || (aj.created_at ? aj.created_at.replace('T',' ').slice(0,16) : '—'),
+      pr_url:      ls.pr_url || null,
+      pr_number:   ls.pr_number || null,
+      hasCanvas:   !!(ls.nodes && ls.nodes.length) || !!(aj.canvas_nodes && aj.canvas_nodes.length),
+      lsIdx:       lsJobs.indexOf(ls) >= 0 ? lsJobs.indexOf(ls) : -1,
+      flink_job_id: aj.flink_job_id,
+    };
+  });
+
+  // Also add any localStorage-only jobs not returned by the API
+  lsJobs.forEach(function(ls){
+    var alreadyIn = merged.some(function(m){ return m.name === ls.name; });
+    if(!alreadyIn){
+      merged.push({
+        api_id: ls.api_id || null,
+        name: ls.name,
+        state: ls.state || 'Draft',
+        status: (ls.state||'draft').toLowerCase(),
+        nodeCount: (ls.nodes||[]).length,
+        edgeCount: (ls.edges||[]).length,
+        reviewer: ls.reviewer || '—',
+        submittedAt: ls.submittedAt || '—',
+        pr_url: ls.pr_url || null,
+        pr_number: ls.pr_number || null,
+        hasCanvas: !!(ls.nodes && ls.nodes.length),
+        lsIdx: lsJobs.indexOf(ls),
+        flink_job_id: null,
+      });
+    }
+  });
+
+  if(!merged.length){
     el.innerHTML = '<div style="padding:20px 16px;color:var(--mute);font-size:13px">No submitted jobs yet. Build a pipeline on the canvas and submit it for review.</div>';
     return;
   }
 
   var stateOrder = {'Running':0,'Paused':1,'Failed':2,'In review':3,'Approved':4,'Stopped':5,'Draft':6};
-  var sorted = jobs.slice().sort(function(a,b){ return (stateOrder[a.state]||9)-(stateOrder[b.state]||9); });
+  merged.sort(function(a,b){ return (stateOrder[a.state]||9)-(stateOrder[b.state]||9); });
 
-  var rows = sorted.map(function(j, idx){
-    // find original index in unsorted list (for loadJob)
-    var origIdx = jobs.indexOf(j);
+  var rows = merged.map(function(j){
     var stateClass = {Running:'badge-g',Paused:'badge-gr',Failed:'badge-r','In review':'badge-b',Approved:'badge-b',Stopped:'badge-gr',Draft:'badge-gr'}[j.state]||'badge-gr';
-    var hasCanvas = !!(j.nodes && j.nodes.length);
-    var loadBtn = hasCanvas
-      ? '<button class="btn" style="font-size:11.5px;padding:3px 10px" onclick="loadJobMonitor('+origIdx+')">Load &amp; edit</button>'
-      : '<button class="btn" style="font-size:11.5px;padding:3px 10px;opacity:.4;cursor:not-allowed" disabled title="Canvas data not available. Use the git repo JSON to restore.">Load &amp; edit</button>';
+
+    // Monitor button: for any running/failed job — loads it into the active monitor panel
+    var monBtn = '';
+    if(j.status === 'running' || j.status === 'error'){
+      monBtn = '<button class="btn pri" style="font-size:11.5px;padding:3px 10px;margin-right:4px" '
+        +'onclick="monitorApiJob('+j.api_id+')">Monitor</button>';
+    }
+
+    // Load & edit button
+    var loadBtn;
+    if(j.lsIdx >= 0){
+      loadBtn = '<button class="btn" style="font-size:11.5px;padding:3px 10px" onclick="loadJobMonitor('+j.lsIdx+')">Load &amp; edit</button>';
+    } else if(j.api_id){
+      loadBtn = '<button class="btn" style="font-size:11.5px;padding:3px 10px" onclick="loadJobFromApi('+j.api_id+')">Load &amp; edit</button>';
+    } else {
+      loadBtn = '<button class="btn" style="font-size:11.5px;padding:3px 10px;opacity:.4;cursor:not-allowed" disabled>Load &amp; edit</button>';
+    }
+
     var prLink = j.pr_url
       ? '<a href="'+j.pr_url+'" target="_blank" style="font-size:11.5px">PR #'+j.pr_number+'</a>'
       : '';
+    var nc = j.nodeCount || 0;
+    var ec = j.edgeCount || 0;
+    var topology = (nc || ec) ? nc+' blocks · '+ec+' connections' : '<span style="color:var(--faint)">—</span>';
     return '<tr>'
       +'<td style="font-weight:600;white-space:nowrap"><span style="margin-right:4px">📤</span>'+j.name+'</td>'
       +'<td><span class="badge '+stateClass+'">'+j.state+'</span></td>'
-      +'<td style="color:var(--mute)">'+j.nodeCount+' blocks · '+j.edgeCount+' connections</td>'
+      +'<td style="color:var(--mute)">'+topology+'</td>'
       +'<td style="color:var(--mute);white-space:nowrap">'+j.reviewer+'</td>'
       +'<td style="color:var(--mute);font-size:12px;white-space:nowrap">'+j.submittedAt+'</td>'
       +'<td>'+prLink+'</td>'
-      +'<td style="text-align:right;white-space:nowrap">'+loadBtn+'</td>'
+      +'<td style="text-align:right;white-space:nowrap">'+monBtn+loadBtn+'</td>'
       +'</tr>';
   }).join('');
 
@@ -2485,6 +2565,15 @@ function buildAllJobsTable(){
     +'<thead><tr><th>Job name</th><th>Status</th><th>Topology</th><th>Reviewer</th><th>Submitted</th><th>PR</th><th></th></tr></thead>'
     +'<tbody>'+rows+'</tbody>'
     +'</table></div>';
+}
+
+// monitorApiJob(apiId) — load a job from the API into the active monitor panel
+// without needing it in localStorage. Used by the Monitor button in the table.
+function monitorApiJob(apiId){
+  loadJobFromApi(apiId);  // loads canvas, sets _activeApiJobId, navigates to canvas
+  // After load completes it calls showPage('canvas') — redirect to monitor instead
+  var _orig = showPage;
+  setTimeout(function(){ showPage('monitor'); }, 350);
 }
 
 // Load a job from the All Jobs table and jump to the active monitor panel
