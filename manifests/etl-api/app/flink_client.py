@@ -577,18 +577,26 @@ async def get_job_logs(job_id: str, max_lines: int = 300) -> list[dict]:
             r = await client.get(url)
         r.raise_for_status()
         raw_lines = r.text.splitlines()
-        # Filter to lines mentioning the job_id
-        job_short = job_id[:8]  # Flink logs show short IDs
-        relevant = [l for l in raw_lines if job_short in l or "Exception" in l or "ERROR" in l]
+        # Filter to lines mentioning the job_id; also include ERROR/Exception lines for context
+        job_short = job_id[:8]  # Flink logs use short IDs
+        relevant = [l for l in raw_lines if job_short in l or "Exception" in l or " ERROR " in l]
         # Return last max_lines
+        import re as _re
+        # Flink log format: "2026-12-04 04:49:00,123 INFO  org.apache.flink.Foo - message"
+        _flink_re = _re.compile(
+            r'^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d+)\s+'  # ts
+            r'(TRACE|DEBUG|INFO|WARN|WARNING|ERROR|FATAL)\s+'    # level
+            r'(\S+)\s+-\s+'                                       # logger
+            r'(.*)'                                               # msg
+        )
         out: list[dict] = []
         for line in relevant[-max_lines:]:
-            # Try to parse Flink log format: "2026-12-04 04:49:00,123 INFO  logger - msg"
-            parts = line.split(" ", 4)
-            level = parts[2] if len(parts) > 2 else "INFO"
-            logger = parts[3].rstrip(" -") if len(parts) > 3 else "flink"
-            msg = parts[4] if len(parts) > 4 else line
-            out.append({"ts": f"{parts[0]} {parts[1]}" if len(parts) > 1 else "", "level": level.strip(), "logger": logger, "msg": msg})
+            m = _flink_re.match(line)
+            if m:
+                out.append({"ts": m.group(1), "level": m.group(2), "logger": m.group(3), "msg": m.group(4)})
+            else:
+                # Continuation line or non-standard — emit as INFO with raw content
+                out.append({"ts": "", "level": "INFO", "logger": "flink", "msg": line.strip()})
         return out
     except Exception as exc:
         log.warning("get_job_logs %s failed: %s", job_id, exc)
