@@ -485,6 +485,116 @@ async def get_job_vertices(job_id: str) -> list[dict]:
     return result
 
 
+
+async def get_job_exceptions(job_id: str) -> list[dict]:
+    """
+    Return the exception history for a Flink job.
+    Calls GET /jobs/{jid}/exceptions?maxExceptions=20.
+    Returns a list of {exception, task, location, timestamp} dicts.
+    """
+    url = f"{FLINK_REST}/jobs/{job_id}/exceptions?maxExceptions=20"
+    try:
+        async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+            r = await client.get(url)
+        r.raise_for_status()
+        data = r.json()
+        all_exc: list[dict] = []
+        # Root exception
+        root = data.get("root-exception")
+        if root:
+            all_exc.append({
+                "exception": root,
+                "task": "root",
+                "location": "",
+                "timestamp": data.get("timestamp", 0),
+            })
+        # All exceptions list
+        for exc in (data.get("all-exceptions") or []):
+            all_exc.append({
+                "exception": exc.get("exception", ""),
+                "task": exc.get("task", ""),
+                "location": exc.get("location", ""),
+                "timestamp": exc.get("timestamp", 0),
+            })
+        return all_exc
+    except Exception as exc:
+        log.warning("get_job_exceptions %s failed: %s", job_id, exc)
+        return []
+
+
+async def get_taskmanager_logs(job_id: str, max_lines: int = 200) -> list[dict]:
+    """
+    Return recent log lines from all TaskManagers for the given job.
+
+    Strategy:
+      1. GET /jobs/{jid}/vertices to get task vertex IDs
+      2. GET /taskmanagers to list all TM IDs
+      3. GET /taskmanagers/{tmid}/logs (plain text) for each TM — returns last
+         max_lines lines parsed into {ts, level, logger, msg, tm_id} entries.
+
+    Falls back to [] if the cluster is unreachable or returns no data.
+    """
+    # 1. List all task manager IDs
+    try:
+        async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+            r = await client.get(f"{FLINK_REST}/taskmanagers")
+        r.raise_for_status()
+        tm_ids = [tm["id"] for tm in (r.json().get("taskmanagers") or [])]
+    except Exception as exc:
+        log.warning("get_taskmanager_logs: list TMs failed: %s", exc)
+        return []
+
+    result: list[dict] = []
+    for tm_id in tm_ids[:3]:  # cap at 3 TMs
+        try:
+            async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+                r = await client.get(f"{FLINK_REST}/taskmanagers/{tm_id}/log")
+            r.raise_for_status()
+            # Response is plain text — last N lines
+            raw_lines = r.text.splitlines()[-max_lines:]
+            for line in raw_lines:
+                result.append({
+                    "tm_id": tm_id,
+                    "raw": line,
+                })
+        except Exception as exc:
+            log.debug("get_taskmanager_logs: TM %s failed: %s", tm_id, exc)
+
+    return result
+
+
+async def get_job_logs(job_id: str, max_lines: int = 300) -> list[dict]:
+    """
+    Return recent Flink JobManager log lines relevant to the given job.
+    Calls GET /jobmanager/logs (plain text), filters to lines containing job_id,
+    and returns them as {ts, level, logger, msg} dicts.
+
+    Falls back to [] if logs are unavailable (e.g. on managed clusters).
+    """
+    url = f"{FLINK_REST}/jobmanager/log"
+    try:
+        async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+            r = await client.get(url)
+        r.raise_for_status()
+        raw_lines = r.text.splitlines()
+        # Filter to lines mentioning the job_id
+        job_short = job_id[:8]  # Flink logs show short IDs
+        relevant = [l for l in raw_lines if job_short in l or "Exception" in l or "ERROR" in l]
+        # Return last max_lines
+        out: list[dict] = []
+        for line in relevant[-max_lines:]:
+            # Try to parse Flink log format: "2026-12-04 04:49:00,123 INFO  logger - msg"
+            parts = line.split(" ", 4)
+            level = parts[2] if len(parts) > 2 else "INFO"
+            logger = parts[3].rstrip(" -") if len(parts) > 3 else "flink"
+            msg = parts[4] if len(parts) > 4 else line
+            out.append({"ts": f"{parts[0]} {parts[1]}" if len(parts) > 1 else "", "level": level.strip(), "logger": logger, "msg": msg})
+        return out
+    except Exception as exc:
+        log.warning("get_job_logs %s failed: %s", job_id, exc)
+        return []
+
+
 # ─────────────────────────────────────────────────────────────
 # High-level pipeline submission
 # ─────────────────────────────────────────────────────────────

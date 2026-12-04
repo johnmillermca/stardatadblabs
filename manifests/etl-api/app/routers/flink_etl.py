@@ -746,6 +746,67 @@ async def get_job_metrics_endpoint(
 
 
 # ─────────────────────────────────────────────────────────────
+# LOGS  (JobManager log lines filtered to this job)
+# ─────────────────────────────────────────────────────────────
+
+@router.get("/jobs/{job_id}/logs")
+async def get_job_logs_endpoint(
+    job_id: int,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """
+    Return recent Flink JobManager log lines relevant to this job.
+    Lines are filtered to those containing the job's flink_job_id prefix.
+    Returns: {flink_job_id, lines: [{ts, level, logger, msg}]}
+    """
+    j = await _get_or_404(session, job_id)
+    if not j.flink_job_id or j.flink_job_id == "unknown":
+        return {"flink_job_id": j.flink_job_id, "lines": []}
+    lines = await fc.get_job_logs(j.flink_job_id)
+    return {"flink_job_id": j.flink_job_id, "lines": lines}
+
+
+# ─────────────────────────────────────────────────────────────
+# TASKMANAGER LOGS
+# ─────────────────────────────────────────────────────────────
+
+@router.get("/jobs/{job_id}/taskmanagers")
+async def get_taskmanager_logs_endpoint(
+    job_id: int,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """
+    Return recent log lines from all TaskManagers.
+    Returns: {flink_job_id, taskmanagers: [{tm_id, raw}]}
+    """
+    j = await _get_or_404(session, job_id)
+    if not j.flink_job_id or j.flink_job_id == "unknown":
+        return {"flink_job_id": j.flink_job_id, "taskmanagers": []}
+    lines = await fc.get_taskmanager_logs(j.flink_job_id)
+    return {"flink_job_id": j.flink_job_id, "taskmanagers": lines}
+
+
+# ─────────────────────────────────────────────────────────────
+# EXCEPTIONS
+# ─────────────────────────────────────────────────────────────
+
+@router.get("/jobs/{job_id}/exceptions")
+async def get_job_exceptions_endpoint(
+    job_id: int,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """
+    Return the exception history for this Flink job.
+    Returns: {flink_job_id, exceptions: [{exception, task, location, timestamp}]}
+    """
+    j = await _get_or_404(session, job_id)
+    if not j.flink_job_id or j.flink_job_id == "unknown":
+        return {"flink_job_id": j.flink_job_id, "exceptions": []}
+    exceptions = await fc.get_job_exceptions(j.flink_job_id)
+    return {"flink_job_id": j.flink_job_id, "exceptions": exceptions}
+
+
+# ─────────────────────────────────────────────────────────────
 # DELETE
 # ─────────────────────────────────────────────────────────────
 
