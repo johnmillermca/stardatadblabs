@@ -163,7 +163,7 @@ spec:
       terminationGracePeriodSeconds: 10
       containers:
         - name: nginx
-          image: 192.168.1.50:30500/webconsole:v20261203-044753
+          image: 192.168.1.50:30500/webconsole:v20261204-051000
           imagePullPolicy: Always
           ports:
             - containerPort: 80
