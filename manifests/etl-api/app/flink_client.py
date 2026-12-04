@@ -582,18 +582,24 @@ async def get_job_logs(job_id: str, max_lines: int = 300) -> list[dict]:
         relevant = [l for l in raw_lines if job_short in l or "Exception" in l or " ERROR " in l]
         # Return last max_lines
         import re as _re
-        # Flink log format: "2026-12-04 04:49:00,123 INFO  org.apache.flink.Foo - message"
+        # Flink log format:
+        # "2026-12-04 04:49:00,123 INFO  org.apache.flink.Foo     [] - message"
+        # The [] is an MDC context placeholder (may be empty or contain thread names).
         _flink_re = _re.compile(
-            r'^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d+)\s+'  # ts
-            r'(TRACE|DEBUG|INFO|WARN|WARNING|ERROR|FATAL)\s+'    # level
-            r'(\S+)\s+-\s+'                                       # logger
-            r'(.*)'                                               # msg
+            r'^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d+)\s+'   # ts
+            r'(TRACE|DEBUG|INFO|WARN|WARNING|ERROR|FATAL)\s+'     # level
+            r'(\S+)'                                               # logger class
+            r'(?:\s+\[.*?\])?\s+-\s+'                             # optional [MDC] - separator
+            r'(.*)'                                                # msg
         )
         out: list[dict] = []
         for line in relevant[-max_lines:]:
             m = _flink_re.match(line)
             if m:
-                out.append({"ts": m.group(1), "level": m.group(2), "logger": m.group(3), "msg": m.group(4)})
+                # Shorten logger to last two segments for readability
+                full_logger = m.group(3)
+                short_logger = ".".join(full_logger.split(".")[-2:]) if "." in full_logger else full_logger
+                out.append({"ts": m.group(1), "level": m.group(2), "logger": short_logger, "msg": m.group(4)})
             else:
                 # Continuation line or non-standard — emit as INFO with raw content
                 out.append({"ts": "", "level": "INFO", "logger": "flink", "msg": line.strip()})
