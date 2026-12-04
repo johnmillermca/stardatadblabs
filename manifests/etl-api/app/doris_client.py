@@ -408,6 +408,8 @@ async def bulk_load_from_oracle(
             raise DorisError(f"Bulk load failed: {exc}") from exc
     else:
         # ── Batched load via PK range ─────────────────────────────────────────
+        import asyncio as _asyncio
+
         # 1. Get PK bounds from Oracle through the JDBC catalog
         range_where = f" WHERE {where_clause}" if where_clause else ""
         bounds_sql = (
@@ -427,47 +429,98 @@ async def bulk_load_from_oracle(
             return 0
 
         min_pk, max_pk = int(bounds[0]), int(bounds[1])
-        total_batches = (max_pk - min_pk) // _batch + 1
-        log.info(
-            "bulk_load_from_oracle: pk range [%d, %d], %d batches of %d",
-            min_pk, max_pk, total_batches, _batch,
-        )
 
-        # 2. Stream batches
-        loaded_batches = 0
-        lo = min_pk
-        while lo <= max_pk:
-            hi = lo + _batch - 1
-            # Compose WHERE: pk range AND optional user filter
-            batch_where = f"`{pk_col}` BETWEEN {lo} AND {hi}"
-            if where_clause:
-                batch_where = f"({where_clause}) AND {batch_where}"
-            insert_sql = (
-                f"INSERT INTO {dst_ref} ({col_list}) "
-                f"SELECT {col_list} FROM {src_ref} "
-                f"WHERE {batch_where}"
+        # 2. Resume: skip PKs already in Doris so a re-run is idempotent
+        try:
+            async with _conn(dst_db) as conn:
+                async with conn.cursor() as cur:
+                    await cur.execute(
+                        f"SELECT MAX(`{pk_col}`) FROM {dst_ref}"
+                    )
+                    already = await cur.fetchone()
+            if already and already[0] is not None:
+                resume_pk = int(already[0]) + 1
+                if resume_pk > min_pk:
+                    log.info(
+                        "bulk_load_from_oracle: resuming from pk=%d "
+                        "(skipping already-loaded rows up to %d)",
+                        resume_pk, int(already[0]),
+                    )
+                    min_pk = resume_pk
+        except aiomysql.Error:
+            pass  # table empty or query failed — start from beginning
+
+        if min_pk > max_pk:
+            log.info("bulk_load_from_oracle: destination already up-to-date")
+        else:
+            total_batches = (max_pk - min_pk) // _batch + 1
+            log.info(
+                "bulk_load_from_oracle: pk range [%d, %d], %d batches of %d",
+                min_pk, max_pk, total_batches, _batch,
             )
-            try:
-                async with _conn(dst_db) as conn:
-                    async with conn.cursor() as cur:
-                        await cur.execute(insert_sql)
+
+            # 3. Stream batches with per-batch retry on transient Doris errors
+            _RETRY_DELAYS = (2, 5)   # seconds between attempts
+            loaded_batches = 0
+            lo = min_pk
+            while lo <= max_pk:
+                hi = lo + _batch - 1
+                # Compose WHERE: pk range AND optional user filter
+                batch_where = f"`{pk_col}` BETWEEN {lo} AND {hi}"
+                if where_clause:
+                    batch_where = f"({where_clause}) AND {batch_where}"
+                insert_sql = (
+                    f"INSERT INTO {dst_ref} ({col_list}) "
+                    f"SELECT {col_list} FROM {src_ref} "
+                    f"WHERE {batch_where}"
+                )
+                last_exc: Exception | None = None
+                for attempt, delay in enumerate(
+                    [0] + list(_RETRY_DELAYS), start=1
+                ):
+                    if delay:
+                        log.warning(
+                            "bulk_load_from_oracle: retrying batch %d "
+                            "(pk %d–%d) attempt %d after %ds",
+                            loaded_batches + 1, lo, hi, attempt, delay,
+                        )
+                        await _asyncio.sleep(delay)
+                    try:
+                        async with _conn(dst_db) as conn:
+                            async with conn.cursor() as cur:
+                                await cur.execute(insert_sql)
+                        last_exc = None
+                        break  # success
+                    except aiomysql.Error as exc:
+                        last_exc = exc
+                        log.warning(
+                            "bulk_load_from_oracle: batch %d attempt %d "
+                            "failed (pk %d–%d): %s",
+                            loaded_batches + 1, attempt, lo, hi, exc,
+                        )
+
+                if last_exc is not None:
+                    log.error(
+                        "bulk_load_from_oracle: batch %d permanently failed "
+                        "(pk %d–%d) after %d attempts: %s",
+                        loaded_batches + 1, lo, hi,
+                        1 + len(_RETRY_DELAYS), last_exc,
+                    )
+                    raise DorisError(
+                        f"Bulk load failed at batch pk {lo}–{hi}: {last_exc}"
+                    ) from last_exc
+
                 loaded_batches += 1
                 if loaded_batches % 10 == 0:
                     log.info(
                         "bulk_load_from_oracle: batch %d/%d done (pk %d–%d)",
                         loaded_batches, total_batches, lo, hi,
                     )
-            except aiomysql.Error as exc:
-                log.error(
-                    "bulk_load_from_oracle: batch %d failed (pk %d–%d): %s",
-                    loaded_batches + 1, lo, hi, exc,
-                )
-                raise DorisError(f"Bulk load failed at batch pk {lo}–{hi}: {exc}") from exc
-            lo = hi + 1
+                lo = hi + 1
 
-        log.info(
-            "bulk_load_from_oracle: all %d batches complete", loaded_batches,
-        )
+            log.info(
+                "bulk_load_from_oracle: all %d batches complete", loaded_batches,
+            )
 
     # ── Final count ───────────────────────────────────────────────────────────
     try:
