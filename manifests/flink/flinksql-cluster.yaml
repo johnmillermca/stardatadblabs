@@ -23,7 +23,7 @@ spec:
   # ── Flink image ─────────────────────────────────────────────────────────────
   # Custom image: apache/flink:1.20.1-java17 + all connectors in /opt/flink/lib/
   # Build: docker/flink-cdc/Dockerfile  (oracle-cdc, postgres-cdc, mongodb, kafka, doris)
-  image: 192.168.1.50:30500/apache/flink:1.20.1-java17-cdc-20261203-034434
+  image: 192.168.1.50:30500/apache/flink:1.20.1-java17-cdc-20261204-034500
   imagePullPolicy: IfNotPresent
 
   flinkVersion: v1_20
@@ -118,7 +118,7 @@ spec:
           # flink-main-container only.  We share that volume explicitly here and
           # also pass the required address option on the command line as a fallback.
           - name: sql-gateway
-            image: 192.168.1.50:30500/apache/flink:1.20.1-java17-cdc-20261203-034434
+            image: 192.168.1.50:30500/apache/flink:1.20.1-java17-cdc-20261204-034500
             imagePullPolicy: IfNotPresent
             command:
               - /bin/bash

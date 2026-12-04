@@ -93,18 +93,10 @@ def oracle_cdc_source_ddl(
     # (the per-instance map is empty; the history was populated in the prior attempt).
     # SchemalessHistory is compiled from docker/flink-cdc/src/main/java/stardata/ and
     # deployed as /opt/flink/lib/stardata-history.jar in the flink-cdc image.
-    # When startup_mode=initial, Oracle CDC does a chunk snapshot then switches
-    # to LogMiner streaming.  Without an explicit starting SCN, Debezium defaults
-    # to SCN 0, which is never in the redo logs and throws:
-    #   "Online REDO LOG files do not contain the offset scn 0. Please perform a new snapshot."
-    # Fix: set snapshot.mode=schema_only_recovery so after the initial data
-    # snapshot the streaming phase starts from the current SCN — not SCN 0.
-    # For latest-offset we still need this so LogMiner doesn't try to replay from 0.
-    extra_snapshot = (
-        "\n  'debezium.snapshot.mode'                           = 'schema_only_recovery',"
-        if startup_mode in ("initial", "latest-offset")
-        else ""
-    )
+    # Oracle CDC SCN 0 fix is in SchemalessHistory.java (docker/flink-cdc/).
+    # The original no-op storeRecord/recoverRecords meant the high-watermark SCN
+    # written at end of snapshot was never persisted → streaming started at SCN 0.
+    # Fixed: SchemalessHistory now stores records in a thread-safe in-memory list.
     return f"""CREATE TABLE IF NOT EXISTS `{src_id}` (
 {col_defs}
 ) WITH (
@@ -117,7 +109,7 @@ def oracle_cdc_source_ddl(
   'debezium.database.pdb.name'                       = '{ORACLE_PDB}',
   'schema-name'        = 'CACHE_TESTING',
   'table-name'         = '{table_name}',
-  'scan.startup.mode'  = '{startup_mode}',{extra_snapshot}
+  'scan.startup.mode'  = '{startup_mode}',
   'debezium.log.mining.strategy'                     = 'redo_log_catalog',
   'debezium.database.history'                        = 'stardata.SchemalessHistory',
   'debezium.database.history.skip.unparseable.ddl'   = 'true',
