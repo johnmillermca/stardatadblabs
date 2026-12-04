@@ -216,7 +216,7 @@ def doris_sink_ddl(
   'sink.properties.read_json_by_line' = 'true',
   'sink.enable-delete'     = {delete_prop},
   'sink.label-prefix'      = 'etl_{target_table.lower()}',
-  'sink.buffer-flush.max-rows' = '1',
+  'sink.buffer-flush.max-rows' = '10000',
   'sink.buffer-flush.interval' = '5000'
 );"""
 
