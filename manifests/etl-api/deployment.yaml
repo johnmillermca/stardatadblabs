@@ -186,6 +186,14 @@ spec:
               mountPath: /app/models
             - name: sqlmesh-config
               mountPath: /app/config
+            # Override changed Python files from ConfigMap so fixes survive
+            # pod restarts and ArgoCD syncs without requiring an image rebuild.
+            - name: etl-api-flink-etl-router
+              mountPath: /app/app/routers/flink_etl.py
+              subPath: flink_etl.py
+            - name: etl-api-sql-generator
+              mountPath: /app/app/sql_generator.py
+              subPath: sql_generator.py
 
           readinessProbe:
             httpGet:
@@ -218,6 +226,12 @@ spec:
         - name: sqlmesh-config
           configMap:
             name: sqlmesh-config
+        - name: etl-api-flink-etl-router
+          configMap:
+            name: etl-api-flink-etl-router
+        - name: etl-api-sql-generator
+          configMap:
+            name: etl-api-sql-generator
 
 ---
 apiVersion: v1
