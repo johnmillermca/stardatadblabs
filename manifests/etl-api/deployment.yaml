@@ -176,6 +176,20 @@ spec:
                   key: token
             - name: GITHUB_REPO
               value: "johnmillermca/stardatadblabs"
+            # Comma-separated GitHub user logins to request as PR reviewers.
+            # e.g. "john.miller,alice.chen"
+            - name: GITHUB_ETL_REVIEWER_USERS
+              valueFrom:
+                configMapKeyRef:
+                  name: etl-api-github-config
+                  key: reviewer_users
+            # Comma-separated GitHub team slugs to request as PR reviewers.
+            # e.g. "platform-etl-admins"
+            - name: GITHUB_ETL_REVIEWER_TEAMS
+              valueFrom:
+                configMapKeyRef:
+                  name: etl-api-github-config
+                  key: reviewer_teams
 
             # ── Log level ──────────────────────────────────────────────────
             - name: LOG_LEVEL
@@ -197,6 +211,9 @@ spec:
             - name: etl-api-schemas
               mountPath: /app/app/schemas.py
               subPath: schemas.py
+            - name: etl-api-github-client
+              mountPath: /app/app/github_client.py
+              subPath: github_client.py
 
           readinessProbe:
             httpGet:
@@ -238,6 +255,9 @@ spec:
         - name: etl-api-schemas
           configMap:
             name: etl-api-schemas
+        - name: etl-api-github-client
+          configMap:
+            name: etl-api-github-client
 
 ---
 apiVersion: v1

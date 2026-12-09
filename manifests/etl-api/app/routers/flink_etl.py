@@ -955,11 +955,29 @@ async def delete_job(
 
 
 # ─────────────────────────────────────────────────────────────
-# SUBMIT TO GITHUB PR
+# REVIEWERS  — driven by GITHUB_ETL_REVIEWER_USERS / _TEAMS env vars
 # ─────────────────────────────────────────────────────────────
 
 from app import github_client as gh
 from pydantic import BaseModel as _BM
+
+
+@router.get("/reviewers")
+async def list_reviewers() -> dict:
+    """
+    Return the configured reviewer users and team slugs.
+    The UI uses this to populate the reviewer dropdown dynamically, so the
+    list is always in sync with the env vars that github_client reads when
+    creating PRs.
+
+    Response: { "users": ["john.miller", "alice.chen"], "teams": ["platform-etl-admins"] }
+    """
+    return gh.get_reviewer_config()
+
+
+# ─────────────────────────────────────────────────────────────
+# SUBMIT TO GITHUB PR
+# ─────────────────────────────────────────────────────────────
 
 class SubmitRequest(_BM):
     reviewer: str = "platform-etl-admins"

@@ -246,18 +246,17 @@ table.t th{color:var(--mute);font-weight:600;background:#fafbfc}
   <button class="nav-link" data-p="canvas-tgt" onclick="showPage('canvas','target')"><span class="nav-num">7</span>Doris target</button>
   <button class="nav-link" data-p="canvas-more" onclick="showPage('canvas','more')"><span class="nav-num">8</span>More blocks</button>
 
-  <div class="nav-group">Check and submit</div>
+  <div class="nav-group">Check</div>
   <button class="nav-link" data-p="validate" onclick="showPage('validate')"><span class="nav-num">9</span>Validate</button>
   <button class="nav-link" data-p="preview" onclick="showPage('preview')"><span class="nav-num">10</span>Preview</button>
-  <button class="nav-link" data-p="submit" onclick="showPage('submit')"><span class="nav-num">11</span>Submit for review</button>
 
   <div class="nav-group">Run the job</div>
-  <button class="nav-link" data-p="start" onclick="showPage('start')"><span class="nav-num">12</span>Start (first time)</button>
-  <button class="nav-link" data-p="stop" onclick="showPage('stop')"><span class="nav-num">13</span>Stop</button>
-  <button class="nav-link" data-p="restart" onclick="showPage('restart')"><span class="nav-num">14</span>Resume or restart</button>
-  <button class="nav-link" data-p="upgrade" onclick="showPage('upgrade')"><span class="nav-num">15</span>Deploy a changed job</button>
-  <button class="nav-link" data-p="monitor" onclick="showPage('monitor')"><span class="nav-num">16</span>Run &amp; monitor</button>
-  <button class="nav-link" data-p="settings" onclick="showPage('settings')"><span class="nav-num">17</span>Settings</button>
+  <button class="nav-link" data-p="start" onclick="showPage('start')"><span class="nav-num">11</span>Start (first time)</button>
+  <button class="nav-link" data-p="stop" onclick="showPage('stop')"><span class="nav-num">12</span>Stop</button>
+  <button class="nav-link" data-p="restart" onclick="showPage('restart')"><span class="nav-num">13</span>Resume or restart</button>
+  <button class="nav-link" data-p="upgrade" onclick="showPage('upgrade')"><span class="nav-num">14</span>Deploy a changed job</button>
+  <button class="nav-link" data-p="monitor" onclick="showPage('monitor')"><span class="nav-num">15</span>Run &amp; monitor</button>
+  <button class="nav-link" data-p="settings" onclick="showPage('settings')"><span class="nav-num">16</span>Settings</button>
 
   <div class="nav-group">History</div>
   <button class="nav-link" data-p="history" onclick="showPage('history')"><span class="nav-num">18</span>History</button>
@@ -280,7 +279,7 @@ table.t th{color:var(--mute);font-weight:600;background:#fafbfc}
     <span class="sp"></span>
     <button class="btn" onclick="saveDraft()">Save</button>
     <button class="btn" onclick="showPage('validate')">Validate</button>
-    <button class="btn pri" onclick="showPage('submit')" id="submit-btn">Submit for review</button>
+    <button class="btn pri" onclick="showPage('start')" id="submit-btn">Start job</button>
     <button class="btn" onclick="openModal('settings-modal')" title="Settings">⚙</button>
   </div>
   <!-- design / run / history tabs -->
@@ -392,7 +391,7 @@ table.t th{color:var(--mute);font-weight:600;background:#fafbfc}
       <span class="sp"></span>
       <button class="btn" onclick="saveDraft()">Save</button>
       <button class="btn pri" id="val-btn" onclick="runValidate()">Validate</button>
-      <button class="btn" onclick="showPage('submit')">Submit for review</button>
+      <button class="btn" onclick="showPage('start')">Start job</button>
       <button class="btn" onclick="openModal('settings-modal')">⚙</button>
     </div>
     <div style="padding:14px 16px" id="val-results">
@@ -414,7 +413,7 @@ table.t th{color:var(--mute);font-weight:600;background:#fafbfc}
       <span class="sp"></span>
       <button class="btn" onclick="saveDraft()">Save</button>
       <button class="btn" onclick="showPage('validate')">Validate</button>
-      <button class="btn pri" onclick="showPage('submit')">Submit for review</button>
+      <button class="btn pri" onclick="showPage('start')">Start job</button>
       <button class="btn" onclick="openModal('settings-modal')">⚙</button>
     </div>
     <div style="padding:14px 16px">
@@ -444,48 +443,6 @@ table.t th{color:var(--mute);font-weight:600;background:#fafbfc}
 </div>
 
 <!-- ═══ PAGE 11: SUBMIT ═══ -->
-<div class="spage" id="p-submit">
-  <h1>Submit for review</h1>
-  <p class="lead">Create a pull request with the pipeline definition, generated SQL and FlinkDeployment YAML.</p>
-  <div class="win" style="max-width:580px">
-    <div class="wbar">
-      <span class="nm">Submit for review</span>
-      <span class="sp"></span>
-      <span onclick="showPage('canvas')" style="cursor:pointer;color:var(--mute);font-size:18px;line-height:1" title="Close">✕</span>
-    </div>
-    <div style="padding:16px;display:flex;flex-direction:column;gap:12px">
-      <div class="f">
-        <label>Reviewer</label>
-        <select class="sel" id="submit-reviewer">
-          <option>platform-etl-admins</option>
-          <option>data-engineering</option>
-          <option>john.miller</option>
-          <option>alice.chen</option>
-        </select>
-      </div>
-      <div class="f">
-        <label>Note <span style="color:var(--mute);font-weight:400">(becomes pull request description)</span></label>
-        <textarea class="textarea" id="submit-note" style="min-height:70px">New Flink ETL pipeline for Oracle CACHE_TESTING.ORDERS → Doris ODS_CACHING</textarea>
-      </div>
-      <div class="f">
-        <label>Files that will be committed</label>
-        <div style="display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--mute);background:#fafbfc;border:1px solid var(--line2);border-radius:6px;padding:10px" id="submit-files">
-          <div>📄 pipelines/orders_pipeline.json — canvas definition</div>
-          <div>📄 flink/sql/orders_pipeline.sql — generated SQL</div>
-          <div>📄 deploy/orders-pipeline.yaml — FlinkDeployment</div>
-        </div>
-      </div>
-      <div class="flow-row">
-        <span class="on">Draft</span><em>→</em><span>In review</span><em>→</em><span>Approved</span><em>→</em><span>Running</span>
-      </div>
-      <div style="display:flex;justify-content:flex-end;gap:8px;border-top:1px solid var(--line2);padding-top:10px">
-        <button class="btn" onclick="showPage('canvas')">Cancel</button>
-        <button class="btn pri" onclick="doSubmit()">Submit</button>
-      </div>
-    </div>
-  </div>
-</div>
-
 <!-- ═══ PAGE 12: START ═══ -->
 <div class="spage" id="p-start">
   <h1>Start (first time)</h1>
@@ -1019,23 +976,6 @@ var LS_SUBMITTED = 'etl_flink_submitted';
 function getSubmittedJobs(){
   try { return JSON.parse(localStorage.getItem(LS_SUBMITTED)||'[]'); } catch(e){ return []; }
 }
-function saveSubmittedJob(name, reviewer, nodes, edges){
-  var jobs = getSubmittedJobs();
-  jobs.unshift({
-    name: name,
-    reviewer: reviewer,
-    submittedAt: new Date().toLocaleString(),
-    nodeCount: nodes.length,
-    edgeCount: edges.length,
-    state: 'In review',
-    api_id: null,            // filled in when backend responds
-    savepoint_path: null,    // updated after every stop-with-savepoint
-    nodes: JSON.parse(JSON.stringify(nodes)),
-    edges: JSON.parse(JSON.stringify(edges)),
-    nodeSeq: JSON.parse(JSON.stringify(nodeSeq))
-  });
-  try { localStorage.setItem(LS_SUBMITTED, JSON.stringify(jobs.slice(0,50))); } catch(e){}
-}
 
 // Update a stored job's field by its name
 function _updateStoredJob(name, fields){
@@ -1054,21 +994,21 @@ function _updateStoredJob(name, fields){
 // ═══════════════════════════════════════════════════════════════
 var CANVAS_PAGES = ['overview','sources','transforms','joins','windows','quality','target','more'];
 var PAGE_IDS = {
-  canvas:'p-canvas', validate:'p-validate', preview:'p-preview', submit:'p-submit',
+  canvas:'p-canvas', validate:'p-validate', preview:'p-preview',
   start:'p-start', stop:'p-stop', restart:'p-restart', upgrade:'p-upgrade',
   monitor:'p-monitor', settings:'p-settings', history:'p-history'
 };
 var NAV_MAP = {
   canvas:'canvas', 'canvas-src':'canvas', 'canvas-trf':'canvas', 'canvas-join':'canvas',
   'canvas-win':'canvas', 'canvas-qual':'canvas', 'canvas-tgt':'canvas', 'canvas-more':'canvas',
-  validate:'validate', preview:'preview', submit:'submit', start:'start', stop:'stop',
+  validate:'validate', preview:'preview', start:'start', stop:'stop',
   restart:'restart', upgrade:'upgrade', monitor:'monitor', settings:'settings', history:'history'
 };
 var currentPage = 'canvas';
 function showPage(p, sub) {
   // hide all
   document.getElementById('p-canvas').classList.remove('on');
-  ['validate','preview','submit','start','stop','restart','upgrade','monitor','settings','history'].forEach(function(k){
+  ['validate','preview','start','stop','restart','upgrade','monitor','settings','history'].forEach(function(k){
     var el = document.getElementById('p-'+k);
     if(el) {el.style.display='none'; el.classList.remove('on');}
   });
@@ -1106,10 +1046,6 @@ function syncNames(){
     var el = document.getElementById(k+'-nm');
     if(el) el.textContent = (['start','stop','restart','upgrade'].indexOf(k)>=0 ? (k==='stop'?'Stop ':k==='restart'?'Start ':k==='upgrade'?'Deploy version 8 of ':'Start ')+nm : nm);
   });
-  document.getElementById('submit-files').innerHTML =
-    '<div>📄 pipelines/'+nm+'.json — canvas definition</div>'+
-    '<div>📄 flink/sql/'+nm+'.sql — generated SQL</div>'+
-    '<div>📄 deploy/'+nm.replace(/_/g,'-')+'.yaml — FlinkDeployment</div>';
   // state chips
   var chipClass = {Draft:'draft','In review':'review',Approved:'approved',Running:'running',Paused:'paused',Failed:'failed'}[jobState]||'draft';
   ['job-state-chip','val-state-chip','prev-state-chip','mon-state-chip','hist-state-chip','start-chip','stop-chip','restart-chip'].forEach(function(id){
@@ -1126,7 +1062,7 @@ function switchTab(t){
 // init from hash
 (function(){
   var h=(location.hash||'').slice(1);
-  var valid=['canvas','validate','preview','submit','start','stop','restart','upgrade','monitor','settings','history'];
+  var valid=['canvas','validate','preview','start','stop','restart','upgrade','monitor','settings','history'];
   if(h && valid.indexOf(h)>=0) showPage(h); else showPage('canvas');
   loadInitialNodes();
 })();
@@ -2137,76 +2073,6 @@ function streamPreviewRow(tbodyId, nodeId){
 }
 
 // ═══════════════════════════════════════════════════════════════
-// SUBMIT (page 11)
-// ═══════════════════════════════════════════════════════════════
-function doSubmit(){
-  var reviewer = document.getElementById('submit-reviewer').value;
-  var note     = (document.getElementById('submit-note') || {}).value || '';
-  var jobName  = document.getElementById('job-name').value || 'new_pipeline';
-  var btn      = document.querySelector('#p-submit .btn.pri');
-  if(btn){ btn.disabled=true; btn.textContent='Submitting…'; }
-
-  // Save to persistent local list immediately
-  saveSubmittedJob(jobName, reviewer, nodes, edges);
-
-  // POST to ETL API — creates the job record then opens the GitHub PR
-  var payload = {
-    name: jobName,
-    nodes: nodes,
-    edges: edges,
-    reviewer: reviewer,
-    note: note
-  };
-
-  fetch('/api/etl/flink/submit-canvas', {
-    method: 'POST',
-    headers: {'Content-Type':'application/json'},
-    body: JSON.stringify(payload)
-  })
-  .then(function(r){ return r.json(); })
-  .then(function(data){
-    if(data.pr_url){
-      // Update history entry with real PR URL and backend job_id
-      var jobs = getSubmittedJobs();
-      if(jobs.length){
-        jobs[0].pr_url     = data.pr_url;
-        jobs[0].pr_number  = data.pr_number;
-        if(data.job_id) jobs[0].api_id = data.job_id;
-      }
-      try { localStorage.setItem(LS_SUBMITTED, JSON.stringify(jobs)); } catch(e){}
-      if(data.job_id){ _activeApiJobId = data.job_id; }
-      toast('PR created: ' + data.pr_url);
-      window.open(data.pr_url, '_blank');
-    } else {
-      toast(data.detail || 'Submitted (no PR URL returned)');
-    }
-  })
-  .catch(function(err){
-    console.warn('ETL API submit failed (canvas-only mode):', err);
-    toast('Submitted for review (offline mode — no PR created)');
-  })
-  .finally(function(){
-    if(btn){ btn.disabled=false; btn.textContent='Submit'; }
-  });
-
-  // Reset canvas immediately regardless of API result
-  historyLog.unshift({time:new Date().toLocaleString(),ev:'Submitted for review — reviewer: '+reviewer,user:'you',type:'submit'});
-  _actEntry('📤', 'Submitted for review — reviewer: '+reviewer+' · '+nodes.length+' blocks');
-  nodes=[]; edges=[]; selNode=null; nodeSeq={}; undoStack=[];
-  jobState='Draft';
-  resetMonLoad();
-  document.getElementById('job-name').value='new_pipeline';
-  document.getElementById('job-state-chip').className='chip draft';
-  document.getElementById('job-state-chip').textContent='Draft';
-  syncNames();
-  deselect();
-  try { localStorage.removeItem(LS_KEY); } catch(e){}
-  renderCanvas();
-  // Go to Run & Monitor so the user can immediately see their submitted job in the All ETL Jobs table
-  showPage('monitor');
-}
-
-// ═══════════════════════════════════════════════════════════════
 // SHARED API HELPER — call /api/etl/flink/jobs/{id}/start or /stop
 // All action functions funnel through here so there is one place
 // to handle errors, log injection, and state updates.
@@ -2685,28 +2551,24 @@ function _renderAllJobsTable(el, apiJobs){
   var lsJobs = getSubmittedJobs();
 
   // Merge: API is the source of truth for status/flink_job_id.
-  // localStorage adds reviewer, submittedAt, pr_url, canvas nodes.
+  // localStorage adds canvas nodes/edges for the Edit button.
   var lsMap = {};
   lsJobs.forEach(function(j){ lsMap[j.name] = j; });
 
-  // Build unified list from API (all jobs) enriched with localStorage metadata
+  // Build unified list from API jobs enriched with localStorage canvas data
   var merged = apiJobs.map(function(aj){
     var ls = lsMap[aj.name] || {};
-    // Normalise status → display state
-    var stateMap = {running:'Running', error:'Failed', stopped:'Stopped', draft:'Draft', in_review:'In review', paused:'Paused'};
+    var stateMap = {running:'Running', error:'Failed', stopped:'Stopped', draft:'Draft', in_review:'Running', paused:'Paused'};
     return {
-      api_id:      aj.id,
-      name:        aj.name,
-      state:       stateMap[aj.status] || aj.status || 'Draft',
-      status:      aj.status,
-      nodeCount:   (aj.canvas_nodes||ls.nodes||[]).length,
-      edgeCount:   (aj.canvas_edges||ls.edges||[]).length,
-      reviewer:    ls.reviewer || '—',
-      submittedAt: ls.submittedAt || (aj.created_at ? aj.created_at.replace('T',' ').slice(0,16) : '—'),
-      pr_url:      ls.pr_url || null,
-      pr_number:   ls.pr_number || null,
-      hasCanvas:   !!(ls.nodes && ls.nodes.length) || !!(aj.canvas_nodes && aj.canvas_nodes.length),
-      lsIdx:       lsJobs.indexOf(ls) >= 0 ? lsJobs.indexOf(ls) : -1,
+      api_id:       aj.id,
+      name:         aj.name,
+      state:        stateMap[aj.status] || aj.status || 'Draft',
+      status:       aj.status,
+      nodeCount:    (aj.canvas_nodes||ls.nodes||[]).length,
+      edgeCount:    (aj.canvas_edges||ls.edges||[]).length,
+      createdAt:    aj.created_at ? aj.created_at.replace('T',' ').slice(0,16) : '—',
+      hasCanvas:    !!(ls.nodes && ls.nodes.length) || !!(aj.canvas_nodes && aj.canvas_nodes.length),
+      lsIdx:        lsJobs.indexOf(ls) >= 0 ? lsJobs.indexOf(ls) : -1,
       flink_job_id: aj.flink_job_id,
     };
   });
@@ -2716,25 +2578,22 @@ function _renderAllJobsTable(el, apiJobs){
     var alreadyIn = merged.some(function(m){ return m.name === ls.name; });
     if(!alreadyIn){
       merged.push({
-        api_id: ls.api_id || null,
-        name: ls.name,
-        state: ls.state || 'Draft',
-        status: (ls.state||'draft').toLowerCase(),
-        nodeCount: (ls.nodes||[]).length,
-        edgeCount: (ls.edges||[]).length,
-        reviewer: ls.reviewer || '—',
-        submittedAt: ls.submittedAt || '—',
-        pr_url: ls.pr_url || null,
-        pr_number: ls.pr_number || null,
-        hasCanvas: !!(ls.nodes && ls.nodes.length),
-        lsIdx: lsJobs.indexOf(ls),
+        api_id:       ls.api_id || null,
+        name:         ls.name,
+        state:        ls.state || 'Draft',
+        status:       (ls.state||'draft').toLowerCase(),
+        nodeCount:    (ls.nodes||[]).length,
+        edgeCount:    (ls.edges||[]).length,
+        createdAt:    '—',
+        hasCanvas:    !!(ls.nodes && ls.nodes.length),
+        lsIdx:        lsJobs.indexOf(ls),
         flink_job_id: null,
       });
     }
   });
 
   if(!merged.length){
-    el.innerHTML = '<div style="padding:20px 16px;color:var(--mute);font-size:13px">No submitted jobs yet. Build a pipeline on the canvas and submit it for review.</div>';
+    el.innerHTML = '<div style="padding:20px 16px;color:var(--mute);font-size:13px">No jobs yet. Build a pipeline on the canvas and click Start job.</div>';
     return;
   }
 
@@ -2769,19 +2628,14 @@ function _renderAllJobsTable(el, apiJobs){
       loadBtn = '<button class="btn" style="font-size:11.5px;padding:3px 9px;opacity:.4;cursor:not-allowed" disabled title="No canvas data">✎ Edit</button>';
     }
 
-    var prLink = j.pr_url
-      ? '<a href="'+j.pr_url+'" target="_blank" style="font-size:11.5px">PR #'+j.pr_number+'</a>'
-      : '';
     var nc = j.nodeCount || 0;
     var ec = j.edgeCount || 0;
     var topology = (nc || ec) ? nc+' blocks · '+ec+' connections' : '<span style="color:var(--faint)">—</span>';
     return '<tr>'
-      +'<td style="font-weight:600;white-space:nowrap"><span style="margin-right:4px">📤</span>'+j.name+'</td>'
+      +'<td style="font-weight:600;white-space:nowrap">'+j.name+'</td>'
       +'<td><span class="badge '+stateClass+'">'+j.state+'</span></td>'
       +'<td style="color:var(--mute)">'+topology+'</td>'
-      +'<td style="color:var(--mute);white-space:nowrap">'+j.reviewer+'</td>'
-      +'<td style="color:var(--mute);font-size:12px;white-space:nowrap">'+j.submittedAt+'</td>'
-      +'<td>'+prLink+'</td>'
+      +'<td style="color:var(--mute);font-size:12px;white-space:nowrap">'+j.createdAt+'</td>'
       +'<td class="col-actions">'+monBtn+startBtn+loadBtn+'</td>'
       +'</tr>';
   }).join('');
@@ -2791,9 +2645,7 @@ function _renderAllJobsTable(el, apiJobs){
     +'<th style="min-width:140px">Job name</th>'
     +'<th style="min-width:80px">Status</th>'
     +'<th style="min-width:140px">Topology</th>'
-    +'<th style="min-width:120px">Reviewer</th>'
-    +'<th style="min-width:140px">Submitted</th>'
-    +'<th style="min-width:60px">PR</th>'
+    +'<th style="min-width:140px">Created</th>'
     +'<th class="col-actions"></th>'
     +'</tr></thead>'
     +'<tbody>'+rows+'</tbody>'
