@@ -417,6 +417,19 @@ table.t th{color:var(--mute);font-weight:600;background:#fafbfc}
       <button class="btn" onclick="openModal('settings-modal')">⚙</button>
     </div>
     <div style="padding:14px 16px">
+
+      <!-- Row 1: Job selector -->
+      <div style="display:flex;gap:10px;align-items:center;margin-bottom:10px;flex-wrap:wrap">
+        <div style="display:flex;align-items:center;gap:6px">
+          <label style="font-weight:600;font-size:13px;white-space:nowrap">Job</label>
+          <select class="sel" id="prev-job-full" style="width:230px" onchange="onPreviewJobChange()">
+            <option value="">— current canvas —</option>
+          </select>
+        </div>
+        <span id="prev-job-meta" style="font-size:12px;color:var(--mute)"></span>
+      </div>
+
+      <!-- Row 2: Block / Read / Run -->
       <div style="display:flex;gap:10px;align-items:center;margin-bottom:12px;flex-wrap:wrap">
         <div style="display:flex;align-items:center;gap:6px">
           <label style="font-weight:600;font-size:13px;white-space:nowrap">Block</label>
@@ -430,11 +443,12 @@ table.t th{color:var(--mute);font-weight:600;background:#fafbfc}
         <button class="btn" id="stop-prev-full" onclick="stopPreviewFull()" style="display:none">Stop</button>
         <span id="prev-status-full" style="font-size:12px;color:var(--mute);margin-left:4px"></span>
       </div>
+
       <div style="overflow-x:auto">
         <table class="prev-table">
           <thead id="prev-full-head"><tr><th>ORDER_ID</th><th>CUSTOMER_ID</th><th>STATUS</th><th>TOTAL_AMOUNT</th><th>ORDER_DATE</th></tr></thead>
           <tbody id="prev-full-body">
-            <tr><td colspan="5" style="color:var(--mute);text-align:center;padding:20px">Press Run preview to start streaming rows.</td></tr>
+            <tr><td colspan="5" style="color:var(--mute);text-align:center;padding:20px">Choose a job above and press Run preview.</td></tr>
           </tbody>
         </table>
       </div>
@@ -1026,7 +1040,7 @@ function showPage(p, sub) {
     currentPage = p;
     if(p==='monitor') { buildAllJobsTable(); buildMonitorCanvas(); }
     if(p==='history') buildHistory();
-    if(p==='preview') fillPreviewBlocks();
+    if(p==='preview') { loadPreviewJobs(); }
     if(p==='restart') { _populateSavepointTable(); }
     if(p==='validate') {/* just show */}
   }
@@ -2029,14 +2043,22 @@ var _prevEsBot  = null;   // EventSource for bottom-panel preview tab
 
 // Return the source CDC node for a given canvas node id,
 // walking upstream until we find a cdc-oracle/catalog node.
+// Also checks window._previewJobNodes (set when a saved job is selected
+// in the Job dropdown) so preview works even when the canvas is blank.
 function _srcNodeFor(nodeId){
-  var n = nodes.find(function(x){ return x.id===nodeId; });
+  // Check live canvas first, then saved-job nodes
+  var allNodes = nodes.length ? nodes
+    : (window._previewJobNodes || []);
+  var allEdges = nodes.length ? edges : [];
+
+  var n = allNodes.find(function(x){ return x.id===nodeId; });
   if(!n) return null;
-  if(n.type==='cdc-oracle'||n.type==='catalog') return n;
+  // A node is a source if type=cdc-oracle/catalog OR kind=src
+  if(n.type==='cdc-oracle'||n.type==='catalog'||n.kind==='src') return n;
   // Walk upstream edges
-  var upstream = edges
+  var upstream = allEdges
     .filter(function(e){ return e.to===n.id; })
-    .map(function(e){ return nodes.find(function(x){ return x.id===e.from; }); })
+    .map(function(e){ return allNodes.find(function(x){ return x.id===e.from; }); })
     .filter(Boolean);
   for(var i=0;i<upstream.length;i++){
     var found = _srcNodeFor(upstream[i].id);
@@ -2173,9 +2195,107 @@ function _startPreviewStream(headId, tbodyId, statusId, nodeId, windowVal){
   return es;
 }
 
+// ─── Preview Job selector ────────────────────────────────────────────────────
+// Loaded once when the preview page opens; cached so navigation doesn't re-fetch.
+var _previewJobsCache = null;
+
+function loadPreviewJobs(){
+  var sel = document.getElementById('prev-job-full'); if(!sel) return;
+  // If already populated (more than the placeholder) don't re-fetch
+  if(sel.options.length > 1 && _previewJobsCache) return;
+
+  sel.innerHTML = '<option value="">Loading…</option>';
+  fetch('/api/etl/flink/jobs')
+    .then(function(r){ return r.json(); })
+    .then(function(jobs){
+      _previewJobsCache = jobs;
+      sel.innerHTML = '<option value="">— current canvas —</option>';
+      jobs.forEach(function(j){
+        var src = j.src_type ? ' · '+j.src_type.toUpperCase()+':'+j.src_table : '';
+        var el = document.createElement('option');
+        el.value = j.id;
+        el.textContent = j.name + src;
+        // Pre-select if this matches the currently active job
+        if(j.id === _activeApiJobId) el.selected = true;
+        sel.appendChild(el);
+      });
+      // Trigger block population for whatever is now selected
+      onPreviewJobChange();
+    })
+    .catch(function(){
+      sel.innerHTML = '<option value="">— current canvas —</option>';
+    });
+}
+
+function onPreviewJobChange(){
+  var sel     = document.getElementById('prev-job-full'); if(!sel) return;
+  var jobId   = parseInt(sel.value) || 0;
+  var metaEl  = document.getElementById('prev-job-meta');
+  var blockSel= document.getElementById('prev-block-full');
+
+  if(!jobId){
+    // "— current canvas —" selected: populate blocks from in-memory nodes
+    fillPreviewBlocks();
+    if(metaEl) metaEl.textContent = nodes.length ? nodes.length+' blocks on canvas' : 'No canvas loaded';
+    return;
+  }
+
+  // Find job in cache
+  var job = _previewJobsCache && _previewJobsCache.find(function(j){ return j.id===jobId; });
+  if(!job){
+    // Not in cache yet — fetch directly
+    fetch('/api/etl/flink/jobs/'+jobId)
+      .then(function(r){ return r.json(); })
+      .then(function(j){ _applyPreviewJob(j); });
+    return;
+  }
+  _applyPreviewJob(job);
+}
+
+function _applyPreviewJob(job){
+  var metaEl   = document.getElementById('prev-job-meta');
+  var blockSel = document.getElementById('prev-block-full');
+
+  // Show metadata
+  var srcLabel = (job.src_type||'').toUpperCase() + ':' + (job.src_table||'');
+  var statusLabel = job.status ? ' · '+job.status : '';
+  if(metaEl) metaEl.textContent = srcLabel + statusLabel;
+
+  // Set active job id so _apiJobId() / _startPreviewStream() resolve correctly
+  _activeApiJobId = job.id;
+
+  // Load canvas nodes from the job record
+  var jobNodes = job.canvas_nodes || [];
+  // Populate the Block dropdown from the job's stored nodes
+  if(blockSel){
+    if(jobNodes.length){
+      blockSel.innerHTML = jobNodes.map(function(n){
+        var label = n.id;
+        // Add a friendly suffix: source type, table name, or transform kind
+        if(n.data && n.data.table) label += ' ('+n.data.table+')';
+        else if(n.sub) label += ' ['+n.sub+']';
+        return '<option value="'+n.id+'">'+label+'</option>';
+      }).join('');
+    } else {
+      blockSel.innerHTML = '<option value="">No blocks</option>';
+    }
+  }
+
+  // Also merge job nodes into the in-memory canvas so _srcNodeFor() can walk them
+  // without overwriting the user's current canvas — keep them in a separate lookup
+  window._previewJobNodes = jobNodes;
+}
+
 function fillPreviewBlocks(){
-  var sel=document.getElementById('prev-block-full'); if(!sel) return;
-  sel.innerHTML=nodes.map(function(n){return '<option value="'+n.id+'">'+n.id+'</option>';}).join('');
+  var sel = document.getElementById('prev-block-full'); if(!sel) return;
+  // If a job was selected via the Job dropdown, blocks are already set by _applyPreviewJob
+  var jobSel = document.getElementById('prev-job-full');
+  if(jobSel && jobSel.value) return; // Job dropdown owns the block list
+  sel.innerHTML = nodes.map(function(n){
+    var label = n.id;
+    if(n.data && n.data.table) label += ' ('+n.data.table+')';
+    return '<option value="'+n.id+'">'+label+'</option>';
+  }).join('');
 }
 function fillPreviewBlocksBot(){
   var sel=document.getElementById('prev-block-sel'); if(!sel) return;

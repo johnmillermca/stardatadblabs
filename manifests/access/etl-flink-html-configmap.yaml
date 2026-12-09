@@ -255,7 +255,14 @@ data:
     \     <button class=\"btn\" onclick=\"showPage('validate')\">Validate</button>\n
     \     <button class=\"btn pri\" onclick=\"showPage('start')\">Start job</button>\n
     \     <button class=\"btn\" onclick=\"openModal('settings-modal')\">⚙</button>\n
-    \   </div>\n    <div style=\"padding:14px 16px\">\n      <div style=\"display:flex;gap:10px;align-items:center;margin-bottom:12px;flex-wrap:wrap\">\n
+    \   </div>\n    <div style=\"padding:14px 16px\">\n\n      <!-- Row 1: Job selector
+    -->\n      <div style=\"display:flex;gap:10px;align-items:center;margin-bottom:10px;flex-wrap:wrap\">\n
+    \       <div style=\"display:flex;align-items:center;gap:6px\">\n          <label
+    style=\"font-weight:600;font-size:13px;white-space:nowrap\">Job</label>\n          <select
+    class=\"sel\" id=\"prev-job-full\" style=\"width:230px\" onchange=\"onPreviewJobChange()\">\n
+    \           <option value=\"\">— current canvas —</option>\n          </select>\n
+    \       </div>\n        <span id=\"prev-job-meta\" style=\"font-size:12px;color:var(--mute)\"></span>\n
+    \     </div>\n\n      <!-- Row 2: Block / Read / Run -->\n      <div style=\"display:flex;gap:10px;align-items:center;margin-bottom:12px;flex-wrap:wrap\">\n
     \       <div style=\"display:flex;align-items:center;gap:6px\">\n          <label
     style=\"font-weight:600;font-size:13px;white-space:nowrap\">Block</label>\n          <select
     class=\"sel\" id=\"prev-block-full\" style=\"width:170px\"></select>\n        </div>\n
@@ -266,10 +273,10 @@ data:
     class=\"btn pri\" onclick=\"startPreviewFull()\">Run preview</button>\n        <button
     class=\"btn\" id=\"stop-prev-full\" onclick=\"stopPreviewFull()\" style=\"display:none\">Stop</button>\n
     \       <span id=\"prev-status-full\" style=\"font-size:12px;color:var(--mute);margin-left:4px\"></span>\n
-    \     </div>\n      <div style=\"overflow-x:auto\">\n        <table class=\"prev-table\">\n
+    \     </div>\n\n      <div style=\"overflow-x:auto\">\n        <table class=\"prev-table\">\n
     \         <thead id=\"prev-full-head\"><tr><th>ORDER_ID</th><th>CUSTOMER_ID</th><th>STATUS</th><th>TOTAL_AMOUNT</th><th>ORDER_DATE</th></tr></thead>\n
-    \         <tbody id=\"prev-full-body\">\n            <tr><td colspan=\"5\" style=\"color:var(--mute);text-align:center;padding:20px\">Press
-    Run preview to start streaming rows.</td></tr>\n          </tbody>\n        </table>\n
+    \         <tbody id=\"prev-full-body\">\n            <tr><td colspan=\"5\" style=\"color:var(--mute);text-align:center;padding:20px\">Choose
+    a job above and press Run preview.</td></tr>\n          </tbody>\n        </table>\n
     \     </div>\n      <div class=\"note-box\" style=\"margin-top:10px\">Streams
     real rows directly from Oracle, MongoDB, or PostgreSQL via the Doris external
     catalog — no Flink job is started, nothing is written to Doris.</div>\n    </div>\n
@@ -685,7 +692,7 @@ data:
     }\n    currentPage = 'canvas';\n  } else {\n    var el = document.getElementById('p-'+p);\n
     \   if(el) {el.style.display='block'; el.classList.add('on');}\n    currentPage
     = p;\n    if(p==='monitor') { buildAllJobsTable(); buildMonitorCanvas(); }\n    if(p==='history')
-    buildHistory();\n    if(p==='preview') fillPreviewBlocks();\n    if(p==='restart')
+    buildHistory();\n    if(p==='preview') { loadPreviewJobs(); }\n    if(p==='restart')
     { _populateSavepointTable(); }\n    if(p==='validate') {/* just show */}\n  }\n
     \ // update nav active state\n  document.querySelectorAll('.nav-link').forEach(function(b){b.classList.remove('on');});\n
     \ var navKey = p==='canvas'?('canvas'+(sub?'-'+{sources:'src',transforms:'trf',joins:'join',windows:'win',quality:'qual',target:'tgt',more:'more'}[sub]||'':'')):'canvas';\n
@@ -1384,11 +1391,16 @@ data:
     _prevEsFull = null;   // EventSource for full preview page\nvar _prevEsBot  =
     null;   // EventSource for bottom-panel preview tab\n\n// Return the source CDC
     node for a given canvas node id,\n// walking upstream until we find a cdc-oracle/catalog
-    node.\nfunction _srcNodeFor(nodeId){\n  var n = nodes.find(function(x){ return
-    x.id===nodeId; });\n  if(!n) return null;\n  if(n.type==='cdc-oracle'||n.type==='catalog')
-    return n;\n  // Walk upstream edges\n  var upstream = edges\n    .filter(function(e){
-    return e.to===n.id; })\n    .map(function(e){ return nodes.find(function(x){ return
-    x.id===e.from; }); })\n    .filter(Boolean);\n  for(var i=0;i<upstream.length;i++){\n
+    node.\n// Also checks window._previewJobNodes (set when a saved job is selected\n//
+    in the Job dropdown) so preview works even when the canvas is blank.\nfunction
+    _srcNodeFor(nodeId){\n  // Check live canvas first, then saved-job nodes\n  var
+    allNodes = nodes.length ? nodes\n    : (window._previewJobNodes || []);\n  var
+    allEdges = nodes.length ? edges : [];\n\n  var n = allNodes.find(function(x){
+    return x.id===nodeId; });\n  if(!n) return null;\n  // A node is a source if type=cdc-oracle/catalog
+    OR kind=src\n  if(n.type==='cdc-oracle'||n.type==='catalog'||n.kind==='src') return
+    n;\n  // Walk upstream edges\n  var upstream = allEdges\n    .filter(function(e){
+    return e.to===n.id; })\n    .map(function(e){ return allNodes.find(function(x){
+    return x.id===e.from; }); })\n    .filter(Boolean);\n  for(var i=0;i<upstream.length;i++){\n
     \   var found = _srcNodeFor(upstream[i].id);\n    if(found) return found;\n  }\n
     \ return null;\n}\n\n// Map UI dbtype label → API source key\nfunction _srcKey(dbtype){\n
     \ var m = {'Oracle':'oracle','oracle':'oracle','MongoDB':'mongodb','mongodb':'mongodb',\n
@@ -1446,10 +1458,54 @@ data:
     = 'Complete'+info;\n      toast('Preview complete'+info);\n    }\n  };\n\n  es.onerror
     = function(){\n    // Connection closed by server (normal after stream ends) or
     network error\n    if(es.readyState === EventSource.CLOSED) return;\n    es.close();\n
-    \   if(statusEl) statusEl.textContent = 'Disconnected';\n  };\n\n  return es;\n}\n\nfunction
-    fillPreviewBlocks(){\n  var sel=document.getElementById('prev-block-full'); if(!sel)
-    return;\n  sel.innerHTML=nodes.map(function(n){return '<option value=\"'+n.id+'\">'+n.id+'</option>';}).join('');\n}\nfunction
-    fillPreviewBlocksBot(){\n  var sel=document.getElementById('prev-block-sel');
+    \   if(statusEl) statusEl.textContent = 'Disconnected';\n  };\n\n  return es;\n}\n\n//
+    ─── Preview Job selector ────────────────────────────────────────────────────\n//
+    Loaded once when the preview page opens; cached so navigation doesn't re-fetch.\nvar
+    _previewJobsCache = null;\n\nfunction loadPreviewJobs(){\n  var sel = document.getElementById('prev-job-full');
+    if(!sel) return;\n  // If already populated (more than the placeholder) don't
+    re-fetch\n  if(sel.options.length > 1 && _previewJobsCache) return;\n\n  sel.innerHTML
+    = '<option value=\"\">Loading…</option>';\n  fetch('/api/etl/flink/jobs')\n    .then(function(r){
+    return r.json(); })\n    .then(function(jobs){\n      _previewJobsCache = jobs;\n
+    \     sel.innerHTML = '<option value=\"\">— current canvas —</option>';\n      jobs.forEach(function(j){\n
+    \       var src = j.src_type ? ' · '+j.src_type.toUpperCase()+':'+j.src_table
+    : '';\n        var el = document.createElement('option');\n        el.value =
+    j.id;\n        el.textContent = j.name + src;\n        // Pre-select if this matches
+    the currently active job\n        if(j.id === _activeApiJobId) el.selected = true;\n
+    \       sel.appendChild(el);\n      });\n      // Trigger block population for
+    whatever is now selected\n      onPreviewJobChange();\n    })\n    .catch(function(){\n
+    \     sel.innerHTML = '<option value=\"\">— current canvas —</option>';\n    });\n}\n\nfunction
+    onPreviewJobChange(){\n  var sel     = document.getElementById('prev-job-full');
+    if(!sel) return;\n  var jobId   = parseInt(sel.value) || 0;\n  var metaEl  = document.getElementById('prev-job-meta');\n
+    \ var blockSel= document.getElementById('prev-block-full');\n\n  if(!jobId){\n
+    \   // \"— current canvas —\" selected: populate blocks from in-memory nodes\n
+    \   fillPreviewBlocks();\n    if(metaEl) metaEl.textContent = nodes.length ? nodes.length+'
+    blocks on canvas' : 'No canvas loaded';\n    return;\n  }\n\n  // Find job in
+    cache\n  var job = _previewJobsCache && _previewJobsCache.find(function(j){ return
+    j.id===jobId; });\n  if(!job){\n    // Not in cache yet — fetch directly\n    fetch('/api/etl/flink/jobs/'+jobId)\n
+    \     .then(function(r){ return r.json(); })\n      .then(function(j){ _applyPreviewJob(j);
+    });\n    return;\n  }\n  _applyPreviewJob(job);\n}\n\nfunction _applyPreviewJob(job){\n
+    \ var metaEl   = document.getElementById('prev-job-meta');\n  var blockSel = document.getElementById('prev-block-full');\n\n
+    \ // Show metadata\n  var srcLabel = (job.src_type||'').toUpperCase() + ':' +
+    (job.src_table||'');\n  var statusLabel = job.status ? ' · '+job.status : '';\n
+    \ if(metaEl) metaEl.textContent = srcLabel + statusLabel;\n\n  // Set active job
+    id so _apiJobId() / _startPreviewStream() resolve correctly\n  _activeApiJobId
+    = job.id;\n\n  // Load canvas nodes from the job record\n  var jobNodes = job.canvas_nodes
+    || [];\n  // Populate the Block dropdown from the job's stored nodes\n  if(blockSel){\n
+    \   if(jobNodes.length){\n      blockSel.innerHTML = jobNodes.map(function(n){\n
+    \       var label = n.id;\n        // Add a friendly suffix: source type, table
+    name, or transform kind\n        if(n.data && n.data.table) label += ' ('+n.data.table+')';\n
+    \       else if(n.sub) label += ' ['+n.sub+']';\n        return '<option value=\"'+n.id+'\">'+label+'</option>';\n
+    \     }).join('');\n    } else {\n      blockSel.innerHTML = '<option value=\"\">No
+    blocks</option>';\n    }\n  }\n\n  // Also merge job nodes into the in-memory
+    canvas so _srcNodeFor() can walk them\n  // without overwriting the user's current
+    canvas — keep them in a separate lookup\n  window._previewJobNodes = jobNodes;\n}\n\nfunction
+    fillPreviewBlocks(){\n  var sel = document.getElementById('prev-block-full');
+    if(!sel) return;\n  // If a job was selected via the Job dropdown, blocks are
+    already set by _applyPreviewJob\n  var jobSel = document.getElementById('prev-job-full');\n
+    \ if(jobSel && jobSel.value) return; // Job dropdown owns the block list\n  sel.innerHTML
+    = nodes.map(function(n){\n    var label = n.id;\n    if(n.data && n.data.table)
+    label += ' ('+n.data.table+')';\n    return '<option value=\"'+n.id+'\">'+label+'</option>';\n
+    \ }).join('');\n}\nfunction fillPreviewBlocksBot(){\n  var sel=document.getElementById('prev-block-sel');
     if(!sel) return;\n  sel.innerHTML=nodes.map(function(n){return '<option value=\"'+n.id+'\">'+n.id+'</option>';}).join('');\n}\n\nfunction
     startPreviewFull(){\n  fillPreviewBlocks();\n  if(_prevEsFull){ _prevEsFull.close();
     _prevEsFull=null; }\n  var selEl   = document.getElementById('prev-block-full');\n
