@@ -1217,7 +1217,7 @@ function loadInitialNodes(){
                   nodeData.table = '';
                 }
                 return { id:n.id, type:nodeType, x:n.x||100, y:n.y||100,
-                         label:(parts[0]||n.id), data:nodeData };
+                         label:(n.label||parts[0]||n.id), data:nodeData };
               });
               edges = (j.canvas_edges||[]).map(function(e){ return {from:e[0],to:e[1]}; });
             }
@@ -1284,7 +1284,7 @@ function loadInitialNodes(){
                   nodeData.table = '';
                 }
                 return { id:n.id, type:nodeType, x:n.x||100, y:n.y||100,
-                         label:(parts[0]||n.id), data:nodeData };
+                         label:(n.label||parts[0]||n.id), data:nodeData };
               });
               edges = (matched.canvas_edges||[]).map(function(e){ return {from:e[0],to:e[1]}; });
             }
@@ -3588,7 +3588,7 @@ function loadJobFromApi(jobId){
             nodeData.table = '';
           }
           return { id: n.id, type: nodeType, x: n.x||100, y: n.y||100,
-                   label: parts[0]||n.id, data: nodeData };
+                   label: n.label||parts[0]||n.id, data: nodeData };
         });
         edges = (j.canvas_edges||[]).map(function(e){ return {from:e[0],to:e[1]}; });
       } else {
