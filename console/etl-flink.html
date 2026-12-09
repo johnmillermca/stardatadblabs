@@ -1236,18 +1236,22 @@ function loadInitialNodes(){
           });
         return;
       }
-      // No apiJobId in snapshot — try to recover it from LS_SUBMITTED by
-      // matching the saved job name, then fetch fresh from the API.
-      // This handles sessions saved before we added apiJobId to saveState().
+      // No apiJobId in snapshot (saved before we added that field).
+      // Find the most recently active job from LS_SUBMITTED that has an api_id
+      // — LS_SUBMITTED is sorted newest-first so index 0 is the last job touched.
+      // We do NOT match on s.jobName because LS_KEY.jobName can be stale/wrong
+      // (e.g. "new_pipeline" after switching tabs).
       var recoveredApiId = null;
       try {
         var submitted = JSON.parse(localStorage.getItem(LS_SUBMITTED)||'[]');
-        var match = submitted.filter(function(j){ return j.name === s.jobName && j.api_id; });
-        if(match.length) recoveredApiId = match[0].api_id;
+        // Prefer exact name match first, then fall back to most-recent with api_id
+        var nameMatch = submitted.filter(function(j){ return j.name === s.jobName && j.api_id; });
+        var anyMatch  = submitted.filter(function(j){ return j.api_id; });
+        var best = nameMatch.length ? nameMatch[0] : (anyMatch.length ? anyMatch[0] : null);
+        if(best) recoveredApiId = best.api_id;
       } catch(e){}
 
       if(recoveredApiId){
-        // Found the backend id — do a fresh API fetch (same path as apiJobId branch)
         _activeApiJobId = recoveredApiId;
         nodes = []; edges = []; nodeSeq = {};
         renderCanvas();
@@ -1256,13 +1260,13 @@ function loadInitialNodes(){
           .then(function(j){
             if(!j || !j.id){ nodes=s.nodes||[]; edges=s.edges||[]; renderCanvas(); return; }
             var beNodes = j.canvas_nodes || [];
+            var decode = {
+              filter:'condition', columns:'expr', map:'expr', quality:'rules',
+              customsql:'sql', pattern:'sql', dedup:'key', topn:'partBy',
+              'window-agg':'size', 'group-agg':'groupBy',
+              join:'cond', 'interval-join':'cond', 'window-join':'cond'
+            };
             if(beNodes.length){
-              var decode = {
-                filter:'condition', columns:'expr', map:'expr', quality:'rules',
-                customsql:'sql', pattern:'sql', dedup:'key', topn:'partBy',
-                'window-agg':'size', 'group-agg':'groupBy',
-                join:'cond', 'interval-join':'cond', 'window-join':'cond'
-              };
               nodes = beNodes.map(function(n){
                 var parts = (n.label||'').split('\n');
                 var line2 = (parts[1]||'').trim();
@@ -1279,10 +1283,10 @@ function loadInitialNodes(){
               edges = (j.canvas_edges||[]).map(function(e){ return {from:e[0],to:e[1]}; });
             }
             jobState = j.status==='running'?'Running': j.status==='paused'?'Paused':'Draft';
-            document.getElementById('job-name').value = j.name || s.jobName || '';
+            document.getElementById('job-name').value = j.name || '';
             syncNames();
             renderCanvas();
-            saveState(); // now saves apiJobId — won't need recovery next time
+            saveState(); // writes apiJobId so this recovery path won't run again
           })
           .catch(function(){
             nodes=s.nodes||[]; edges=s.edges||[]; nodeSeq=s.nodeSeq||{};
@@ -1291,7 +1295,7 @@ function loadInitialNodes(){
         return;
       }
 
-      // No api_id recoverable — restore snapshot as-is
+      // No api_id recoverable anywhere — restore snapshot as-is
       nodes   = s.nodes   || [];
       edges   = s.edges   || [];
       nodeSeq = s.nodeSeq || {};
