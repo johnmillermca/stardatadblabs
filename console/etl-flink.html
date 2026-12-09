@@ -1185,52 +1185,55 @@ function loadInitialNodes(){
       if(s.jobName){ document.getElementById('job-name').value = s.jobName; }
       if(s.jobState){ jobState = s.jobState; syncNames(); }
       if(s.apiJobId){
-        // Re-fetch from the API so we always get fresh, fully-decoded nodes
-        // (correct data.condition, data.expr, etc.) instead of a potentially
-        // stale localStorage snapshot that may predate the label-decode fix.
+        // Always fetch fresh from the API — do NOT pre-render stale localStorage
+        // nodes first, because clicking a node before the fetch completes would
+        // show the wrong d.condition (empty → falls back to placeholder > 0).
+        // Instead render the canvas with an empty loading state immediately,
+        // then replace with the fully-decoded API nodes when they arrive.
         _activeApiJobId      = s.apiJobId;
         _activeSavepointPath = s.savepointPath || null;
-        // Show cached nodes immediately (avoids flash of empty canvas)
-        nodes   = s.nodes   || [];
-        edges   = s.edges   || [];
-        nodeSeq = s.nodeSeq || {};
-        renderCanvas();
-        // Then silently refresh from the API in the background
+        nodes = []; edges = []; nodeSeq = {};
+        renderCanvas(); // empty canvas — prevents stale click race
         fetch('/api/etl/flink/jobs/'+s.apiJobId)
           .then(function(r){ return r.json(); })
           .then(function(j){
-            if(!j || !j.id) return;
+            if(!j || !j.id){ return; }
             var beNodes = j.canvas_nodes || [];
-            if(!beNodes.length) return;
-            // Run the same decode logic as loadJobFromApi
-            var decoded = beNodes.map(function(n){
-              var parts = (n.label||'').split('\n');
-              var line2 = (parts[1]||'').trim();
-              var nodeType = n.sub==='oracle'?'cdc-oracle': n.sub==='doris'?'doris-upsert': n.sub||'filter';
-              var nodeData = { table: line2, pk: (j.src_pks||['ORDER_ID'])[0]||'ORDER_ID' };
-              if(n.kind==='trf' || (n.kind!=='src' && n.kind!=='tgt')){
-                var decode = {
-                  filter:'condition', columns:'expr', map:'expr', quality:'rules',
-                  customsql:'sql', pattern:'sql', dedup:'key', topn:'partBy',
-                  'window-agg':'size', 'group-agg':'groupBy',
-                  join:'cond', 'interval-join':'cond', 'window-join':'cond'
-                };
-                var field = decode[n.sub] || 'condition';
-                if(line2) nodeData[field] = line2;
-                nodeData.table = '';
-              }
-              return { id:n.id, type:nodeType, x:n.x||100, y:n.y||100,
-                       label:(parts[0]||n.id), data:nodeData };
-            });
-            nodes   = decoded;
-            edges   = (j.canvas_edges||[]).map(function(e){ return {from:e[0],to:e[1]}; });
+            if(beNodes.length){
+              var decode = {
+                filter:'condition', columns:'expr', map:'expr', quality:'rules',
+                customsql:'sql', pattern:'sql', dedup:'key', topn:'partBy',
+                'window-agg':'size', 'group-agg':'groupBy',
+                join:'cond', 'interval-join':'cond', 'window-join':'cond'
+              };
+              nodes = beNodes.map(function(n){
+                var parts = (n.label||'').split('\n');
+                var line2 = (parts[1]||'').trim();
+                var nodeType = n.sub==='oracle'?'cdc-oracle': n.sub==='doris'?'doris-upsert': n.sub||'filter';
+                var nodeData = { table: line2, pk: (j.src_pks||['ORDER_ID'])[0]||'ORDER_ID' };
+                if(n.kind==='trf' || (n.kind!=='src' && n.kind!=='tgt')){
+                  var field = decode[n.sub] || 'condition';
+                  if(line2) nodeData[field] = line2;
+                  nodeData.table = '';
+                }
+                return { id:n.id, type:nodeType, x:n.x||100, y:n.y||100,
+                         label:(parts[0]||n.id), data:nodeData };
+              });
+              edges = (j.canvas_edges||[]).map(function(e){ return {from:e[0],to:e[1]}; });
+            }
             jobState = j.status==='running'?'Running': j.status==='paused'?'Paused':'Draft';
-            if(s.jobName){ document.getElementById('job-name').value = j.name||s.jobName; }
+            document.getElementById('job-name').value = j.name || s.jobName || '';
             syncNames();
             renderCanvas();
-            saveState(); // overwrite stale snapshot with fresh decoded nodes
+            saveState(); // overwrite stale snapshot with fully-decoded nodes
           })
-          .catch(function(){}); // silently ignore if API unreachable
+          .catch(function(){
+            // API unreachable — fall back to cached nodes so canvas isn't blank
+            nodes   = s.nodes   || [];
+            edges   = s.edges   || [];
+            nodeSeq = s.nodeSeq || {};
+            renderCanvas();
+          });
         return;
       }
       // No apiJobId — restore from localStorage snapshot as-is
@@ -1679,7 +1682,7 @@ function updateCdcCols(n){
 function buildFilterForm(n){
   var d=n.data||{};
   return f('Name','<input class="inp" id="f-node-name" value="'+n.id+'">')+
-  f('Keep rows where','<textarea class="textarea" id="f-filter-cond" placeholder="TOTAL_AMOUNT > 0 AND STATUS != \'CANCELLED\'">'+(d.condition||'TOTAL_AMOUNT > 0')+'</textarea>')+
+  f('Keep rows where','<textarea class="textarea" id="f-filter-cond" placeholder="e.g. TOTAL_AMOUNT > 50 AND STATUS != \'CANCELLED\'">'+(d.condition||'')+'</textarea>')+
   '<div style="text-align:right;margin-top:-4px;margin-bottom:8px"><button class="btn" style="font-size:11.5px" onclick="insertFilterExample()">Insert example ▾</button></div>'+
   '<div class="chk" id="f-rejects-chk" onclick="toggleChkAndShow(this,\'f-rejects-detail\')">'+'<span class="chk-box'+(d.rejects?' on':'')+'" ></span>Send other rows to a rejects table</div>'+
   '<div id="f-rejects-detail" style="'+(d.rejects?'':'display:none;')+'margin-top:6px">'+f('Reason','<input class="inp" id="f-reject-reason" value="'+(d.reason||'failed filter')+'" placeholder="reason text">')+'</div>';
