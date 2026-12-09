@@ -2072,36 +2072,53 @@ function _prependPreviewRow(tbodyId, vals){
 
 // Core: open an SSE connection and stream rows into the given tbody/thead
 function _startPreviewStream(headId, tbodyId, statusId, nodeId, windowVal){
-  // Resolve source node
+  // Resolve source node by walking upstream edges
   var srcNode = _srcNodeFor(nodeId) || nodes.find(function(n){
-    return n.type==='cdc-oracle'||n.type==='catalog';
+    return n.type==='cdc-oracle'||n.type==='catalog'||n.kind==='src';
   });
 
-  if(!srcNode){
-    document.getElementById(tbodyId).innerHTML =
-      '<tr><td style="color:var(--err);padding:12px">No CDC source block found on canvas.</td></tr>';
-    return null;
+  var source = '';
+  var table  = '';
+
+  if(srcNode){
+    // Best case: node has a data bag with dbtype + table
+    var dbtype = (srcNode.data && srcNode.data.dbtype) || '';
+    table  = (srcNode.data && srcNode.data.table)  || '';
+    source = dbtype ? _srcKey(dbtype)
+                    : (srcNode.sub || srcNode.kind === 'src' ? _srcKey(srcNode.sub||'oracle') : '');
   }
 
-  var dbtype = (srcNode.data&&srcNode.data.dbtype) || 'Oracle';
-  var table  = (srcNode.data&&srcNode.data.table)  || '';
-  if(!table){
-    document.getElementById(tbodyId).innerHTML =
-      '<tr><td style="color:var(--err);padding:12px">Source block has no table selected.</td></tr>';
-    return null;
-  }
+  // Fallback 1: use the job record's src_type / src_table stored by the API
+  // (_activeJobMeta is set when a job is loaded from the Run & Monitor page)
+  if(!source && window._activeJobMeta) source = _srcKey(window._activeJobMeta.src_type || '');
+  if(!table  && window._activeJobMeta) table  = window._activeJobMeta.src_table || '';
 
-  var source  = _srcKey(dbtype);
-  var limit   = 50;
-  var url = '/api/etl/flink/preview?source='+encodeURIComponent(source)
-           +'&table='+encodeURIComponent(table)
-           +'&limit='+limit
+  // Fallback 2: resolve server-side by passing the active API job id
+  // The backend will look up src_type + src_table from the DB automatically
+  var apiJobId = _apiJobId() || 0;
+
+  // Build URL — if we have source+table use them explicitly;
+  // if not, pass job_id and let the backend resolve
+  var limit = 50;
+  var url = '/api/etl/flink/preview?limit='+limit
            +'&window='+encodeURIComponent(windowVal||'30s');
 
+  if(source && table){
+    url += '&source='+encodeURIComponent(source)+'&table='+encodeURIComponent(table);
+  } else if(apiJobId){
+    url += '&job_id='+apiJobId;
+  } else {
+    document.getElementById(tbodyId).innerHTML =
+      '<tr><td style="color:var(--err);padding:12px">'
+      +'No source configured. Select a source block on the canvas or load a saved job.</td></tr>';
+    return null;
+  }
+
   // Show connecting state
+  var connLabel = (source && table) ? source+'.'+table : ('job #'+apiJobId);
   document.getElementById(tbodyId).innerHTML =
     '<tr><td colspan="99" style="color:var(--mute);padding:12px;font-size:13px">'
-    +'⏳ Connecting to '+source+'.'+table+'…</td></tr>';
+    +'⏳ Connecting to '+connLabel+'…</td></tr>';
 
   var statusEl = statusId ? document.getElementById(statusId) : null;
   if(statusEl) statusEl.textContent = 'Connecting…';

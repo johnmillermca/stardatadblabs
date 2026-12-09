@@ -91,6 +91,9 @@ class CanvasNode(BaseModel):
     label: str = ""
     x: float = 0
     y: float = 0
+    # UI-format data bag — carries dbtype, table, pk, conn, etc. so the
+    # browser canvas can drive preview/introspect without an extra lookup.
+    data: dict[str, Any] = {}
 
 
 class FlinkJobCreate(BaseModel):
@@ -102,6 +105,7 @@ class FlinkJobCreate(BaseModel):
     table_type: str = Field(default="native", pattern="^(native|iceberg)$")
     canvas_nodes: list[CanvasNode] = []
     canvas_edges: list[list[str]] = []
+    src_pks: list[str] = []
 
 
 class FlinkJobUpdate(BaseModel):
@@ -109,6 +113,7 @@ class FlinkJobUpdate(BaseModel):
     canvas_edges: list[list[str]] | None = None
     table_type: str | None = None
     target_table: str | None = None
+    src_pks: list[str] | None = None
 
 
 class FlinkJobStart(BaseModel):

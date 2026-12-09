@@ -1404,20 +1404,31 @@ data:
     \ tbody.insertBefore(tr, tbody.firstChild);\n  while(tbody.rows.length > 50) tbody.deleteRow(tbody.rows.length-1);\n}\n\n//
     Core: open an SSE connection and stream rows into the given tbody/thead\nfunction
     _startPreviewStream(headId, tbodyId, statusId, nodeId, windowVal){\n  // Resolve
-    source node\n  var srcNode = _srcNodeFor(nodeId) || nodes.find(function(n){\n
-    \   return n.type==='cdc-oracle'||n.type==='catalog';\n  });\n\n  if(!srcNode){\n
-    \   document.getElementById(tbodyId).innerHTML =\n      '<tr><td style=\"color:var(--err);padding:12px\">No
-    CDC source block found on canvas.</td></tr>';\n    return null;\n  }\n\n  var
-    dbtype = (srcNode.data&&srcNode.data.dbtype) || 'Oracle';\n  var table  = (srcNode.data&&srcNode.data.table)
-    \ || '';\n  if(!table){\n    document.getElementById(tbodyId).innerHTML =\n      '<tr><td
-    style=\"color:var(--err);padding:12px\">Source block has no table selected.</td></tr>';\n
-    \   return null;\n  }\n\n  var source  = _srcKey(dbtype);\n  var limit   = 50;\n
-    \ var url = '/api/etl/flink/preview?source='+encodeURIComponent(source)\n           +'&table='+encodeURIComponent(table)\n
-    \          +'&limit='+limit\n           +'&window='+encodeURIComponent(windowVal||'30s');\n\n
-    \ // Show connecting state\n  document.getElementById(tbodyId).innerHTML =\n    '<tr><td
-    colspan=\"99\" style=\"color:var(--mute);padding:12px;font-size:13px\">'\n    +'⏳
-    Connecting to '+source+'.'+table+'…</td></tr>';\n\n  var statusEl = statusId ?
-    document.getElementById(statusId) : null;\n  if(statusEl) statusEl.textContent
+    source node by walking upstream edges\n  var srcNode = _srcNodeFor(nodeId) ||
+    nodes.find(function(n){\n    return n.type==='cdc-oracle'||n.type==='catalog'||n.kind==='src';\n
+    \ });\n\n  var source = '';\n  var table  = '';\n\n  if(srcNode){\n    // Best
+    case: node has a data bag with dbtype + table\n    var dbtype = (srcNode.data
+    && srcNode.data.dbtype) || '';\n    table  = (srcNode.data && srcNode.data.table)
+    \ || '';\n    source = dbtype ? _srcKey(dbtype)\n                    : (srcNode.sub
+    || srcNode.kind === 'src' ? _srcKey(srcNode.sub||'oracle') : '');\n  }\n\n  //
+    Fallback 1: use the job record's src_type / src_table stored by the API\n  //
+    (_activeJobMeta is set when a job is loaded from the Run & Monitor page)\n  if(!source
+    && window._activeJobMeta) source = _srcKey(window._activeJobMeta.src_type || '');\n
+    \ if(!table  && window._activeJobMeta) table  = window._activeJobMeta.src_table
+    || '';\n\n  // Fallback 2: resolve server-side by passing the active API job id\n
+    \ // The backend will look up src_type + src_table from the DB automatically\n
+    \ var apiJobId = _apiJobId() || 0;\n\n  // Build URL — if we have source+table
+    use them explicitly;\n  // if not, pass job_id and let the backend resolve\n  var
+    limit = 50;\n  var url = '/api/etl/flink/preview?limit='+limit\n           +'&window='+encodeURIComponent(windowVal||'30s');\n\n
+    \ if(source && table){\n    url += '&source='+encodeURIComponent(source)+'&table='+encodeURIComponent(table);\n
+    \ } else if(apiJobId){\n    url += '&job_id='+apiJobId;\n  } else {\n    document.getElementById(tbodyId).innerHTML
+    =\n      '<tr><td style=\"color:var(--err);padding:12px\">'\n      +'No source
+    configured. Select a source block on the canvas or load a saved job.</td></tr>';\n
+    \   return null;\n  }\n\n  // Show connecting state\n  var connLabel = (source
+    && table) ? source+'.'+table : ('job #'+apiJobId);\n  document.getElementById(tbodyId).innerHTML
+    =\n    '<tr><td colspan=\"99\" style=\"color:var(--mute);padding:12px;font-size:13px\">'\n
+    \   +'⏳ Connecting to '+connLabel+'…</td></tr>';\n\n  var statusEl = statusId
+    ? document.getElementById(statusId) : null;\n  if(statusEl) statusEl.textContent
     = 'Connecting…';\n\n  var es = new EventSource(url);\n  var colsReceived = false;\n\n
     \ es.onmessage = function(evt){\n    var msg;\n    try { msg = JSON.parse(evt.data);
     } catch(e){ return; }\n\n    if(msg.error){\n      document.getElementById(tbodyId).innerHTML

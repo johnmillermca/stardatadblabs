@@ -119,19 +119,71 @@ async def create_job(
     # 1. Introspect
     cols, pks = await _resolve_src_columns(body.src_type, body.src_table)
 
-    # 2. Build canvas nodes if none provided
+    # Honour explicit PKs from request; fall back to introspected ones
+    if body.src_pks:
+        pks = body.src_pks
+
+    # 2. Build canvas nodes
+    # If the caller supplied nodes, use them — but ensure every src node carries
+    # a populated `data` dict (dbtype + table) so the preview and introspect
+    # paths can resolve the source without ambiguity.
     nodes = [n.model_dump() for n in body.canvas_nodes] if body.canvas_nodes else []
     edges = body.canvas_edges or []
 
+    # Capitalise src_type to the UI label convention
+    _DBTYPE_LABEL = {"oracle": "Oracle", "mongodb": "MongoDB", "postgres": "PostgreSQL"}
+    dbtype_label = _DBTYPE_LABEL.get(body.src_type, body.src_type.capitalize())
+
     if not nodes:
-        # Auto-generate minimal canvas: src → target
+        # Auto-generate minimal canvas: src → target, with full data bag
+        src_id = f"src_{body.src_table.lower()}"
+        tgt_id = f"tgt_{body.target_table.lower()}"
         nodes = [
-            {"id": "n1", "kind": "src", "sub": body.src_type,
-             "label": f"{body.src_type.upper()}\n{body.src_table}", "x": 40, "y": 80},
-            {"id": "n2", "kind": "tgt", "sub": "doris",
-             "label": f"Doris\n{body.target_table}", "x": 320, "y": 80},
+            {
+                "id":    src_id,
+                "kind":  "src",
+                "sub":   body.src_type,
+                "label": f"{src_id}\n{body.src_table}",
+                "x": 80, "y": 100,
+                "type":  "cdc-oracle" if body.src_type == "oracle" else "catalog",
+                "data": {
+                    "dbtype": dbtype_label,
+                    "table":  body.src_table,
+                    "pk":     pks[0] if pks else "id",
+                    "conn":   SOURCES.get(body.src_type, {}).get("catalog", ""),
+                },
+            },
+            {
+                "id":    tgt_id,
+                "kind":  "tgt",
+                "sub":   "doris",
+                "label": f"{tgt_id}\n{body.target_table}",
+                "x": 420, "y": 100,
+                "type":  "doris-upsert",
+                "data":  {"table": body.target_table},
+            },
         ]
-        edges = [["n1", "n2"]]
+        edges = [[src_id, tgt_id]]
+    else:
+        # Caller supplied nodes — backfill any src node that is missing data
+        for n in nodes:
+            if n.get("kind") == "src" or n.get("type") in ("cdc-oracle", "catalog"):
+                d = n.setdefault("data", {})
+                if not d.get("dbtype"):
+                    d["dbtype"] = dbtype_label
+                if not d.get("table"):
+                    d["table"] = body.src_table
+                if not d.get("pk"):
+                    d["pk"] = pks[0] if pks else "id"
+                # Ensure type field is set so JS _srcNodeFor() recognises it
+                if not n.get("type"):
+                    n["type"] = "cdc-oracle" if body.src_type == "oracle" else "catalog"
+            elif n.get("kind") == "tgt" or n.get("type") in ("doris-upsert", "doris-append"):
+                d = n.setdefault("data", {})
+                if not d.get("table"):
+                    d["table"] = body.target_table
+                if not n.get("type"):
+                    n["type"] = "doris-upsert"
 
     # 3. Generate SQL
     sql = generate_canvas_sql(
@@ -1078,25 +1130,56 @@ async def _preview_event_stream(
 
 @router.get("/preview")
 async def preview_source(
-    source: str = Query(..., description="oracle | mongodb | postgres"),
-    table:  str = Query(..., description="Table name, e.g. ORDERS"),
-    limit:  int = Query(50,  description="Max rows per poll (1–200)", ge=1, le=200),
-    window: str = Query("30s", description="Stream window: 30s | 60s | 100rows"),
+    source: str  = Query("",   description="oracle | mongodb | postgres (or pass job_id)"),
+    table:  str  = Query("",   description="Table name e.g. ORDERS (or pass job_id)"),
+    job_id: int  = Query(0,    description="Job ID — auto-resolves source+table from job record"),
+    limit:  int  = Query(50,   description="Max rows per poll (1–200)", ge=1, le=200),
+    window: str  = Query("30s",description="Stream window: 30s | 60s | 100rows"),
+    session: AsyncSession = Depends(get_session),
 ) -> StreamingResponse:
     """
     Stream live rows from Oracle, MongoDB, or PostgreSQL via Doris external catalog.
     Returns Server-Sent Events.
 
-    GET /api/etl/flink/preview?source=oracle&table=ORDERS&limit=50&window=30s
+    Three ways to call:
+      1. Explicit:  ?source=oracle&table=ORDERS&window=30s
+      2. By job ID: ?job_id=12&window=30s   (resolves source+table from the job record)
+      3. Mixed:     ?job_id=12&source=oracle (source overrides the job's src_type)
 
     SSE events:
-      {"cols": ["ORDER_ID", "CUSTOMER_ID", ...]}    — column names
-      {"rows": [[...], ...], "meta": [...]}          — batch of new rows
-      {"done": true, "total_seen": N}                — stream ended
-      {"error": "..."}                               — query failed
+      {"cols": ["ORDER_ID", ...]}               — column schema (first event)
+      {"rows": [[...], ...], "meta": [...]}      — batch of new rows
+      {"done": true, "total_seen": N}            — stream ended
+      {"error": "..."}                           — query failed
     """
-    # Resolve source alias (UI sends "Oracle", "MongoDB", "PostgreSQL")
-    src_key = _DBTYPE_TO_SRC.get(source, source.lower())
+    resolved_source = source
+    resolved_table  = table
+
+    # Resolve from job record when job_id is supplied or params are missing
+    if job_id or not (source and table):
+        j = None
+        if job_id:
+            j = await session.get(FlinkJob, job_id)
+        if j is None and not (source and table):
+            # No job_id and missing params — cannot proceed
+            async def _err():
+                yield f"data: {json.dumps({'error': 'Provide source+table or job_id'})}\n\n"
+            return StreamingResponse(_err(), media_type="text/event-stream",
+                                     headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+        if j is not None:
+            if not resolved_source:
+                resolved_source = j.src_type          # e.g. "oracle"
+            if not resolved_table:
+                resolved_table  = j.src_table          # e.g. "ORDERS"
+
+    # Normalise UI label → API source key (handles "Oracle" / "oracle" / "MongoDB" etc.)
+    src_key = _DBTYPE_TO_SRC.get(resolved_source, resolved_source.lower())
+
+    if not src_key or not resolved_table:
+        async def _err2():
+            yield f"data: {json.dumps({'error': f'Cannot resolve source/table from: source={resolved_source!r} table={resolved_table!r}'})}\n\n"
+        return StreamingResponse(_err2(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
     # Parse window into poll config
     if window == "60s":
@@ -1106,12 +1189,14 @@ async def preview_source(
     else:  # default: 30s
         poll_secs, max_polls, row_limit = 5.0,  6, limit
 
+    log.info("preview: src=%s table=%s window=%s job_id=%s", src_key, resolved_table, window, job_id or "—")
+
     return StreamingResponse(
-        _preview_event_stream(src_key, table, row_limit, poll_secs, max_polls),
+        _preview_event_stream(src_key, resolved_table, row_limit, poll_secs, max_polls),
         media_type="text/event-stream",
         headers={
             "Cache-Control":    "no-cache",
-            "X-Accel-Buffering": "no",   # tell nginx not to buffer SSE
+            "X-Accel-Buffering": "no",
         },
     )
 
