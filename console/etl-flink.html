@@ -1237,41 +1237,47 @@ function loadInitialNodes(){
         return;
       }
       // No apiJobId in snapshot (saved before we added that field).
-      // Find the most recently active job from LS_SUBMITTED that has an api_id
-      // — LS_SUBMITTED is sorted newest-first so index 0 is the last job touched.
-      // We do NOT match on s.jobName because LS_KEY.jobName can be stale/wrong
-      // (e.g. "new_pipeline" after switching tabs).
+      // Recover by fetching the full job list from the API and matching the
+      // canvas node IDs in s.nodes against each job's canvas_nodes.
+      // This is the only reliable signal — LS_KEY.jobName and LS_SUBMITTED
+      // ordering can both be stale/wrong after tab switches.
       var recoveredApiId = null;
-      try {
-        var submitted = JSON.parse(localStorage.getItem(LS_SUBMITTED)||'[]');
-        // Prefer exact name match first, then fall back to most-recent with api_id
-        var nameMatch = submitted.filter(function(j){ return j.name === s.jobName && j.api_id; });
-        var anyMatch  = submitted.filter(function(j){ return j.api_id; });
-        var best = nameMatch.length ? nameMatch[0] : (anyMatch.length ? anyMatch[0] : null);
-        if(best) recoveredApiId = best.api_id;
-      } catch(e){}
-
-      if(recoveredApiId){
-        _activeApiJobId = recoveredApiId;
+      var staleNodeIds = (s.nodes||[]).map(function(n){ return n.id; }).sort().join(',');
+      if(staleNodeIds){
+        // Start with empty canvas while we resolve
         nodes = []; edges = []; nodeSeq = {};
         renderCanvas();
-        fetch('/api/etl/flink/jobs/'+recoveredApiId)
+        fetch('/api/etl/flink/jobs')
           .then(function(r){ return r.json(); })
-          .then(function(j){
-            if(!j || !j.id){ nodes=s.nodes||[]; edges=s.edges||[]; renderCanvas(); return; }
-            var beNodes = j.canvas_nodes || [];
+          .then(function(jobs){
+            // Find the job whose canvas_nodes match the stale snapshot node IDs
+            var matched = null;
+            (jobs||[]).forEach(function(j){
+              var jIds = (j.canvas_nodes||[]).map(function(n){ return n.id; }).sort().join(',');
+              if(jIds === staleNodeIds) matched = j;
+            });
+            // Fall back to most recently updated running/error job if no match
+            if(!matched){
+              var active = (jobs||[]).filter(function(j){
+                return j.status === 'running' || j.status === 'error';
+              });
+              matched = active.length ? active[0] : (jobs && jobs[0] ? jobs[0] : null);
+            }
+            if(!matched) return;
+            _activeApiJobId = matched.id;
             var decode = {
               filter:'condition', columns:'expr', map:'expr', quality:'rules',
               customsql:'sql', pattern:'sql', dedup:'key', topn:'partBy',
               'window-agg':'size', 'group-agg':'groupBy',
               join:'cond', 'interval-join':'cond', 'window-join':'cond'
             };
+            var beNodes = matched.canvas_nodes || [];
             if(beNodes.length){
               nodes = beNodes.map(function(n){
                 var parts = (n.label||'').split('\n');
                 var line2 = (parts[1]||'').trim();
                 var nodeType = n.sub==='oracle'?'cdc-oracle': n.sub==='doris'?'doris-upsert': n.sub||'filter';
-                var nodeData = { table: line2, pk: (j.src_pks||['ORDER_ID'])[0]||'ORDER_ID' };
+                var nodeData = { table: line2, pk: (matched.src_pks||['ORDER_ID'])[0]||'ORDER_ID' };
                 if(n.kind==='trf' || (n.kind!=='src' && n.kind!=='tgt')){
                   var field = decode[n.sub] || 'condition';
                   if(line2) nodeData[field] = line2;
@@ -1280,13 +1286,13 @@ function loadInitialNodes(){
                 return { id:n.id, type:nodeType, x:n.x||100, y:n.y||100,
                          label:(parts[0]||n.id), data:nodeData };
               });
-              edges = (j.canvas_edges||[]).map(function(e){ return {from:e[0],to:e[1]}; });
+              edges = (matched.canvas_edges||[]).map(function(e){ return {from:e[0],to:e[1]}; });
             }
-            jobState = j.status==='running'?'Running': j.status==='paused'?'Paused':'Draft';
-            document.getElementById('job-name').value = j.name || '';
+            jobState = matched.status==='running'?'Running': matched.status==='paused'?'Paused':'Draft';
+            document.getElementById('job-name').value = matched.name || '';
             syncNames();
             renderCanvas();
-            saveState(); // writes apiJobId so this recovery path won't run again
+            saveState(); // writes apiJobId — this branch won't run again
           })
           .catch(function(){
             nodes=s.nodes||[]; edges=s.edges||[]; nodeSeq=s.nodeSeq||{};
@@ -1295,7 +1301,7 @@ function loadInitialNodes(){
         return;
       }
 
-      // No api_id recoverable anywhere — restore snapshot as-is
+      // No api_id recoverable — restore snapshot as-is
       nodes   = s.nodes   || [];
       edges   = s.edges   || [];
       nodeSeq = s.nodeSeq || {};
@@ -1740,8 +1746,17 @@ function updateCdcCols(n){
 }
 function buildFilterForm(n){
   var d=n.data||{};
+  // Always read the condition from the node label (ground truth) first.
+  // label = "NodeName\nCONDITION" — the second line is always the SQL expression.
+  // d.condition may be stale/empty if the node was restored from localStorage
+  // before the API-fetch decode ran, so the label is the authoritative source.
+  var labelParts = (n.label||'').split('\n');
+  var condFromLabel = labelParts.length > 1 ? labelParts[1].trim() : '';
+  var cond = condFromLabel || d.condition || '';
+  // Keep data.condition in sync so the oninput handler has the right baseline
+  if(condFromLabel && !d.condition) d.condition = condFromLabel;
   return f('Name','<input class="inp" id="f-node-name" value="'+n.id+'">')+
-  f('Keep rows where','<textarea class="textarea" id="f-filter-cond" placeholder="e.g. TOTAL_AMOUNT > 50 AND STATUS != \'CANCELLED\'">'+(d.condition||'')+'</textarea>')+
+  f('Keep rows where','<textarea class="textarea" id="f-filter-cond" placeholder="e.g. TOTAL_AMOUNT > 50 AND STATUS != \'CANCELLED\'">'+cond+'</textarea>')+
   '<div style="text-align:right;margin-top:-4px;margin-bottom:8px"><button class="btn" style="font-size:11.5px" onclick="insertFilterExample()">Insert example ▾</button></div>'+
   '<div class="chk" id="f-rejects-chk" onclick="toggleChkAndShow(this,\'f-rejects-detail\')">'+'<span class="chk-box'+(d.rejects?' on':'')+'" ></span>Send other rows to a rejects table</div>'+
   '<div id="f-rejects-detail" style="'+(d.rejects?'':'display:none;')+'margin-top:6px">'+f('Reason','<input class="inp" id="f-reject-reason" value="'+(d.reason||'failed filter')+'" placeholder="reason text">')+'</div>';
