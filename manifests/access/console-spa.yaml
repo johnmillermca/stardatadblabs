@@ -89,6 +89,9 @@ spec:
           volumeMounts:
             - name: nginx-conf
               mountPath: /etc/nginx/conf.d
+            - name: etl-flink-html
+              mountPath: /usr/share/nginx/html/etl-flink.html
+              subPath: etl-flink.html
           resources:
             requests:
               cpu: "50m"
@@ -112,6 +115,9 @@ spec:
         - name: nginx-conf
           configMap:
             name: console-spa-conf
+        - name: etl-flink-html
+          configMap:
+            name: etl-flink-html
 ---
 apiVersion: v1
 kind: Service
