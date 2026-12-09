@@ -45,7 +45,7 @@ spec:
                       - worker4.local
       containers:
         - name: etl-api
-          image: 192.168.1.50:30500/stardata/etl-api:20261204-172209
+          image: 192.168.1.50:30500/stardata/etl-api:20261208-230100
           imagePullPolicy: Always
           ports:
             - containerPort: 8000
@@ -194,6 +194,9 @@ spec:
             - name: etl-api-sql-generator
               mountPath: /app/app/sql_generator.py
               subPath: sql_generator.py
+            - name: etl-api-schemas
+              mountPath: /app/app/schemas.py
+              subPath: schemas.py
 
           readinessProbe:
             httpGet:
@@ -232,6 +235,9 @@ spec:
         - name: etl-api-sql-generator
           configMap:
             name: etl-api-sql-generator
+        - name: etl-api-schemas
+          configMap:
+            name: etl-api-schemas
 
 ---
 apiVersion: v1

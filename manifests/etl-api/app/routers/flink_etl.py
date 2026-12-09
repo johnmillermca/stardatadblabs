@@ -52,6 +52,7 @@ def _job_out(j: FlinkJob) -> FlinkJobOut:
         error_msg=j.error_msg,
         created_at=j.created_at,
         updated_at=j.updated_at,
+        src_pks=json.loads(j.src_pks_json or '["id"]'),
     )
 
 

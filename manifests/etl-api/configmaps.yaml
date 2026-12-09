@@ -1,0 +1,2019 @@
+# =============================================================================
+# etl-api Python source ConfigMap overrides
+# Managed by git/ArgoCD — do NOT apply imperatively.
+# Mounted over container image files so fixes land without an image rebuild.
+# =============================================================================
+
+apiVersion: v1
+data:
+  flink_etl.py: |
+    """
+    Flink ETL canvas job router.
+
+    POST   /api/etl/flink/jobs              create job + generate SQL
+    GET    /api/etl/flink/jobs              list all with live Flink status
+    GET    /api/etl/flink/jobs/{id}         detail
+    PUT    /api/etl/flink/jobs/{id}         update canvas nodes
+    GET    /api/etl/flink/jobs/{id}/sql     return generated SQL
+    POST   /api/etl/flink/jobs/{id}/start   submit to Flink SQL Gateway
+    POST   /api/etl/flink/jobs/{id}/stop    cancel Flink job
+    DELETE /api/etl/flink/jobs/{id}         cancel + delete
+    """
+    from __future__ import annotations
+
+    import json
+    import logging
+    from datetime import datetime
+
+    from fastapi import APIRouter, Depends, HTTPException
+    from sqlalchemy import select
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from app import doris_client as dc, flink_client as fc
+    from app.database import get_session
+    from app.models import FlinkJob
+    from app.routers.introspect import SOURCES
+    from app.schemas import FlinkJobCreate, FlinkJobOut, FlinkJobStart, FlinkJobStop, FlinkJobUpdate
+    from app.sql_generator import generate_canvas_sql
+
+    log = logging.getLogger(__name__)
+    router = APIRouter(prefix="/api/etl/flink", tags=["flink-etl"])
+
+
+    # ─── helpers ─────────────────────────────────────────────────
+
+    def _job_out(j: FlinkJob) -> FlinkJobOut:
+        return FlinkJobOut(
+            id=j.id,
+            name=j.name,
+            src_type=j.src_type,
+            src_table=j.src_table,
+            target_table=j.target_table,
+            target_db=j.target_db,
+            table_type=j.table_type,
+            canvas_nodes=json.loads(j.canvas_nodes_json or "[]"),
+            canvas_edges=json.loads(j.canvas_edges_json or "[]"),
+            generated_sql=j.generated_sql,
+            flink_job_id=j.flink_job_id,
+            savepoint_path=j.savepoint_path,
+            status=j.status,
+            throughput=j.throughput,
+            error_msg=j.error_msg,
+            created_at=j.created_at,
+            updated_at=j.updated_at,
+            src_pks=json.loads(j.src_pks_json or '["id"]'),
+        )
+
+
+    async def _get_or_404(session: AsyncSession, job_id: int) -> FlinkJob:
+        j = await session.get(FlinkJob, job_id)
+        if not j:
+            raise HTTPException(404, f"Flink job {job_id} not found")
+        return j
+
+
+    async def _resolve_src_columns(src_type: str, src_table: str) -> tuple[list[dict], list[str]]:
+        """Introspect columns and PKs for the source table."""
+        if src_type not in SOURCES:
+            return [], ["id"]
+        meta = SOURCES[src_type]
+        try:
+            cols = await dc.describe_table(meta["catalog"], meta["schema"], src_table)
+            pks = [c["name"] for c in cols if c.get("key")] or [cols[0]["name"]] if cols else ["id"]
+            return cols, pks
+        except Exception as exc:
+            log.warning("Column introspection failed for %s.%s: %s", src_type, src_table, exc)
+            return [
+                {"name": "id", "type": "BIGINT", "nullable": False, "key": True},
+                {"name": "created_at", "type": "TIMESTAMP", "nullable": True, "key": False},
+            ], ["id"]
+
+
+    def _build_sql(j: FlinkJob) -> str:
+        """Regenerate Flink SQL from stored canvas state."""
+        nodes = json.loads(j.canvas_nodes_json or "[]")
+        edges = json.loads(j.canvas_edges_json or "[]")
+        cols = json.loads(j.src_columns_json or "[]")
+        pks = json.loads(j.src_pks_json or '["id"]')
+        return generate_canvas_sql(
+            job_name=j.name,
+            nodes=nodes,
+            edges=edges,
+            target_table=j.target_table,
+            table_type=j.table_type,
+            src_columns=cols,
+            src_pks=pks,
+        )
+
+
+    # ─────────────────────────────────────────────────────────────
+    # CREATE
+    # ─────────────────────────────────────────────────────────────
+
+    @router.post("/jobs", response_model=FlinkJobOut, status_code=201)
+    async def create_job(
+        body: FlinkJobCreate,
+        session: AsyncSession = Depends(get_session),
+    ) -> FlinkJobOut:
+        """
+        Create a Flink ETL job:
+        1. Introspect source columns
+        2. Build initial canvas nodes from src_type + src_table + target_table
+        3. Generate Flink SQL
+        4. Persist to PostgreSQL
+        """
+        # 1. Introspect
+        cols, pks = await _resolve_src_columns(body.src_type, body.src_table)
+
+        # 2. Build canvas nodes if none provided
+        nodes = [n.model_dump() for n in body.canvas_nodes] if body.canvas_nodes else []
+        edges = body.canvas_edges or []
+
+        if not nodes:
+            # Auto-generate minimal canvas: src → target
+            nodes = [
+                {"id": "n1", "kind": "src", "sub": body.src_type,
+                 "label": f"{body.src_type.upper()}\n{body.src_table}", "x": 40, "y": 80},
+                {"id": "n2", "kind": "tgt", "sub": "doris",
+                 "label": f"Doris\n{body.target_table}", "x": 320, "y": 80},
+            ]
+            edges = [["n1", "n2"]]
+
+        # 3. Generate SQL
+        sql = generate_canvas_sql(
+            job_name=body.name,
+            nodes=nodes,
+            edges=edges,
+            target_table=body.target_table,
+            table_type=body.table_type,
+            src_columns=cols,
+            src_pks=pks,
+        )
+
+        # 4. Persist
+        job = FlinkJob(
+            name=body.name,
+            src_type=body.src_type,
+            src_table=body.src_table,
+            target_table=body.target_table,
+            target_db=body.target_db,
+            table_type=body.table_type,
+            canvas_nodes_json=json.dumps(nodes),
+            canvas_edges_json=json.dumps(edges),
+            src_columns_json=json.dumps(cols),
+            src_pks_json=json.dumps(pks),
+            generated_sql=sql,
+            status="draft",
+        )
+        session.add(job)
+        await session.commit()
+        await session.refresh(job)
+        return _job_out(job)
+
+
+    # ─────────────────────────────────────────────────────────────
+    # LIST
+    # ─────────────────────────────────────────────────────────────
+
+    @router.get("/jobs", response_model=list[FlinkJobOut])
+    async def list_jobs(
+        session: AsyncSession = Depends(get_session),
+    ) -> list[FlinkJobOut]:
+        result = await session.execute(select(FlinkJob).order_by(FlinkJob.created_at.desc()))
+        jobs = result.scalars().all()
+
+        out = []
+        for j in jobs:
+            # Enrich live status and persist any state change back to DB
+            if j.flink_job_id and j.status == "running":
+                try:
+                    js = await fc.get_job_status(j.flink_job_id)
+                    state = js.get("state", "UNKNOWN")
+                    if state == "RUNNING":
+                        metrics = await fc.get_job_metrics(j.flink_job_id)
+                        rps = metrics.get("records_per_second", 0)
+                        j.throughput = f"{rps:.0f} rows/s" if rps else "< 1 row/s"
+                    elif state in ("FAILED", "NOT_FOUND"):
+                        j.status = "error"
+                        j.error_msg = f"Flink state: {state}"
+                        j.updated_at = datetime.utcnow()
+                        await session.commit()
+                    elif state in ("CANCELED", "FINISHED"):
+                        j.status = "stopped"
+                        j.updated_at = datetime.utcnow()
+                        await session.commit()
+                except Exception:
+                    pass
+            out.append(_job_out(j))
+        return out
+
+
+    # ─────────────────────────────────────────────────────────────
+    # GET DETAIL
+    # ─────────────────────────────────────────────────────────────
+
+    @router.get("/jobs/{job_id}", response_model=FlinkJobOut)
+    async def get_job(
+        job_id: int,
+        session: AsyncSession = Depends(get_session),
+    ) -> FlinkJobOut:
+        j = await _get_or_404(session, job_id)
+        # Reconcile live Flink state on every detail fetch — same logic as list_jobs
+        if j.flink_job_id and j.status == "running":
+            try:
+                js = await fc.get_job_status(j.flink_job_id)
+                state = js.get("state", "UNKNOWN")
+                if state in ("FAILED", "NOT_FOUND"):
+                    j.status = "error"
+                    j.error_msg = f"Flink state: {state}"
+                    j.updated_at = datetime.utcnow()
+                    await session.commit()
+                elif state in ("CANCELED", "FINISHED"):
+                    j.status = "stopped"
+                    j.updated_at = datetime.utcnow()
+                    await session.commit()
+            except Exception:
+                pass
+        return _job_out(j)
+
+
+    # ─────────────────────────────────────────────────────────────
+    # UPDATE CANVAS
+    # ─────────────────────────────────────────────────────────────
+
+    @router.put("/jobs/{job_id}", response_model=FlinkJobOut)
+    async def update_job(
+        job_id: int,
+        body: FlinkJobUpdate,
+        session: AsyncSession = Depends(get_session),
+    ) -> FlinkJobOut:
+        """Update canvas nodes/edges and regenerate SQL."""
+        j = await _get_or_404(session, job_id)
+
+        if j.status == "running":
+            raise HTTPException(400, "Cannot edit a running job — stop it first")
+
+        if body.canvas_nodes is not None:
+            j.canvas_nodes_json = json.dumps([n.model_dump() for n in body.canvas_nodes])
+        if body.canvas_edges is not None:
+            j.canvas_edges_json = json.dumps(body.canvas_edges)
+        if body.table_type is not None:
+            j.table_type = body.table_type
+        if body.target_table is not None:
+            j.target_table = body.target_table
+
+        # Regenerate SQL
+        j.generated_sql = _build_sql(j)
+        j.updated_at = datetime.utcnow()
+        await session.commit()
+        await session.refresh(j)
+        return _job_out(j)
+
+
+    # ─────────────────────────────────────────────────────────────
+    # SQL PREVIEW
+    # ─────────────────────────────────────────────────────────────
+
+    @router.get("/jobs/{job_id}/sql")
+    async def get_sql(
+        job_id: int,
+        session: AsyncSession = Depends(get_session),
+    ) -> dict:
+        """Return the current generated Flink SQL for this job."""
+        j = await _get_or_404(session, job_id)
+        # Regenerate fresh from current canvas state
+        sql = _build_sql(j)
+        # Update stored SQL
+        j.generated_sql = sql
+        await session.commit()
+        return {"job_id": job_id, "name": j.name, "sql": sql}
+
+
+    # ─────────────────────────────────────────────────────────────
+    # STATELESS SQL PREVIEW  (no job record needed)
+    # ─────────────────────────────────────────────────────────────
+
+    from pydantic import BaseModel as _PreviewBase
+    class PreviewSqlRequest(_PreviewBase):
+        job_name: str = "new_pipeline"
+        nodes: list[dict] = []
+        edges: list[list[str]] = []
+        target_table: str = ""
+        table_type: str = "native"
+        startup_mode: str = "latest-offset"
+
+
+    @router.post("/preview-sql")
+    async def preview_sql(body: PreviewSqlRequest) -> dict:
+        """
+        Generate Flink SQL from raw canvas nodes without a saved job record.
+        Called by the UI's Flink SQL tab so the preview is always generated
+        by the same backend logic that runs the job.
+
+        nodes must use the CanvasNode shape:
+          { id, kind (src/trf/tgt), sub (oracle/doris/filter/…), label ("id\\ntable_name"), x, y }
+
+        The UI sends its raw node format; we normalise it here:
+          type=cdc-oracle  → kind=src, sub=oracle
+          type=doris-upsert/doris-append → kind=tgt, sub=doris
+          others           → kind=trf, sub=<type>
+        label is set to   "<node.id>\\n<data.table split on . pop>"
+        """
+        # Normalise raw canvas nodes (UI format) to CanvasNode shape
+        gen_nodes: list[dict] = []
+        src_table = ""
+        target_table = body.target_table
+
+        for n in body.nodes:
+            t = n.get("type") or n.get("kind") or ""
+            d = n.get("data") or {}
+            raw_table = (d.get("table") or "").split(".")[-1]
+
+            if t in ("cdc-oracle", "catalog", "files", "testdata") or t == "src":
+                if not src_table:
+                    src_table = raw_table
+                gen_nodes.append({
+                    "id": n.get("id", ""),
+                    "kind": "src",
+                    "sub": "oracle" if t in ("cdc-oracle", "src") else ("oracle" if t == "catalog" else t),
+                    "label": n.get("id", "") + "\n" + raw_table,
+                    "x": n.get("x", 0), "y": n.get("y", 0),
+                })
+            elif t in ("doris-upsert", "doris-append") or t == "tgt":
+                if not target_table:
+                    target_table = raw_table
+                gen_nodes.append({
+                    "id": n.get("id", ""),
+                    "kind": "tgt",
+                    "sub": "doris",
+                    "label": n.get("id", "") + "\n" + raw_table,
+                    "x": n.get("x", 0), "y": n.get("y", 0),
+                })
+            else:
+                # For transform nodes the UI node's `data` dict holds the condition/
+                # expression in a type-specific key.  `n.get("label")` is just the
+                # display name (e.g. "TOTAL_AMOUNT"), NOT the SQL expression — so we
+                # must NOT use it as the condition.  Priority order:
+                #   1. d.condition  — filter nodes
+                #   2. d.expr       — columns / map nodes
+                #   3. d.sql        — customsql / pattern nodes
+                #   4. d.cond       — join / interval-join / window-join nodes
+                #   5. d.key        — dedup nodes
+                #   6. d.rules      — quality nodes
+                #   7. d.partBy     — topn nodes
+                #   8. d.groupBy    — group-agg / window-agg nodes
+                #   9. fall back to empty string (never the display label)
+                cond = (
+                    d.get("condition") or
+                    d.get("expr") or
+                    d.get("sql") or
+                    d.get("cond") or
+                    d.get("key") or
+                    d.get("rules") or
+                    d.get("partBy") or
+                    d.get("groupBy") or
+                    ""
+                )
+                gen_nodes.append({
+                    "id": n.get("id", ""),
+                    "kind": n.get("kind", "trf"),
+                    "sub": t or n.get("sub", "filter"),
+                    "label": n.get("id", "") + "\n" + cond,
+                    "x": n.get("x", 0), "y": n.get("y", 0),
+                })
+
+        # Introspect real columns from Oracle if we have a src table
+        cols: list[dict] = []
+        pks: list[str] = []
+        if src_table:
+            try:
+                cols, pks = await _resolve_src_columns("oracle", src_table)
+            except Exception:
+                pass
+        if not cols:
+            cols = [{"name": "id", "type": "BIGINT", "nullable": False, "key": True}]
+            pks = ["id"]
+
+        if not target_table:
+            target_table = body.job_name
+
+        sql = generate_canvas_sql(
+            job_name=body.job_name,
+            nodes=gen_nodes,
+            edges=body.edges,
+            target_table=target_table,
+            table_type=body.table_type,
+            src_columns=cols,
+            src_pks=pks,
+            startup_mode=body.startup_mode,
+        )
+
+        return {
+            "sql": sql,
+            "columns": cols,
+            "primary_keys": pks,
+            "target_table": target_table,
+            "src_table": src_table,
+        }
+
+
+    # ─────────────────────────────────────────────────────────────
+    # START
+    # ─────────────────────────────────────────────────────────────
+
+    @router.post("/jobs/{job_id}/start", response_model=FlinkJobOut)
+    async def start_job(
+        job_id: int,
+        body: FlinkJobStart = FlinkJobStart(),
+        session: AsyncSession = Depends(get_session),
+    ) -> FlinkJobOut:
+        """
+        Start or resume a Flink ETL job.
+
+        startup_mode controls where the CDC source reads from:
+          - "resume"          : restore from the savepoint recorded at last stop (default)
+          - "snapshot"        : full snapshot then stream — drops+recreates the Doris target
+                                table so stale data is never mixed with the fresh copy, then
+                                bulk-loads all existing rows via JDBC, then starts the CDC
+                                stream from the current log position (latest-offset).
+          - "never"           : skip snapshot, stream from current log position only
+          - "timestamp"       : stream CDC logs starting from the wall-clock time given in
+                                body.start_timestamp (ISO-8601 or epoch-ms string)
+          - "specific-offset" : stream CDC logs starting from the log position given in
+                                body.log_position (Oracle: SCN number, Postgres: LSN string
+                                "0/1A2B3C4", MongoDB: "seconds:increment" optime)
+
+        If startup_mode=="resume" and no savepoint is stored, falls back to "never"
+        to avoid the snapshot-flood bug (see reason below).
+
+        Root cause of the bug: each start creates a NEW Flink job ID → new Kafka consumer
+        group → no committed offsets → auto.offset.reset=earliest → full topic replay.
+        Fix: always pass the savepoint path so Flink restores the old consumer group offsets
+        from saved state instead of starting a fresh consumer group at the beginning.
+        """
+        j = await _get_or_404(session, job_id)
+        if j.status == "running":
+            # DB says running — verify the real Flink state before blocking.
+            real_state = "UNKNOWN"
+            if j.flink_job_id and j.flink_job_id != "unknown":
+                try:
+                    js = await fc.get_job_status(j.flink_job_id)
+                    real_state = js.get("state", "UNKNOWN")
+                except Exception:
+                    pass
+            if real_state == "RUNNING":
+                raise HTTPException(400, "Job is already running")
+            # Flink says it's not running — update DB and allow restart
+            log.info(
+                "Job %d DB status=running but Flink state=%s — allowing restart",
+                job_id, real_state,
+            )
+            j.status = "error"
+            j.error_msg = f"Previous run ended with Flink state: {real_state}"
+            j.updated_at = datetime.utcnow()
+            await session.commit()
+
+        # Resolve effective startup_mode and savepoint
+        startup_mode = body.startup_mode
+        savepoint_path: str | None = body.savepoint_path or j.savepoint_path
+
+        if startup_mode == "resume":
+            if not savepoint_path:
+                # No savepoint available — fall back to "never" to avoid snapshot replay
+                log.warning(
+                    "Job %d: resume requested but no savepoint stored — falling back to 'never'",
+                    job_id,
+                )
+                startup_mode = "never"
+                savepoint_path = None
+            # else: savepoint_path is set; submit_sql_pipeline will inject it
+
+        # Resolve timestamp (ms) for timestamp mode
+        start_timestamp_ms: int | None = None
+        if startup_mode == "timestamp" and body.start_timestamp:
+            ts_raw = body.start_timestamp.strip()
+            if ts_raw.isdigit():
+                start_timestamp_ms = int(ts_raw)
+            else:
+                # Parse ISO-8601 string → epoch milliseconds
+                from datetime import timezone
+                import re as _re
+                try:
+                    # Accept "2026-11-29T09:30" or "2026-11-29T09:30:00" or with tz offset
+                    dt_str = ts_raw
+                    if "T" not in dt_str:
+                        dt_str = dt_str.replace(" ", "T")
+                    # Append :00 seconds if only HH:MM given
+                    if _re.match(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$", dt_str):
+                        dt_str += ":00"
+                    # Try naive then aware
+                    try:
+                        from datetime import datetime as _dt
+                        parsed = _dt.fromisoformat(dt_str)
+                        if parsed.tzinfo is None:
+                            parsed = parsed.replace(tzinfo=timezone.utc)
+                        start_timestamp_ms = int(parsed.timestamp() * 1000)
+                    except ValueError:
+                        log.warning("Job %d: could not parse start_timestamp %r", job_id, ts_raw)
+                except Exception:
+                    log.warning("Job %d: start_timestamp parse error for %r", job_id, ts_raw)
+
+        # log_position for specific-offset mode
+        log_position: str | None = None
+        if startup_mode == "specific-offset" and body.log_position:
+            raw_pos = body.log_position.strip()
+            # Strip "SCN:" prefix for Oracle (connector expects a bare number)
+            if raw_pos.upper().startswith("SCN:"):
+                raw_pos = raw_pos[4:].strip()
+            # Strip "LSN:" prefix for Postgres (connector expects "hex/hex" format)
+            elif raw_pos.upper().startswith("LSN:"):
+                raw_pos = raw_pos[4:].strip()
+            # Strip "OPTIME:" prefix for MongoDB
+            elif raw_pos.upper().startswith("OPTIME:"):
+                raw_pos = raw_pos[7:].strip()
+            log_position = raw_pos
+
+        # Map UI startup_mode names to per-connector scan.startup.mode values.
+        # oracle-cdc valid values : initial | snapshot | latest-offset | timestamp | specific-offset
+        # postgres-cdc valid values: initial | never | latest-offset | timestamp | specific-offset
+        # mongodb-cdc valid values : initial | latest-offset | timestamp | specific-offset
+        # "never" is ONLY valid for postgres-cdc; use "latest-offset" for oracle/mongo.
+        _src_node = next(
+            (n for n in json.loads(j.canvas_nodes_json or "[]") if n.get("kind") == "src"),
+            {},
+        )
+        _connector = _src_node.get("sub", "oracle")
+
+        if _connector == "postgres":
+            _CDC_MODE: dict[str, str] = {
+                "snapshot":        "initial",
+                "never":           "never",
+                "resume":          "never",
+                "timestamp":       "timestamp",
+                "specific-offset": "specific-offset",
+            }
+        else:
+            # Oracle CDC 3.7.0 + SchemalessHistory: scan.startup.mode=initial causes
+            # SCN=0 in the stream split (IncrementalSourceEnumerator creates the stream
+            # split before snapshot completes and sets offset.scn=0).  The streaming
+            # phase then fails: "REDO LOG files do not contain the offset scn 0."
+            # Workaround: use latest-offset for Oracle snapshot (bulk-load path handles
+            # the initial data copy).  timestamp and specific-offset pass through directly.
+            _CDC_MODE = {
+                "snapshot":        "latest-offset",
+                "never":           "latest-offset",
+                "resume":          "latest-offset",
+                "timestamp":       "timestamp",
+                "specific-offset": "specific-offset",
+            }
+        cdc_startup = _CDC_MODE.get(startup_mode, "latest-offset")
+
+        log.info("Job %d [1/5] startup_mode=%s cdc_startup=%s connector=%s ts_ms=%s log_pos=%s",
+                 job_id, startup_mode, cdc_startup, _connector, start_timestamp_ms, log_position)
+
+        # 1. Ensure ODS_CACHING
+        log.info("Job %d [2/5] ensuring ODS_CACHING database", job_id)
+        try:
+            await dc.ensure_ods_caching()
+        except Exception as exc:
+            log.warning("ODS_CACHING creation: %s", exc)
+
+        # 2. Create (or drop+recreate) target table
+        cols = json.loads(j.src_columns_json or "[]")
+        pks = json.loads(j.src_pks_json or '["id"]')
+        log.info("Job %d [3/5] ensuring target table %s (type=%s, snapshot=%s)",
+                 job_id, j.target_table, j.table_type, startup_mode == "snapshot")
+        try:
+            if j.table_type == "iceberg":
+                await dc.create_iceberg_table(j.target_table, cols, pks, namespace="ODS_CACHING")
+                log.info("Iceberg target table ensured: ODS_CACHING.%s", j.target_table)
+            elif startup_mode == "snapshot":
+                # Full-snapshot mode: drop + recreate so the fresh copy is never mixed
+                # with rows from a previous pipeline run.
+                await dc.drop_and_recreate_table_native(j.target_table, cols, pks)
+                log.info("Target table dropped+recreated for full snapshot: ODS_CACHING.%s", j.target_table)
+            else:
+                await dc.create_ods_table_native(j.target_table, cols, pks)
+                log.info("Native target table ensured: ODS_CACHING.%s", j.target_table)
+        except Exception as exc:
+            log.warning("Target table creation: %s", exc)
+
+        # 2b. Oracle / MongoDB initial snapshot via Doris JDBC bulk-load
+        # For snapshot mode: existing rows are copied via the JDBC catalog so the
+        # Flink CDC job only needs to stream new changes (latest-offset), avoiding
+        # the Oracle CDC 3.7.0 SCN=0 bug.
+        # The WHERE clause is extracted from canvas filter nodes so the bulk load
+        # is consistent with what the streaming job will produce.
+        if startup_mode == "snapshot" and _connector not in ("postgres",):
+            filter_nodes = [
+                n for n in json.loads(j.canvas_nodes_json or "[]")
+                if n.get("kind") == "trf" and n.get("sub") == "filter"
+            ]
+            where_parts = []
+            for fn in filter_nodes:
+                cond = (fn.get("label") or "").split("\n")
+                if len(cond) > 1 and cond[1].strip():
+                    where_parts.append(cond[1].strip())
+            where_clause = " AND ".join(where_parts) if where_parts else ""
+
+            log.info(
+                "Job %d [3b] bulk-loading existing %s data → Doris "
+                "(where=%r, table=%s)", job_id, _connector.upper(), where_clause, j.src_table,
+            )
+            try:
+                loaded = await dc.bulk_load_from_oracle(
+                    src_schema="CACHE_TESTING",
+                    src_table=j.src_table,
+                    dst_db="ODS_CACHING",
+                    dst_table=j.target_table,
+                    columns=cols,
+                    where_clause=where_clause,
+                )
+                log.info("Job %d bulk-load complete: %d rows loaded", job_id, loaded)
+            except Exception as exc:
+                # Non-fatal — Flink will continue streaming new changes
+                log.warning("Job %d bulk-load failed (Flink CDC will still stream): %s", job_id, exc)
+
+        # 3. Build SQL with the resolved CDC startup mode and optional offset parameters
+        from app.sql_generator import generate_canvas_sql as _gen
+        nodes = json.loads(j.canvas_nodes_json or "[]")
+        edges = json.loads(j.canvas_edges_json or "[]")
+        sql = _gen(
+            job_name=j.name,
+            nodes=nodes,
+            edges=edges,
+            target_table=j.target_table,
+            table_type=j.table_type,
+            src_columns=cols,
+            src_pks=pks,
+            startup_mode=cdc_startup,
+            start_timestamp_ms=start_timestamp_ms,
+            start_log_position=log_position,
+        )
+        j.generated_sql = sql
+
+        statements: list[str] = []
+        for stmt in sql.split(";"):
+            stmt = stmt.strip()
+            if not stmt or len(stmt) <= 10:
+                continue
+            # Strip leading SQL comment lines (-- ...) then check if real SQL remains.
+            # split(";") produces fragments that may START with comment lines when the
+            # first statement is preceded by a -- header block; stripping those comments
+            # would otherwise lose the entire source DDL CREATE TABLE that follows them.
+            content = "\n".join(
+                line for line in stmt.splitlines()
+                if not line.strip().startswith("--")
+            ).strip()
+            if content and len(content) > 10:
+                statements.append(stmt + ";")
+
+        log.info("Job %d [4/5] built %d SQL statements — committing status=running", job_id, len(statements))
+        j.status = "running"
+        j.error_msg = None
+        await session.commit()
+
+        log.info("Job %d [5/5] submitting to Flink SQL Gateway (savepoint=%s)", job_id, savepoint_path or "none")
+        try:
+            sid, job_ids = await fc.submit_sql_pipeline(
+                statements, savepoint_path=savepoint_path, job_name=j.name,
+            )
+            j.flink_job_id = job_ids[0] if job_ids else "unknown"
+            j.flink_session_handle = sid
+            j.savepoint_path = None   # consumed — cleared so a fresh stop will write a new one
+            j.status = "running"
+            j.throughput = "starting..."
+            log.info(
+                "Job %d started: flink_job_id=%s startup_mode=%s savepoint=%s",
+                job_id, j.flink_job_id, startup_mode, savepoint_path or "none",
+            )
+        except Exception as exc:
+            log.error("Flink job %d start failed: %s", job_id, exc)
+            j.status = "error"
+            j.error_msg = str(exc)
+            j.throughput = "—"
+
+        j.updated_at = datetime.utcnow()
+        await session.commit()
+        await session.refresh(j)
+        return _job_out(j)
+
+
+    # ─────────────────────────────────────────────────────────────
+    # STOP
+    # ─────────────────────────────────────────────────────────────
+
+    @router.post("/jobs/{job_id}/stop", response_model=FlinkJobOut)
+    async def stop_job(
+        job_id: int,
+        body: FlinkJobStop = FlinkJobStop(),
+        session: AsyncSession = Depends(get_session),
+    ) -> FlinkJobOut:
+        """
+        Stop a running Flink job.  stop_mode selects the behaviour:
+
+        "savepoint" (default)
+            STOP WITH SAVEPOINT — saves all Flink operator state and CDC read
+            positions.  The next start with startup_mode=resume will restore from
+            this exact point with zero data loss.  Recommended for routine pauses.
+
+        "drain"
+            STOP WITH SAVEPOINT + drain=True — instructs every source operator to
+            flush its internal buffers, complete all open windows/timers, and emit
+            every pending record to Doris before the job shuts down.  Takes a final
+            savepoint after the drain.  Use this before a schema change or when you
+            need a clean, complete cutover with no in-flight data left in Flink.
+
+        "cancel"
+            Hard cancel (PATCH /jobs/{id}?mode=cancel) — no savepoint is written.
+            The job terminates immediately.  Resume is possible only from the last
+            checkpoint; some recent changes may be reprocessed.  Use when the job is
+            already failed and cannot be savepointed.
+
+        "delete"
+            Cancel the Flink job (no savepoint) then DELETE the job record from the
+            database entirely.  The Doris target table is kept.  This is the same as
+            choosing "Stop and delete job" in the UI.
+
+        Legacy field: with_savepoint=True maps to "savepoint", False maps to "cancel"
+        when stop_mode is not supplied.
+        """
+        j = await _get_or_404(session, job_id)
+
+        # Resolve effective stop mode — stop_mode takes priority; fall back to
+        # the legacy with_savepoint boolean for backward compatibility.
+        effective_mode = body.stop_mode
+        if effective_mode == "savepoint" and not body.with_savepoint:
+            # Caller used the old API with with_savepoint=False
+            effective_mode = "cancel"
+
+        if j.flink_job_id:
+            if effective_mode in ("savepoint", "drain"):
+                try:
+                    sp_path = await fc.stop_with_savepoint(
+                        j.flink_job_id,
+                        savepoint_dir="/opt/flink/savepoints",
+                        drain=(effective_mode == "drain"),
+                    )
+                    j.savepoint_path = sp_path
+                    log.info("Job %d stopped (%s) with savepoint: %s", job_id, effective_mode, sp_path)
+                except Exception as exc:
+                    log.warning(
+                        "Savepoint stop (%s) failed for job %s (%s) — falling back to cancel",
+                        effective_mode, j.flink_job_id, exc,
+                    )
+                    try:
+                        await fc.cancel_job(j.flink_job_id)
+                    except Exception as exc2:
+                        log.warning("Fallback cancel also failed: %s", exc2)
+            else:
+                # cancel or delete — both use a hard cancel with no savepoint
+                try:
+                    await fc.cancel_job(j.flink_job_id)
+                except Exception as exc:
+                    log.warning("Cancel job %s: %s", j.flink_job_id, exc)
+
+        if effective_mode == "delete":
+            # Remove the job record from the database entirely (Doris tables kept)
+            log.info("Job %d: delete requested — removing record from database", job_id)
+            await session.delete(j)
+            await session.commit()
+            # Return a minimal stub so callers get a 200 (not a 404) on the response
+            from app.schemas import FlinkJobOut as _Out
+            from datetime import datetime as _dt
+            return _Out(
+                id=job_id, name=j.name, src_type=j.src_type, src_table=j.src_table,
+                target_table=j.target_table, target_db=j.target_db, table_type=j.table_type,
+                canvas_nodes=[], canvas_edges=[], generated_sql="",
+                flink_job_id=None, savepoint_path=None,
+                status="deleted", throughput="—", error_msg=None,
+                created_at=j.created_at, updated_at=datetime.utcnow(),
+            )
+
+        j.status = "stopped"
+        j.throughput = "—"
+        j.updated_at = datetime.utcnow()
+        await session.commit()
+        await session.refresh(j)
+        return _job_out(j)
+
+
+    # ─────────────────────────────────────────────────────────────
+    # REAL METRICS
+    # ─────────────────────────────────────────────────────────────
+
+    @router.get("/jobs/{job_id}/metrics")
+    async def get_job_metrics_endpoint(
+        job_id: int,
+        session: AsyncSession = Depends(get_session),
+    ) -> dict:
+        """
+        Return real Flink metrics for the running job:
+        records_in_per_sec, records_out_per_sec, event_delay_ms,
+        last_checkpoint_id, last_checkpoint_duration_ms, last_checkpoint_size_mb,
+        last_checkpoint_s (seconds ago), restarts, job_state, error_msg,
+        vertex_load (list of per-operator busy% from Flink REST /vertices).
+
+        All values are real — fetched from the Flink REST API.
+        Returns nulls for any metric unavailable (job not running, etc.).
+        """
+        j = await _get_or_404(session, job_id)
+        result: dict = {
+            "job_id": job_id,
+            "flink_job_id": j.flink_job_id,
+            "job_state": "UNKNOWN",
+            "records_in_per_sec": None,
+            "records_out_per_sec": None,
+            "event_delay_ms": None,
+            "last_checkpoint_id": None,
+            "last_checkpoint_duration_ms": None,
+            "last_checkpoint_size_mb": None,
+            "last_checkpoint_s": None,
+            "restarts": 0,
+            "error_msg": j.error_msg,
+            "vertex_load": [],
+        }
+
+        if not j.flink_job_id or j.flink_job_id == "unknown":
+            return result
+
+        # Job state + restarts
+        try:
+            status = await fc.get_job_status(j.flink_job_id)
+            result["job_state"] = status.get("state", "UNKNOWN")
+            result["restarts"] = status.get("tasks", {}).get("failed", 0)
+        except Exception:
+            pass
+
+        # Throughput metrics
+        try:
+            metrics = await fc.get_job_metrics(j.flink_job_id)
+            result["records_in_per_sec"]  = metrics.get("records_per_second")
+            result["records_out_per_sec"] = metrics.get("records_per_second")
+            result["last_checkpoint_duration_ms"] = metrics.get("last_checkpoint_duration_ms")
+            ckpt_size_bytes = metrics.get("last_checkpoint_size", 0)
+            if ckpt_size_bytes:
+                result["last_checkpoint_size_mb"] = round(ckpt_size_bytes / 1024 / 1024, 1)
+        except Exception:
+            pass
+
+        # Checkpoint history
+        try:
+            checkpoints = await fc.get_job_checkpoints(j.flink_job_id)
+            completed = [c for c in checkpoints if c.get("status") == "COMPLETED"]
+            if completed:
+                last = completed[-1]
+                result["last_checkpoint_id"] = last.get("id")
+                result["last_checkpoint_duration_ms"] = last.get("duration_ms")
+                ts = last.get("trigger_timestamp", 0)
+                if ts:
+                    import time
+                    result["last_checkpoint_s"] = int(time.time() - ts / 1000)
+        except Exception:
+            pass
+
+        # Per-vertex busy% — only fetched when job is RUNNING to avoid 404s
+        if result["job_state"] == "RUNNING":
+            try:
+                result["vertex_load"] = await fc.get_job_vertices(j.flink_job_id)
+            except Exception:
+                pass
+
+        return result
+
+
+    # ─────────────────────────────────────────────────────────────
+    # LOGS  (JobManager log lines filtered to this job)
+    # ─────────────────────────────────────────────────────────────
+
+    @router.get("/jobs/{job_id}/logs")
+    async def get_job_logs_endpoint(
+        job_id: int,
+        session: AsyncSession = Depends(get_session),
+    ) -> dict:
+        """
+        Return recent Flink JobManager log lines relevant to this job.
+        Lines are filtered to those containing the job's flink_job_id prefix.
+        Returns: {flink_job_id, lines: [{ts, level, logger, msg}]}
+        """
+        j = await _get_or_404(session, job_id)
+        if not j.flink_job_id or j.flink_job_id == "unknown":
+            return {"flink_job_id": j.flink_job_id, "lines": []}
+        lines = await fc.get_job_logs(j.flink_job_id)
+        return {"flink_job_id": j.flink_job_id, "lines": lines}
+
+
+    # ─────────────────────────────────────────────────────────────
+    # TASKMANAGER LOGS
+    # ─────────────────────────────────────────────────────────────
+
+    @router.get("/jobs/{job_id}/taskmanagers")
+    async def get_taskmanager_logs_endpoint(
+        job_id: int,
+        session: AsyncSession = Depends(get_session),
+    ) -> dict:
+        """
+        Return recent log lines from all TaskManagers.
+        Returns: {flink_job_id, taskmanagers: [{tm_id, raw}]}
+        """
+        j = await _get_or_404(session, job_id)
+        if not j.flink_job_id or j.flink_job_id == "unknown":
+            return {"flink_job_id": j.flink_job_id, "taskmanagers": []}
+        lines = await fc.get_taskmanager_logs(j.flink_job_id)
+        return {"flink_job_id": j.flink_job_id, "taskmanagers": lines}
+
+
+    # ─────────────────────────────────────────────────────────────
+    # EXCEPTIONS
+    # ─────────────────────────────────────────────────────────────
+
+    @router.get("/jobs/{job_id}/exceptions")
+    async def get_job_exceptions_endpoint(
+        job_id: int,
+        session: AsyncSession = Depends(get_session),
+    ) -> dict:
+        """
+        Return the exception history for this Flink job.
+        Returns: {flink_job_id, exceptions: [{exception, task, location, timestamp}]}
+        """
+        j = await _get_or_404(session, job_id)
+        if not j.flink_job_id or j.flink_job_id == "unknown":
+            return {"flink_job_id": j.flink_job_id, "exceptions": []}
+        exceptions = await fc.get_job_exceptions(j.flink_job_id)
+        return {"flink_job_id": j.flink_job_id, "exceptions": exceptions}
+
+
+    # ─────────────────────────────────────────────────────────────
+    # DELETE
+    # ─────────────────────────────────────────────────────────────
+
+    @router.delete("/jobs/{job_id}")
+    async def delete_job(
+        job_id: int,
+        session: AsyncSession = Depends(get_session),
+    ) -> dict:
+        j = await _get_or_404(session, job_id)
+        if j.status == "running" and j.flink_job_id:
+            try:
+                await fc.cancel_job(j.flink_job_id)
+            except Exception:
+                pass
+        await session.delete(j)
+        await session.commit()
+        return {"success": True, "deleted_id": job_id}
+
+
+    # ─────────────────────────────────────────────────────────────
+    # SUBMIT TO GITHUB PR
+    # ─────────────────────────────────────────────────────────────
+
+    from app import github_client as gh
+    from pydantic import BaseModel as _BM
+
+    class SubmitRequest(_BM):
+        reviewer: str = "platform-etl-admins"
+        note: str = ""
+
+    @router.post("/jobs/{job_id}/submit")
+    async def submit_job_pr(
+        job_id: int,
+        body: SubmitRequest,
+        session: AsyncSession = Depends(get_session),
+    ) -> dict:
+        """
+        Generate Flink SQL from canvas, then create a GitHub PR with:
+          pipelines/<name>.json  |  flink/sql/<name>.sql  |  deploy/<name>.yaml
+        """
+        j = await _get_or_404(session, job_id)
+        import json as _json
+
+        nodes = _json.loads(j.canvas_nodes_json or "[]")
+        edges = _json.loads(j.canvas_edges_json or "[]")
+        src_columns = _json.loads(j.src_columns_json or "[]")
+        src_pks     = _json.loads(j.src_pks_json or "[]")
+
+        # Generate SQL if not already done
+        if not j.generated_sql:
+            sql = generate_canvas_sql(
+                job_name=j.name,
+                nodes=nodes,
+                edges=edges,
+                target_table=j.target_table,
+                table_type=j.table_type,
+                src_columns=src_columns,
+                src_pks=src_pks,
+            )
+            j.generated_sql = sql
+        else:
+            sql = j.generated_sql
+
+        # Create GitHub PR
+        result = await gh.create_pipeline_pr(
+            job_name=j.name,
+            reviewer=body.reviewer,
+            nodes=nodes,
+            edges=edges,
+            generated_sql=sql,
+            note=body.note,
+        )
+
+        j.status = "in_review"
+        j.updated_at = datetime.utcnow()
+        await session.commit()
+
+        log.info("Pipeline %s submitted as PR %s", j.name, result["pr_url"])
+        return {
+            "success":    True,
+            "pr_url":     result["pr_url"],
+            "pr_number":  result["pr_number"],
+            "branch":     result["branch"],
+            "job_id":     j.id,
+            "job_name":   j.name,
+        }
+
+
+    # ─────────────────────────────────────────────────────────────
+    # SUBMIT CANVAS DIRECTLY (called from UI without a saved job ID)
+    # ─────────────────────────────────────────────────────────────
+
+    class CanvasSubmitRequest(_BM):
+        name: str
+        nodes: list = []
+        edges: list = []
+        reviewer: str = "platform-etl-admins"
+        note: str = ""
+
+    @router.post("/submit-canvas")
+    async def submit_canvas_pr(
+        body: CanvasSubmitRequest,
+        session: AsyncSession = Depends(get_session),
+    ) -> dict:
+        """
+        Accept raw canvas payload from the UI and open a GitHub PR directly.
+        Does NOT require a pre-saved FlinkJob record.
+        """
+        import json as _json
+        from app.sql_generator import generate_canvas_sql as _gen_sql
+
+        # Extract source/target info from canvas nodes
+        src_node  = next((n for n in body.nodes if n.get("type") in ("cdc-oracle","catalog","files","testdata")), None)
+        tgt_node  = next((n for n in body.nodes if n.get("type") in ("doris-upsert","doris-append")), None)
+
+        target_table = (tgt_node or {}).get("data", {}).get("table", "").split(".")[-1] or body.name
+        table_type   = "native"
+        src_columns  = []
+        src_pks      = []
+
+        if src_node:
+            tbl = (src_node.get("data") or {}).get("table", "")
+            pk  = (src_node.get("data") or {}).get("pk", "id")
+            src_pks = [pk]
+            # Build minimal column list from known PKs
+            src_columns = [{"name": pk, "type": "BIGINT"}]
+
+        # Generate Flink SQL from canvas graph
+        # Map canvas node format to sql_generator format
+        gen_nodes = []
+        for n in body.nodes:
+            t = n.get("type","")
+            d = n.get("data") or {}
+            if t in ("cdc-oracle","catalog","files","testdata"):
+                gen_nodes.append({"kind":"src","sub":"oracle" if t=="cdc-oracle" else "catalog",
+                                   "label": n.get("id","") + "\n" + (d.get("table","") or t)})
+            elif t in ("doris-upsert","doris-append"):
+                gen_nodes.append({"kind":"tgt","sub":t})
+            elif t == "filter":
+                gen_nodes.append({"kind":"trf","sub":"filter",
+                                   "label":n.get("id","") + "\n" + (d.get("condition","") or "")})
+            elif t == "rejects":
+                gen_nodes.append({"kind":"rej","sub":"rejects"})
+            else:
+                gen_nodes.append({"kind":"trf","sub":t,"label":n.get("id","")})
+
+        gen_edges = [[e.get("from",""), e.get("to","")] for e in body.edges]
+
+        sql = _gen_sql(
+            job_name=body.name,
+            nodes=gen_nodes,
+            edges=gen_edges,
+            target_table=target_table,
+            table_type=table_type,
+            src_columns=src_columns,
+            src_pks=src_pks,
+        )
+
+        # Create GitHub PR
+        result = await gh.create_pipeline_pr(
+            job_name=body.name,
+            reviewer=body.reviewer,
+            nodes=body.nodes,
+            edges=body.edges,
+            generated_sql=sql,
+            note=body.note,
+        )
+
+        # Optionally persist the job record
+        try:
+            job = FlinkJob(
+                name=body.name,
+                src_type="oracle",
+                src_table=src_node.get("data",{}).get("table","") if src_node else "",
+                target_table=target_table,
+                canvas_nodes_json=_json.dumps(body.nodes),
+                canvas_edges_json=_json.dumps(body.edges),
+                generated_sql=sql,
+                src_columns_json=_json.dumps(src_columns),
+                src_pks_json=_json.dumps(src_pks),
+                status="in_review",
+            )
+            session.add(job)
+            await session.commit()
+        except Exception as e:
+            log.warning("Could not persist job record: %s", e)
+
+        log.info("Canvas %s → PR %s", body.name, result["pr_url"])
+        return {
+            "success":   True,
+            "pr_url":    result["pr_url"],
+            "pr_number": result["pr_number"],
+            "branch":    result["branch"],
+            "job_name":  body.name,
+        }
+kind: ConfigMap
+metadata:
+  labels:
+    app: etl-api
+    component: etl-studio
+  creationTimestamp: null
+  name: etl-api-flink-etl-router
+  namespace: prod
+
+---
+
+apiVersion: v1
+data:
+  sql_generator.py: |
+    """
+    Flink SQL generator — produces correct Flink 2.0 SQL for CDC pipelines and ETL canvas jobs.
+    Covers: oracle-cdc, mongodb-cdc, postgres-cdc source connectors + Doris sink connector.
+    """
+    from __future__ import annotations
+
+    import os
+    from typing import Any
+
+    # ─── Connection parameters injected via env vars (from K8s secrets) ───────────
+    DORIS_FENODES = os.getenv("DORIS_FENODES", "stardata-fe.prod.svc.cluster.local:8030")
+    DORIS_USER = os.getenv("DORIS_USER", "root")
+    DORIS_PASS = os.getenv("DORIS_PASS", "")
+
+    ORACLE_HOST = os.getenv("ORACLE_HOST", "oracle-xe.prod.svc.cluster.local")
+    ORACLE_PORT = os.getenv("ORACLE_PORT", "1521")
+    # LogMiner requires a CDB root connection — connect to service XE (the CDB),
+    # not XEPDB1 (the PDB).  ORA-65040 fires when DBMS_LOGMNR is started from a PDB.
+    ORACLE_CDB   = os.getenv("ORACLE_CDB",  "XE")       # CDB root service name
+    ORACLE_PDB   = os.getenv("ORACLE_PDB",  "XEPDB1")   # kept for schema resolution
+    ORACLE_USER  = os.getenv("ORACLE_USER", "C##DBZUSER")
+    ORACLE_PASS  = os.getenv("ORACLE_PASS", "Priya1982")
+
+    MONGO_URI = os.getenv(
+        "MONGO_URI",
+        "mongodb://root:PLACEHOLDER@mongodb.prod.svc.cluster.local:27017/?authSource=admin&replicaSet=rs0",
+    )
+
+    PG_HOST = os.getenv("PG_HOST", "postgresql.prod.svc.cluster.local")
+    PG_PORT = os.getenv("PG_PORT", "5432")
+    PG_DB = os.getenv("PG_DB", "cache_testing")
+    PG_USER = os.getenv("PG_USER", "postgres")
+    PG_PASS = os.getenv("PG_PASS", "")
+
+
+    # ─────────────────────────────────────────────────────────────────────────────
+    # Column DDL helpers
+    # ─────────────────────────────────────────────────────────────────────────────
+
+    def _flink_type(doris_type: str) -> str:
+        """Convert a Doris column type to a Flink SQL type."""
+        t = doris_type.upper().split("(")[0].strip()
+        mapping = {
+            "INT": "INT", "INTEGER": "INT",
+            "BIGINT": "BIGINT", "LONG": "BIGINT",
+            "SMALLINT": "SMALLINT", "TINYINT": "TINYINT",
+            "FLOAT": "FLOAT", "DOUBLE": "DOUBLE",
+            "DECIMAL": "DECIMAL(18, 6)", "NUMERIC": "DECIMAL(18, 6)",
+            "VARCHAR": "STRING", "STRING": "STRING", "TEXT": "STRING",
+            "CHAR": "STRING", "CLOB": "STRING",
+            "DATE": "DATE",
+            "DATETIME": "TIMESTAMP(3)", "TIMESTAMP": "TIMESTAMP(3)",
+            "BOOLEAN": "BOOLEAN", "BOOL": "BOOLEAN",
+            "JSON": "STRING",
+        }
+        return mapping.get(t, "STRING")
+
+
+    def _columns_to_flink_ddl(columns: list[dict], primary_keys: list[str]) -> str:
+        """Build column definitions + PRIMARY KEY clause for a Flink CREATE TABLE."""
+        pk_set = {k.lower() for k in primary_keys}
+        lines: list[str] = []
+        for c in columns:
+            name = c["name"]
+            ftype = _flink_type(c.get("type", "STRING"))
+            lines.append(f"  `{name}` {ftype}")
+        pk_def = ", ".join(f"`{k}`" for k in primary_keys)
+        lines.append(f"  PRIMARY KEY ({pk_def}) NOT ENFORCED")
+        return ",\n".join(lines)
+
+
+    # ─────────────────────────────────────────────────────────────────────────────
+    # Source connector DDL
+    # ─────────────────────────────────────────────────────────────────────────────
+
+    def oracle_cdc_source_ddl(
+        table_name: str,
+        columns: list[dict],
+        primary_keys: list[str],
+        startup_mode: str = "latest-offset",
+        start_timestamp_ms: int | None = None,
+        start_scn: int | None = None,
+    ) -> str:
+        col_defs = _columns_to_flink_ddl(columns, primary_keys)
+        src_id = f"src_oracle_{table_name}"
+        # database-name must be the CDB name (XE), not the PDB (XEPDB1).
+        # Debezium LogMiner requires a CDB root connection; ORA-65040 fires otherwise.
+        # schema-name is qualified as PDB.SCHEMA so Debezium can locate the table.
+        #
+        # Schema history: SchemalessHistory extends MemoryDatabaseHistory and overrides
+        # exists()/storageExists() to always return true.  This prevents
+        # HistorizedRelationalDatabaseSchema.recover() from throwing:
+        #   DebeziumException: The db history topic or its content is fully or partially missing
+        # which fires when MemoryDatabaseHistory.exists() returns false on task restart
+        # (the per-instance map is empty; the history was populated in the prior attempt).
+        # SchemalessHistory is compiled from docker/flink-cdc/src/main/java/stardata/ and
+        # deployed as /opt/flink/lib/stardata-history.jar in the flink-cdc image.
+        # Oracle CDC SCN 0 fix is in SchemalessHistory.java (docker/flink-cdc/).
+        # The original no-op storeRecord/recoverRecords meant the high-watermark SCN
+        # written at end of snapshot was never persisted → streaming started at SCN 0.
+        # Fixed: SchemalessHistory now stores records in a thread-safe in-memory list.
+        extra_props: list[str] = []
+        if startup_mode == "timestamp" and start_timestamp_ms is not None:
+            # scan.startup.mode=timestamp requires the epoch-ms offset property.
+            extra_props.append(
+                f"  'scan.startup.timestamp-millis' = '{start_timestamp_ms}'"
+            )
+        if startup_mode == "specific-offset" and start_scn is not None:
+            # Oracle-CDC 3.x: specific-offset reads from the given SCN.
+            # scan.startup.mode=specific-offset + scan.startup.specific-offset.scn
+            extra_props.append(
+                f"  'scan.startup.specific-offset.scn' = '{start_scn}'"
+            )
+        extra_block = (",\n" + ",\n".join(extra_props)) if extra_props else ""
+        return f"""CREATE TABLE IF NOT EXISTS `{src_id}` (
+    {col_defs}
+    ) WITH (
+      'connector'          = 'oracle-cdc',
+      'hostname'           = '{ORACLE_HOST}',
+      'port'               = '{ORACLE_PORT}',
+      'username'           = '{ORACLE_USER}',
+      'password'           = '{ORACLE_PASS}',
+      'database-name'      = '{ORACLE_CDB}',
+      'debezium.database.pdb.name'                       = '{ORACLE_PDB}',
+      'schema-name'        = 'CACHE_TESTING',
+      'table-name'         = '{table_name}',
+      'scan.startup.mode'  = '{startup_mode}',
+      'debezium.log.mining.strategy'                     = 'redo_log_catalog',
+      'debezium.database.history'                        = 'stardata.SchemalessHistory',
+      'debezium.database.history.skip.unparseable.ddl'   = 'true',
+      'debezium.database.history.store.only.monitored.tables.ddl' = 'true'{extra_block}
+    );"""
+
+
+    def mongodb_cdc_source_ddl(
+        collection_name: str,
+        columns: list[dict],
+        primary_keys: list[str],
+        startup_mode: str = "initial",
+        start_timestamp_ms: int | None = None,
+        start_optime: str | None = None,
+    ) -> str:
+        col_defs = _columns_to_flink_ddl(columns, primary_keys)
+        src_id = f"src_mongo_{collection_name}"
+        extra_props: list[str] = []
+        if startup_mode == "timestamp" and start_timestamp_ms is not None:
+            # MongoDB-CDC: scan.startup.mode=timestamp reads oplog from the given
+            # epoch-second (note: seconds, not milliseconds, for mongo-cdc 3.x).
+            start_epoch_s = start_timestamp_ms // 1000
+            extra_props.append(
+                f"  'scan.startup.timestamp-millis' = '{start_timestamp_ms}'"
+            )
+        if startup_mode == "specific-offset" and start_optime is not None:
+            # MongoDB oplog position: "seconds:increment" of a BSON Timestamp.
+            # scan.startup.mode=specific-offset + scan.startup.specific-offset.file/pos
+            # For mongo-cdc we encode as the oplog timestamp string.
+            extra_props.append(
+                f"  'scan.startup.specific-offset.timestamp' = '{start_optime}'"
+            )
+        extra_block = (",\n" + ",\n".join(extra_props)) if extra_props else ""
+        return f"""CREATE TABLE IF NOT EXISTS `{src_id}` (
+    {col_defs}
+    ) WITH (
+      'connector'          = 'mongodb-cdc',
+      'hosts'              = 'mongodb.prod.svc.cluster.local:27017',
+      'username'           = 'root',
+      'password'           = '{os.getenv("MONGO_PASS", "")}',
+      'database'           = 'cache_testing',
+      'collection'         = '{collection_name}',
+      'scan.startup.mode'  = '{startup_mode}',
+      'copy.existing'      = '{str(startup_mode == "initial").lower()}'{extra_block}
+    );"""
+
+
+    def postgres_cdc_source_ddl(
+        table_name: str,
+        columns: list[dict],
+        primary_keys: list[str],
+        startup_mode: str = "initial",
+        start_timestamp_ms: int | None = None,
+        start_lsn: str | None = None,
+    ) -> str:
+        col_defs = _columns_to_flink_ddl(columns, primary_keys)
+        src_id = f"src_pg_{table_name}"
+        slot_name = f"etl_cdc_{table_name.lower()}"
+        extra_props: list[str] = []
+        if startup_mode == "timestamp" and start_timestamp_ms is not None:
+            extra_props.append(
+                f"  'scan.startup.timestamp-millis' = '{start_timestamp_ms}'"
+            )
+        if startup_mode == "specific-offset" and start_lsn is not None:
+            # postgres-cdc 3.x: specific-offset reads WAL from the given LSN.
+            extra_props.append(
+                f"  'scan.startup.specific-offset.file' = '{start_lsn}'"
+            )
+        extra_block = (",\n" + ",\n".join(extra_props)) if extra_props else ""
+        return f"""CREATE TABLE IF NOT EXISTS `{src_id}` (
+    {col_defs}
+    ) WITH (
+      'connector'              = 'postgres-cdc',
+      'hostname'               = '{PG_HOST}',
+      'port'                   = '{PG_PORT}',
+      'username'               = '{PG_USER}',
+      'password'               = '{PG_PASS}',
+      'database-name'          = '{PG_DB}',
+      'schema-name'            = 'public',
+      'table-name'             = '{table_name}',
+      'slot.name'              = '{slot_name}',
+      'scan.startup.mode'      = '{startup_mode}',
+      'decoding.plugin.name'   = 'pgoutput'{extra_block}
+    );"""
+
+
+    # ─────────────────────────────────────────────────────────────────────────────
+    # Sink connector DDL (Doris)
+    # ─────────────────────────────────────────────────────────────────────────────
+
+    def doris_sink_ddl(
+        sink_id: str,
+        target_table: str,
+        columns: list[dict],
+        primary_keys: list[str],
+        enable_delete: bool = True,
+        table_type: str = "native",
+    ) -> str:
+        col_defs = _columns_to_flink_ddl(columns, primary_keys)
+        delete_prop = "'true'" if enable_delete else "'false'"
+
+        if table_type == "iceberg":
+            # Iceberg sink via Flink Iceberg connector targeting Polaris
+            return f"""CREATE TABLE IF NOT EXISTS `{sink_id}` (
+    {col_defs}
+    ) WITH (
+      'connector'              = 'iceberg',
+      'catalog-type'           = 'rest',
+      'uri'                    = 'http://polaris-rest.prod.svc.cluster.local:8181/api/catalog',
+      'catalog-name'           = 'polaris',
+      'warehouse'              = 's3://xdatatoiceberg1/warehouse',
+      'database-name'          = 'ods_caching_iceberg',
+      'table-name'             = '{target_table}',
+      'write.format.default'   = 'parquet',
+      'write.upsert.enabled'   = 'true'
+    );"""
+        else:
+            return f"""CREATE TABLE IF NOT EXISTS `{sink_id}` (
+    {col_defs}
+    ) WITH (
+      'connector'              = 'doris',
+      'fenodes'                = '{DORIS_FENODES}',
+      'table.identifier'       = 'ODS_CACHING.{target_table}',
+      'username'               = '{DORIS_USER}',
+      'password'               = '{DORIS_PASS}',
+      'sink.properties.format' = 'json',
+      'sink.properties.read_json_by_line' = 'true',
+      'sink.enable-delete'     = {delete_prop},
+      'sink.label-prefix'      = 'etl_{target_table.lower()}',
+      'sink.buffer-flush.max-rows' = '10000',
+      'sink.buffer-flush.interval' = '5000'
+    );"""
+
+
+    def insert_into_statement(sink_id: str, src_id: str, columns: list[dict]) -> str:
+        """Generate INSERT INTO sink SELECT * FROM src."""
+        col_names = ", ".join(f"`{c['name']}`" for c in columns)
+        return f"INSERT INTO `{sink_id}`\nSELECT {col_names} FROM `{src_id}`;"
+
+
+    # ─────────────────────────────────────────────────────────────────────────────
+    # Full CDC pipeline SQL generator
+    # ─────────────────────────────────────────────────────────────────────────────
+
+    def generate_cdc_sql(
+        src_type: str,         # oracle / mongodb / postgres
+        schema: str,           # CACHE_TESTING / cache_testing
+        tables: list[str],
+        columns_map: dict[str, list[dict]],   # table -> [{name, type, ...}]
+        pk_map: dict[str, list[str]],         # table -> [pk_col, ...]
+        target_prefix: str,
+        table_type: str,       # native / iceberg
+        change_mode: str,      # upsert / append
+        startup_mode: str = "latest-offset",  # scan.startup.mode for all CDC sources in this pipeline
+    ) -> dict[str, list[str]]:
+        """
+        Generate all Flink SQL statements for a CDC pipeline.
+        Returns {"statements": [...], "table_sqls": {table: [stmts]}}
+
+        startup_mode is forwarded to every source connector as scan.startup.mode.
+        Oracle CDC valid values: initial | snapshot | latest-offset  (NOT "never").
+        postgres-cdc also accepts "never".  Default "latest-offset" = stream from
+        current log position without snapshot — safe for restarts.
+        Pass "initial" to trigger a full table snapshot first.
+        """
+        all_statements: list[str] = []
+        table_sqls: dict[str, list[str]] = {}
+
+        enable_delete = change_mode == "upsert"
+
+        # Enable checkpointing so Doris stream load commits periodically.
+        # Without this, Doris buffers rows in memory but never commits them to storage.
+        all_statements.append("SET 'execution.checkpointing.interval' = '5s';")
+
+        for table in tables:
+            cols = columns_map.get(table, [])
+            pks = pk_map.get(table, [cols[0]["name"]] if cols else ["id"])
+            target_tbl = f"{target_prefix}{table.lower()}"
+            sink_id = f"sink_{target_tbl}"
+
+            # Source DDL
+            if src_type == "oracle":
+                src_id = f"src_oracle_{table}"
+                src_ddl = oracle_cdc_source_ddl(table, cols, pks, startup_mode=startup_mode)
+            elif src_type == "mongodb":
+                src_id = f"src_mongo_{table}"
+                src_ddl = mongodb_cdc_source_ddl(table, cols, pks, startup_mode=startup_mode)
+            else:  # postgres
+                src_id = f"src_pg_{table}"
+                src_ddl = postgres_cdc_source_ddl(table, cols, pks, startup_mode=startup_mode)
+
+            # Sink DDL
+            sink_ddl = doris_sink_ddl(sink_id, target_tbl, cols, pks, enable_delete, table_type)
+
+            # INSERT
+            insert = insert_into_statement(sink_id, src_id, cols)
+
+            stmts = [src_ddl, sink_ddl, insert]
+            all_statements.extend(stmts)
+            table_sqls[table] = stmts
+
+        return {"statements": all_statements, "table_sqls": table_sqls}
+
+
+    # ─────────────────────────────────────────────────────────────────────────────
+    # Flink ETL canvas SQL generator
+    # ─────────────────────────────────────────────────────────────────────────────
+
+    def _node_source_ddl(
+        node: dict,
+        columns: list[dict],
+        pks: list[str],
+        startup_mode: str = "never",
+        start_timestamp_ms: int | None = None,
+        start_log_position: str | None = None,
+    ) -> tuple[str, str]:
+        """Generate source DDL for a canvas source node. Returns (src_id, ddl)."""
+        sub = node.get("sub", "oracle")
+        label_parts = (node.get("label") or "").split("\n")
+        table_name = label_parts[1].strip() if len(label_parts) > 1 else "unknown"
+
+        if sub == "oracle":
+            src_id = f"src_oracle_{table_name}"
+            scn = int(start_log_position) if startup_mode == "specific-offset" and start_log_position else None
+            ddl = oracle_cdc_source_ddl(
+                table_name, columns, pks,
+                startup_mode=startup_mode,
+                start_timestamp_ms=start_timestamp_ms,
+                start_scn=scn,
+            )
+        elif sub == "mongodb":
+            src_id = f"src_mongo_{table_name}"
+            ddl = mongodb_cdc_source_ddl(
+                table_name, columns, pks,
+                startup_mode=startup_mode,
+                start_timestamp_ms=start_timestamp_ms,
+                start_optime=start_log_position if startup_mode == "specific-offset" else None,
+            )
+        elif sub == "postgres":
+            src_id = f"src_pg_{table_name}"
+            ddl = postgres_cdc_source_ddl(
+                table_name, columns, pks,
+                startup_mode=startup_mode,
+                start_timestamp_ms=start_timestamp_ms,
+                start_lsn=start_log_position if startup_mode == "specific-offset" else None,
+            )
+        else:
+            src_id = f"src_catalog_{table_name}"
+            ddl = f"-- Catalog source: {table_name} (configure manually)\n"
+        return src_id, ddl
+
+
+    def generate_canvas_sql(
+        job_name: str,
+        nodes: list[dict],
+        edges: list[list[str]],
+        target_table: str,
+        table_type: str,
+        src_columns: list[dict],
+        src_pks: list[str],
+        startup_mode: str = "never",
+        start_timestamp_ms: int | None = None,
+        start_log_position: str | None = None,
+    ) -> str:
+        """
+        Generate Flink SQL from canvas node graph.
+        Handles: source, filter, map, join, window, dedup, quality, target, rejects.
+        Returns complete SQL string.
+        """
+        src_nodes = [n for n in nodes if n.get("kind") == "src"]
+        trf_nodes = [n for n in nodes if n.get("kind") == "trf"]
+        tgt_nodes = [n for n in nodes if n.get("kind") == "tgt"]
+        rej_nodes = [n for n in nodes if n.get("kind") == "rej"]
+
+        lines: list[str] = [
+            f"-- Flink ETL Job: {job_name}",
+            "-- Auto-generated by StarData ETL API",
+            "",
+            # Checkpointing must be enabled explicitly — without it the interval is
+            # Long.MAX_VALUE and the Doris stream-load sink never commits.
+            "SET 'execution.checkpointing.interval' = '5s';",
+            "SET 'execution.checkpointing.mode' = 'AT_LEAST_ONCE';",
+            "",
+        ]
+
+        # 1. Source DDL
+        src_ids: list[str] = []
+        for sn in src_nodes:
+            src_id, ddl = _node_source_ddl(
+                sn, src_columns, src_pks,
+                startup_mode=startup_mode,
+                start_timestamp_ms=start_timestamp_ms,
+                start_log_position=start_log_position,
+            )
+            lines.append(ddl)
+            lines.append("")
+            src_ids.append(src_id)
+
+        if not src_ids:
+            lines.append("-- ERROR: No source nodes found in canvas")
+            return "\n".join(lines)
+
+        primary_src = src_ids[0]
+        cols = src_columns
+
+        # 2. Sink DDL
+        sink_id = f"sink_{target_table}"
+        if tgt_nodes:
+            lines.append(doris_sink_ddl(sink_id, target_table, cols, src_pks, True, table_type))
+            lines.append("")
+
+        # Rejects sink DDL
+        rej_sink_id = f"sink_{target_table}_rejects"
+        if rej_nodes:
+            rej_cols = cols + [{"name": "_reject_reason", "type": "STRING"}]
+            lines.append(doris_sink_ddl(rej_sink_id, f"{target_table}_rejects", rej_cols, src_pks, False, "native"))
+            lines.append("")
+
+        # 3. Build SELECT with transforms
+        select_expr = ", ".join(f"`{c['name']}`" for c in cols)
+        where_clauses: list[str] = []
+        computed_cols: list[str] = []
+        has_window = False
+        has_dedup = False
+        quality_rule: str = ""
+
+        for tn in trf_nodes:
+            sub = tn.get("sub", "")
+            label = tn.get("label", "")
+            label_lines = label.split("\n")
+            condition = label_lines[1].strip() if len(label_lines) > 1 else ""
+
+            if sub == "filter" and condition:
+                where_clauses.append(condition)
+            elif sub == "map" and condition:
+                computed_cols.append(f"{condition} AS computed_col")
+            elif sub == "join":
+                # Lookup join placeholder
+                lines.append(f"-- Lookup join: configure dimension table manually")
+                lines.append(f"-- CREATE TABLE dim_table (...) WITH ('connector'='jdbc', ...);")
+                lines.append("")
+            elif sub == "window":
+                has_window = True
+                window_size = condition or "1 MINUTE"
+                lines.append(f"-- Window aggregate over {window_size}")
+            elif sub == "dedup":
+                has_dedup = True
+            elif sub == "quality":
+                quality_rule = condition or "1=1"
+
+        # Build final SELECT
+        if computed_cols:
+            select_expr += ", " + ", ".join(computed_cols)
+
+        where_str = ""
+        if where_clauses:
+            where_str = "\nWHERE " + "\n  AND ".join(where_clauses)
+
+        if has_dedup:
+            lines.append(f"-- Deduplication using ROW_NUMBER")
+            lines.append(f"INSERT INTO `{sink_id}`")
+            lines.append(f"SELECT {select_expr}")
+            lines.append(f"FROM (")
+            lines.append(f"  SELECT {select_expr},")
+            lines.append(f"    ROW_NUMBER() OVER (PARTITION BY `{src_pks[0] if src_pks else 'id'}` ORDER BY PROCTIME() DESC) AS rn")
+            lines.append(f"  FROM `{primary_src}`{where_str}")
+            lines.append(f") WHERE rn = 1;")
+        elif has_window:
+            pk_col = src_pks[0] if src_pks else "id"
+            lines.append(f"INSERT INTO `{sink_id}`")
+            lines.append(f"SELECT {pk_col}, COUNT(*) AS event_count, TUMBLE_END(proc_time, INTERVAL '1' MINUTE) AS window_end")
+            lines.append(f"FROM TABLE(TUMBLE(TABLE `{primary_src}`, DESCRIPTOR(proc_time), INTERVAL '1' MINUTE)){where_str}")
+            lines.append(f"GROUP BY {pk_col}, TUMBLE(proc_time, INTERVAL '1' MINUTE);")
+        else:
+            lines.append(f"INSERT INTO `{sink_id}`")
+            lines.append(f"SELECT {select_expr}")
+            lines.append(f"FROM `{primary_src}`{where_str};")
+
+        # Quality rejects
+        if rej_nodes and quality_rule:
+            lines.append("")
+            lines.append(f"-- Quality rejects: rows failing rule '{quality_rule}'")
+            lines.append(f"INSERT INTO `{rej_sink_id}`")
+            lines.append(f"SELECT {select_expr}, '{quality_rule}' AS _reject_reason")
+            lines.append(f"FROM `{primary_src}`")
+            lines.append(f"WHERE NOT ({quality_rule});")
+
+        return "\n".join(lines)
+kind: ConfigMap
+metadata:
+  labels:
+    app: etl-api
+    component: etl-studio
+  creationTimestamp: null
+  name: etl-api-sql-generator
+  namespace: prod
+
+---
+
+apiVersion: v1
+data:
+  schemas.py: |
+    """Pydantic request/response schemas for all ETL API endpoints."""
+    from __future__ import annotations
+
+    from datetime import datetime
+    from typing import Any
+
+    from pydantic import BaseModel, Field
+
+
+    # ─────────────────────────────────────────────────────────────
+    # Shared / common
+    # ─────────────────────────────────────────────────────────────
+
+    class ColumnInfo(BaseModel):
+        name: str
+        type: str = "STRING"
+        nullable: bool = True
+        key: bool = False
+        comment: str = ""
+
+
+    class APIResponse(BaseModel):
+        success: bool
+        data: Any = None
+        error: str | None = None
+
+
+    # ─────────────────────────────────────────────────────────────
+    # CDC schemas
+    # ─────────────────────────────────────────────────────────────
+
+    class CdcPipelineCreate(BaseModel):
+        name: str = Field(..., min_length=1, max_length=256)
+        src_type: str = Field(..., pattern="^(oracle|mongodb|postgres)$")
+        tables: list[str] = Field(..., min_length=1)
+        target_db: str = "ODS_CACHING"
+        prefix: str = ""
+        table_type: str = Field(default="native", pattern="^(native|iceberg)$")
+        change_mode: str = Field(default="upsert", pattern="^(upsert|append)$")
+
+        model_config = {"json_schema_extra": {
+            "example": {
+                "name": "oracle_cache_cdc",
+                "src_type": "oracle",
+                "tables": ["CUSTOMERS", "ORDERS", "PRODUCTS"],
+                "prefix": "ods_oracle_",
+                "table_type": "native",
+                "change_mode": "upsert",
+            }
+        }}
+
+
+    class CdcPipelineOut(BaseModel):
+        id: int
+        name: str
+        src_type: str
+        schema_name: str
+        tables: list[str]
+        target_db: str
+        prefix: str
+        table_type: str
+        change_mode: str
+        generated_sql: str
+        flink_job_ids: list[str]
+        status: str
+        error_msg: str | None
+        created_at: datetime
+        updated_at: datetime
+
+        model_config = {"from_attributes": True}
+
+
+    class CdcStatusOut(BaseModel):
+        pipeline_id: int
+        pipeline_name: str
+        status: str
+        flink_job_ids: list[str]
+        job_states: list[dict]
+        metrics: dict
+        checkpoints: list[dict]
+
+
+    # ─────────────────────────────────────────────────────────────
+    # Flink ETL schemas
+    # ─────────────────────────────────────────────────────────────
+
+    class CanvasNode(BaseModel):
+        id: str
+        kind: str    # src / trf / tgt / rej
+        sub: str     # oracle / mongodb / postgres / filter / map / join / window / dedup / quality / doris / rejects
+        label: str = ""
+        x: float = 0
+        y: float = 0
+
+
+    class FlinkJobCreate(BaseModel):
+        name: str = Field(..., min_length=1, max_length=256)
+        src_type: str = Field(..., pattern="^(oracle|mongodb|postgres)$")
+        src_table: str
+        target_table: str
+        target_db: str = "ODS_CACHING"
+        table_type: str = Field(default="native", pattern="^(native|iceberg)$")
+        canvas_nodes: list[CanvasNode] = []
+        canvas_edges: list[list[str]] = []
+
+
+    class FlinkJobUpdate(BaseModel):
+        canvas_nodes: list[CanvasNode] | None = None
+        canvas_edges: list[list[str]] | None = None
+        table_type: str | None = None
+        target_table: str | None = None
+
+
+    class FlinkJobStart(BaseModel):
+        startup_mode: str = Field(
+            default="resume",
+            description=(
+                "resume          — restore from last savepoint (default)\n"
+                "snapshot        — full snapshot then stream (drops+recreates Doris table)\n"
+                "never           — stream from current log position only\n"
+                "timestamp       — stream from a specific wall-clock time\n"
+                "specific-offset — stream from a specific log position (SCN / LSN / binlog)\n"
+            ),
+        )
+        savepoint_path: str | None = None   # explicit savepoint override
+        # For startup_mode=timestamp: wall-clock time to start reading CDC logs from.
+        # ISO-8601 string (e.g. "2026-11-29T09:30:00") or Unix epoch milliseconds as string.
+        start_timestamp: str | None = None
+        # For startup_mode=specific-offset: DB-native log position identifier.
+        # Oracle: "SCN:1234567"
+        # PostgreSQL: "LSN:0/1A2B3C4"
+        # MongoDB: "OPTIME:1234567890:1" (seconds:increment of BSON Timestamp)
+        # MySQL/Binlog: "FILE:mysql-bin.000001:4"
+        log_position: str | None = None
+
+
+    class FlinkJobStop(BaseModel):
+        # stop_mode selects the stop behaviour:
+        #   "savepoint"        — STOP WITH SAVEPOINT; resumes with zero data loss (default)
+        #   "drain"            — STOP WITH SAVEPOINT + drain; flushes open windows/timers
+        #                        then takes a final savepoint. All data written to Doris
+        #                        before the job exits.
+        #   "cancel"           — hard PATCH /jobs/{id}?mode=cancel; no savepoint saved
+        #   "delete"           — cancel then DELETE the job record from the database
+        stop_mode: str = Field(
+            default="savepoint",
+            description="savepoint | drain | cancel | delete",
+        )
+        # Legacy field — kept for backward compatibility with older UI versions.
+        # If stop_mode is not given, with_savepoint=True maps to "savepoint" and
+        # with_savepoint=False maps to "cancel".
+        with_savepoint: bool = True
+
+
+    class FlinkJobOut(BaseModel):
+        id: int
+        name: str
+        src_type: str
+        src_table: str
+        target_table: str
+        target_db: str
+        table_type: str
+        canvas_nodes: list[dict]
+        canvas_edges: list[list[str]]
+        generated_sql: str
+        flink_job_id: str | None
+        savepoint_path: str | None
+        status: str
+        throughput: str
+        error_msg: str | None
+        created_at: datetime
+        updated_at: datetime
+        src_pks: list[str] = []
+
+        model_config = {"from_attributes": True}
+
+
+    # ─────────────────────────────────────────────────────────────
+    # SQLMesh schemas
+    # ─────────────────────────────────────────────────────────────
+
+    class SqlmeshModelCreate(BaseModel):
+        name: str = Field(..., min_length=1, max_length=256)
+        src_type: str = Field(..., pattern="^(oracle|mongodb|postgres)$")
+        src_tables: list[str] = Field(..., min_length=1)
+        kind: str = Field(default="INCREMENTAL_BY_TIME_RANGE")
+        cron: str = "@daily"
+        time_col: str = ""
+        unique_key: str = ""
+        grain: str = ""
+        target_table: str
+        table_type: str = Field(default="native", pattern="^(native|iceberg)$")
+        sql_body: str = Field(..., min_length=10)
+
+        model_config = {"json_schema_extra": {
+            "example": {
+                "name": "ods_oracle_orders",
+                "src_type": "oracle",
+                "src_tables": ["ORDERS"],
+                "kind": "INCREMENTAL_BY_TIME_RANGE",
+                "cron": "@daily",
+                "time_col": "created_at",
+                "grain": "id, created_at",
+                "target_table": "ods_oracle_orders",
+                "table_type": "native",
+                "sql_body": "SELECT id, customer_id, total_amount, status, created_at FROM oracle_cache_testing.CACHE_TESTING.ORDERS WHERE created_at BETWEEN @start_dt AND @end_dt",
+            }
+        }}
+
+
+    class SqlmeshModelUpdate(BaseModel):
+        sql_body: str | None = None
+        kind: str | None = None
+        cron: str | None = None
+        time_col: str | None = None
+        unique_key: str | None = None
+        grain: str | None = None
+        table_type: str | None = None
+
+
+    class SqlmeshModelOut(BaseModel):
+        id: int
+        name: str
+        src_type: str
+        src_tables: list[str]
+        kind: str
+        cron: str
+        time_col: str
+        grain: str
+        target_table: str
+        table_type: str
+        sql_body: str
+        sql_file_path: str
+        env: str
+        status: str
+        last_run: str
+        error_msg: str | None
+        created_at: datetime
+        updated_at: datetime
+
+        model_config = {"from_attributes": True}
+
+
+    class PlanRequest(BaseModel):
+        env: str = "dev"
+        start: str | None = None
+
+
+    class ApplyRequest(BaseModel):
+        env: str = "dev"
+        start: str | None = None
+
+
+    class RunRequest(BaseModel):
+        env: str = "prod"
+
+
+    class BackfillRequest(BaseModel):
+        start: str    # YYYY-MM-DD
+        end: str      # YYYY-MM-DD
+        env: str = "prod"
+
+
+    class PlanResult(BaseModel):
+        success: bool
+        added: list[str]
+        modified: list[str]
+        backfill_intervals: list[str]
+        summary: str
+        raw_output: str
+        stderr: str
+
+
+    class RunHistoryOut(BaseModel):
+        id: int
+        model_name: str
+        model_type: str
+        env: str
+        kind: str
+        interval_start: str | None
+        interval_end: str | None
+        rows_processed: int
+        status: str
+        error_msg: str | None
+        started_at: datetime
+        finished_at: datetime | None
+
+        model_config = {"from_attributes": True}
+
+
+    class AuditResultOut(BaseModel):
+        id: int
+        audit_name: str
+        columns_checked: str
+        result_status: str
+        failing_rows: int
+        detail: str | None
+        ran_at: datetime
+
+        model_config = {"from_attributes": True}
+
+
+    # ─────────────────────────────────────────────────────────────
+    # Introspection schemas
+    # ─────────────────────────────────────────────────────────────
+
+    class SourceInfo(BaseModel):
+        id: str
+        name: str
+        catalog: str
+        schema: str
+        kind: str
+        status: str = "unknown"
+
+
+    class TableInfo(BaseModel):
+        name: str
+        source: str
+        schema: str
+
+
+    class ColumnInfoOut(BaseModel):
+        name: str
+        type: str
+        nullable: bool
+        key: bool
+        comment: str
+kind: ConfigMap
+metadata:
+  labels:
+    app: etl-api
+    component: etl-studio
+  creationTimestamp: null
+  name: etl-api-schemas
+  namespace: prod

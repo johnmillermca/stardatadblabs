@@ -3614,7 +3614,7 @@ function loadJobFromApi(jobId){
       var jobs = getSubmittedJobs();
       var exists = jobs.some(function(x){ return x.name===j.name; });
       if(!exists){ jobs.unshift({name:j.name, api_id:j.id, savepoint_path:j.savepoint_path||null, state:j.status, nodes:nodes, edges:edges, nodeSeq:{}}); }
-      else { jobs.forEach(function(x){ if(x.name===j.name){ x.api_id=j.id; x.state=j.status; } }); }
+      else { jobs.forEach(function(x){ if(x.name===j.name){ x.api_id=j.id; x.state=j.status; x.nodes=nodes; x.edges=edges; x.savepoint_path=j.savepoint_path||null; } }); }
       try{ localStorage.setItem(LS_SUBMITTED, JSON.stringify(jobs.slice(0,50))); } catch(e){}
 
       resetMonLoad();

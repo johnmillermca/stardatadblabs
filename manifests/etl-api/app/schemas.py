@@ -170,6 +170,7 @@ class FlinkJobOut(BaseModel):
     error_msg: str | None
     created_at: datetime
     updated_at: datetime
+    src_pks: list[str] = []
 
     model_config = {"from_attributes": True}
 
