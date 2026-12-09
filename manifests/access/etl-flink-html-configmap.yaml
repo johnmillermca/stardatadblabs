@@ -265,21 +265,22 @@ data:
     60 s</option><option>First 100 rows</option></select>\n        </div>\n        <button
     class=\"btn pri\" onclick=\"startPreviewFull()\">Run preview</button>\n        <button
     class=\"btn\" id=\"stop-prev-full\" onclick=\"stopPreviewFull()\" style=\"display:none\">Stop</button>\n
+    \       <span id=\"prev-status-full\" style=\"font-size:12px;color:var(--mute);margin-left:4px\"></span>\n
     \     </div>\n      <div style=\"overflow-x:auto\">\n        <table class=\"prev-table\">\n
     \         <thead id=\"prev-full-head\"><tr><th>ORDER_ID</th><th>CUSTOMER_ID</th><th>STATUS</th><th>TOTAL_AMOUNT</th><th>ORDER_DATE</th></tr></thead>\n
     \         <tbody id=\"prev-full-body\">\n            <tr><td colspan=\"5\" style=\"color:var(--mute);text-align:center;padding:20px\">Press
     Run preview to start streaming rows.</td></tr>\n          </tbody>\n        </table>\n
-    \     </div>\n      <div class=\"note-box\" style=\"margin-top:10px\">Preview
-    runs the job up to the chosen block without writing to Doris. CDC sources in preview
-    never read from the beginning of the log.</div>\n    </div>\n  </div>\n</div>\n\n<!--
-    ═══ PAGE 11: SUBMIT ═══ -->\n<!-- ═══ PAGE 12: START ═══ -->\n<div class=\"spage\"
-    id=\"p-start\">\n  <h1>Start (first time)</h1>\n  <p class=\"lead\">Choose where
-    each CDC source starts reading. This can be overridden every time you start.</p>\n
-    \ <div class=\"win\" style=\"max-width:580px\">\n    <div class=\"wbar\">\n      <span
-    class=\"nm\" id=\"start-nm\">Start orders_pipeline</span>\n      <span class=\"etl-badge\">Flink
-    ETL</span>\n      <span class=\"chip approved\" id=\"start-chip\">Approved</span>\n
-    \     <span class=\"sp\"></span>\n      <span onclick=\"showPage('monitor')\"
-    style=\"cursor:pointer;color:var(--mute);font-size:18px;line-height:1\">✕</span>\n
+    \     </div>\n      <div class=\"note-box\" style=\"margin-top:10px\">Streams
+    real rows directly from Oracle, MongoDB, or PostgreSQL via the Doris external
+    catalog — no Flink job is started, nothing is written to Doris.</div>\n    </div>\n
+    \ </div>\n</div>\n\n<!-- ═══ PAGE 11: SUBMIT ═══ -->\n<!-- ═══ PAGE 12: START
+    ═══ -->\n<div class=\"spage\" id=\"p-start\">\n  <h1>Start (first time)</h1>\n
+    \ <p class=\"lead\">Choose where each CDC source starts reading. This can be overridden
+    every time you start.</p>\n  <div class=\"win\" style=\"max-width:580px\">\n    <div
+    class=\"wbar\">\n      <span class=\"nm\" id=\"start-nm\">Start orders_pipeline</span>\n
+    \     <span class=\"etl-badge\">Flink ETL</span>\n      <span class=\"chip approved\"
+    id=\"start-chip\">Approved</span>\n      <span class=\"sp\"></span>\n      <span
+    onclick=\"showPage('monitor')\" style=\"cursor:pointer;color:var(--mute);font-size:18px;line-height:1\">✕</span>\n
     \   </div>\n    <div style=\"padding:16px;display:flex;flex-direction:column;gap:12px\">\n
     \     <div class=\"f\">\n        <label>Sources start</label>\n        <div class=\"rc-wrap\"
     id=\"start-rc\">\n          <div class=\"rc-opt on\" onclick=\"selectRc('start-rc',this)\">\n
@@ -1377,37 +1378,88 @@ data:
     '+errs+' error(s)':'Validation complete — ✓ all checks passed');\n    if(!errs)
     document.getElementById('submit-btn').disabled=false;\n  });\n}\n\n// ═══════════════════════════════════════════════════════════════\n//
     PREVIEW (pages 10 + bottom tab)\n// ═══════════════════════════════════════════════════════════════\nvar
-    _prevInt=null, _prevIntFull=null;\nfunction fillPreviewBlocks(){\n  var sel=document.getElementById('prev-block-full');
-    if(!sel) return;\n  sel.innerHTML=nodes.map(function(n){return '<option value=\"'+n.id+'\">'+n.id+'</option>';}).join('');\n}\nfunction
+    _prevInt=null, _prevIntFull=null;\n// ═══════════════════════════════════════════════════════════════\n//
+    REAL PREVIEW — streams live rows from Oracle/MongoDB/PostgreSQL\n// via GET /api/etl/flink/preview
+    (Server-Sent Events)\n// ═══════════════════════════════════════════════════════════════\n\nvar
+    _prevEsFull = null;   // EventSource for full preview page\nvar _prevEsBot  =
+    null;   // EventSource for bottom-panel preview tab\n\n// Return the source CDC
+    node for a given canvas node id,\n// walking upstream until we find a cdc-oracle/catalog
+    node.\nfunction _srcNodeFor(nodeId){\n  var n = nodes.find(function(x){ return
+    x.id===nodeId; });\n  if(!n) return null;\n  if(n.type==='cdc-oracle'||n.type==='catalog')
+    return n;\n  // Walk upstream edges\n  var upstream = edges\n    .filter(function(e){
+    return e.to===n.id; })\n    .map(function(e){ return nodes.find(function(x){ return
+    x.id===e.from; }); })\n    .filter(Boolean);\n  for(var i=0;i<upstream.length;i++){\n
+    \   var found = _srcNodeFor(upstream[i].id);\n    if(found) return found;\n  }\n
+    \ return null;\n}\n\n// Map UI dbtype label → API source key\nfunction _srcKey(dbtype){\n
+    \ var m = {'Oracle':'oracle','oracle':'oracle','MongoDB':'mongodb','mongodb':'mongodb',\n
+    \          'PostgreSQL':'postgres','postgres':'postgres','postgresql':'postgres'};\n
+    \ return m[dbtype] || 'oracle';\n}\n\n// Render column headers from an array of
+    column name strings\nfunction _renderPreviewHead(headId, cols){\n  var el = document.getElementById(headId);
+    if(!el) return;\n  el.innerHTML = '<tr>' + cols.map(function(c){ return '<th>'+c+'</th>';
+    }).join('') + '</tr>';\n}\n\n// Prepend a row to a preview tbody (max 50 rows
+    shown at once)\nfunction _prependPreviewRow(tbodyId, vals){\n  var tbody = document.getElementById(tbodyId);
+    if(!tbody) return;\n  var tr = document.createElement('tr');\n  tr.innerHTML =
+    vals.map(function(v){\n    return '<td>'+(v===null||v===undefined?'<span style=\"color:var(--faint)\">NULL</span>':\n
+    \     String(v).length>60?String(v).slice(0,57)+'…':v)+'</td>';\n  }).join('');\n
+    \ tbody.insertBefore(tr, tbody.firstChild);\n  while(tbody.rows.length > 50) tbody.deleteRow(tbody.rows.length-1);\n}\n\n//
+    Core: open an SSE connection and stream rows into the given tbody/thead\nfunction
+    _startPreviewStream(headId, tbodyId, statusId, nodeId, windowVal){\n  // Resolve
+    source node\n  var srcNode = _srcNodeFor(nodeId) || nodes.find(function(n){\n
+    \   return n.type==='cdc-oracle'||n.type==='catalog';\n  });\n\n  if(!srcNode){\n
+    \   document.getElementById(tbodyId).innerHTML =\n      '<tr><td style=\"color:var(--err);padding:12px\">No
+    CDC source block found on canvas.</td></tr>';\n    return null;\n  }\n\n  var
+    dbtype = (srcNode.data&&srcNode.data.dbtype) || 'Oracle';\n  var table  = (srcNode.data&&srcNode.data.table)
+    \ || '';\n  if(!table){\n    document.getElementById(tbodyId).innerHTML =\n      '<tr><td
+    style=\"color:var(--err);padding:12px\">Source block has no table selected.</td></tr>';\n
+    \   return null;\n  }\n\n  var source  = _srcKey(dbtype);\n  var limit   = 50;\n
+    \ var url = '/api/etl/flink/preview?source='+encodeURIComponent(source)\n           +'&table='+encodeURIComponent(table)\n
+    \          +'&limit='+limit\n           +'&window='+encodeURIComponent(windowVal||'30s');\n\n
+    \ // Show connecting state\n  document.getElementById(tbodyId).innerHTML =\n    '<tr><td
+    colspan=\"99\" style=\"color:var(--mute);padding:12px;font-size:13px\">'\n    +'⏳
+    Connecting to '+source+'.'+table+'…</td></tr>';\n\n  var statusEl = statusId ?
+    document.getElementById(statusId) : null;\n  if(statusEl) statusEl.textContent
+    = 'Connecting…';\n\n  var es = new EventSource(url);\n  var colsReceived = false;\n\n
+    \ es.onmessage = function(evt){\n    var msg;\n    try { msg = JSON.parse(evt.data);
+    } catch(e){ return; }\n\n    if(msg.error){\n      document.getElementById(tbodyId).innerHTML
+    =\n        '<tr><td style=\"color:var(--err);padding:12px\">⚠ '+msg.error+'</td></tr>';\n
+    \     es.close();\n      if(statusEl) statusEl.textContent = 'Error';\n      return;\n
+    \   }\n\n    if(msg.cols && !colsReceived){\n      colsReceived = true;\n      _renderPreviewHead(headId,
+    msg.cols);\n      document.getElementById(tbodyId).innerHTML = '';\n      if(statusEl)
+    statusEl.textContent = 'Streaming from '+table;\n    }\n\n    if(msg.rows && msg.rows.length){\n
+    \     if(!colsReceived && msg.meta){\n        colsReceived = true;\n        _renderPreviewHead(headId,
+    msg.meta);\n        document.getElementById(tbodyId).innerHTML = '';\n      }\n
+    \     msg.rows.forEach(function(row){ _prependPreviewRow(tbodyId, row); });\n
+    \     if(statusEl) statusEl.textContent = 'Live · '+msg.rows.length+' new rows';\n
+    \   }\n\n    if(msg.done){\n      es.close();\n      var info = msg.total_seen
+    !== undefined ? ' ('+msg.total_seen+' rows seen)' : '';\n      if(statusEl) statusEl.textContent
+    = 'Complete'+info;\n      toast('Preview complete'+info);\n    }\n  };\n\n  es.onerror
+    = function(){\n    // Connection closed by server (normal after stream ends) or
+    network error\n    if(es.readyState === EventSource.CLOSED) return;\n    es.close();\n
+    \   if(statusEl) statusEl.textContent = 'Disconnected';\n  };\n\n  return es;\n}\n\nfunction
+    fillPreviewBlocks(){\n  var sel=document.getElementById('prev-block-full'); if(!sel)
+    return;\n  sel.innerHTML=nodes.map(function(n){return '<option value=\"'+n.id+'\">'+n.id+'</option>';}).join('');\n}\nfunction
     fillPreviewBlocksBot(){\n  var sel=document.getElementById('prev-block-sel');
-    if(!sel) return;\n  sel.innerHTML=nodes.map(function(n){return '<option value=\"'+n.id+'\">'+n.id+'</option>';}).join('');\n
-    \ updatePreviewHeader(sel.value, 'prev-bot-head');\n}\nfunction updatePreviewHeader(nodeId,
-    headId){\n  var n=nodes.find(function(x){return x.id===nodeId;}); if(!n) return;\n
-    \ var cols=getNodeCols(n);\n  var el=document.getElementById(headId); if(!el)
-    return;\n  el.innerHTML='<tr>'+cols.slice(0,6).map(function(c){return '<th>'+c.split('
-    ')[0]+'</th>';}).join('')+'</tr>';\n}\nfunction startPreviewFull(){\n  fillPreviewBlocks();\n
-    \ var selEl=document.getElementById('prev-block-full');\n  var nodeId=selEl?selEl.value:'';\n
-    \ updatePreviewHeader(nodeId,'prev-full-head');\n  document.getElementById('stop-prev-full').style.display='inline-flex';\n
-    \ document.getElementById('prev-full-body').innerHTML='';\n  _prevIntFull=setInterval(function(){streamPreviewRow('prev-full-body',nodeId);},900);\n
-    \ toast('Preview running…');\n}\nfunction stopPreviewFull(){clearInterval(_prevIntFull);
-    document.getElementById('stop-prev-full').style.display='none'; toast('Preview
-    stopped');}\nfunction startPreviewBot(){\n  var selEl=document.getElementById('prev-block-sel');\n
-    \ var nodeId=selEl?selEl.value:'';\n  updatePreviewHeader(nodeId,'prev-bot-head');\n
-    \ document.getElementById('stop-prev-bot').style.display='inline-flex';\n  document.getElementById('prev-bot-body').innerHTML='';\n
-    \ _prevInt=setInterval(function(){streamPreviewRow('prev-bot-body',nodeId);},1100);\n
-    \ toast('Preview running…');\n}\nfunction stopPreviewBot(){clearInterval(_prevInt);
-    document.getElementById('stop-prev-bot').style.display='none'; toast('Preview
-    stopped');}\nfunction streamPreviewRow(tbodyId, nodeId){\n  var tbody=document.getElementById(tbodyId);
-    if(!tbody) return;\n  var n=nodes.find(function(x){return x.id===nodeId;});\n
-    \ var cols=n?getNodeCols(n):COLS.ORDERS;\n  var vals=cols.slice(0,6).map(function(c){\n
-    \   var t=c.split(' ').slice(1).join(' ').toUpperCase();\n    if(t.includes('BIGINT')||t.includes('INT'))
-    return Math.floor(Math.random()*10000);\n    if(t.includes('DECIMAL')) return
-    (Math.random()*1000).toFixed(2);\n    if(t.includes('VARCHAR')) return ['PENDING','SHIPPED','DELIVERED','US','UK','NEW
-    YORK'][Math.floor(Math.random()*6)];\n    if(t.includes('TIMESTAMP')) return new
-    Date().toISOString().replace('T',' ').substring(0,19);\n    return '-';\n  });\n
-    \ var tr=document.createElement('tr');\n  tr.innerHTML=vals.map(function(v){return
-    '<td>'+v+'</td>';}).join('');\n  tbody.insertBefore(tr,tbody.firstChild);\n  while(tbody.rows.length>8)
-    tbody.deleteRow(tbody.rows.length-1);\n}\n\n// ═══════════════════════════════════════════════════════════════\n//
+    if(!sel) return;\n  sel.innerHTML=nodes.map(function(n){return '<option value=\"'+n.id+'\">'+n.id+'</option>';}).join('');\n}\n\nfunction
+    startPreviewFull(){\n  fillPreviewBlocks();\n  if(_prevEsFull){ _prevEsFull.close();
+    _prevEsFull=null; }\n  var selEl   = document.getElementById('prev-block-full');\n
+    \ var readSel = document.getElementById('prev-read-full');\n  var nodeId  = selEl
+    ? selEl.value : '';\n  var windowV = readSel ? (\n    readSel.value==='Latest
+    60 s' ? '60s' :\n    readSel.value==='First 100 rows' ? '100rows' : '30s'\n  )
+    : '30s';\n  document.getElementById('stop-prev-full').style.display='inline-flex';\n
+    \ document.getElementById('prev-full-body').innerHTML='';\n  _prevEsFull = _startPreviewStream('prev-full-head','prev-full-body','prev-status-full',nodeId,windowV);\n
+    \ if(_prevEsFull) toast('Preview connecting to real source…');\n}\n\nfunction
+    stopPreviewFull(){\n  if(_prevEsFull){ _prevEsFull.close(); _prevEsFull=null;
+    }\n  document.getElementById('stop-prev-full').style.display='none';\n  toast('Preview
+    stopped');\n}\n\nfunction startPreviewBot(){\n  fillPreviewBlocksBot();\n  if(_prevEsBot){
+    _prevEsBot.close(); _prevEsBot=null; }\n  var selEl   = document.getElementById('prev-block-sel');\n
+    \ var readSel = document.getElementById('prev-read-sel');\n  var nodeId  = selEl
+    ? selEl.value : '';\n  var windowV = readSel ? (\n    readSel.value==='Latest
+    60 s' ? '60s' :\n    readSel.value==='First 100 rows' ? '100rows' : '30s'\n  )
+    : '30s';\n  document.getElementById('stop-prev-bot').style.display='inline-flex';\n
+    \ document.getElementById('prev-bot-body').innerHTML='';\n  _prevEsBot = _startPreviewStream('prev-bot-head','prev-bot-body',null,nodeId,windowV);\n
+    \ if(_prevEsBot) toast('Preview connecting to real source…');\n}\n\nfunction stopPreviewBot(){\n
+    \ if(_prevEsBot){ _prevEsBot.close(); _prevEsBot=null; }\n  document.getElementById('stop-prev-bot').style.display='none';\n
+    \ toast('Preview stopped');\n}\n\n// ═══════════════════════════════════════════════════════════════\n//
     SHARED API HELPER — call /api/etl/flink/jobs/{id}/start or /stop\n// All action
     functions funnel through here so there is one place\n// to handle errors, log
     injection, and state updates.\n// ═══════════════════════════════════════════════════════════════\n\n//
@@ -2237,4 +2289,4 @@ kind: ConfigMap
 metadata:
   creationTimestamp: null
   name: etl-flink-html
-  namespace: prod
+  namespace: access

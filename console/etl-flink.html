@@ -428,6 +428,7 @@ table.t th{color:var(--mute);font-weight:600;background:#fafbfc}
         </div>
         <button class="btn pri" onclick="startPreviewFull()">Run preview</button>
         <button class="btn" id="stop-prev-full" onclick="stopPreviewFull()" style="display:none">Stop</button>
+        <span id="prev-status-full" style="font-size:12px;color:var(--mute);margin-left:4px"></span>
       </div>
       <div style="overflow-x:auto">
         <table class="prev-table">
@@ -437,7 +438,7 @@ table.t th{color:var(--mute);font-weight:600;background:#fafbfc}
           </tbody>
         </table>
       </div>
-      <div class="note-box" style="margin-top:10px">Preview runs the job up to the chosen block without writing to Doris. CDC sources in preview never read from the beginning of the log.</div>
+      <div class="note-box" style="margin-top:10px">Streams real rows directly from Oracle, MongoDB, or PostgreSQL via the Doris external catalog — no Flink job is started, nothing is written to Doris.</div>
     </div>
   </div>
 </div>
@@ -2018,6 +2019,143 @@ function runValidate(){
 // PREVIEW (pages 10 + bottom tab)
 // ═══════════════════════════════════════════════════════════════
 var _prevInt=null, _prevIntFull=null;
+// ═══════════════════════════════════════════════════════════════
+// REAL PREVIEW — streams live rows from Oracle/MongoDB/PostgreSQL
+// via GET /api/etl/flink/preview (Server-Sent Events)
+// ═══════════════════════════════════════════════════════════════
+
+var _prevEsFull = null;   // EventSource for full preview page
+var _prevEsBot  = null;   // EventSource for bottom-panel preview tab
+
+// Return the source CDC node for a given canvas node id,
+// walking upstream until we find a cdc-oracle/catalog node.
+function _srcNodeFor(nodeId){
+  var n = nodes.find(function(x){ return x.id===nodeId; });
+  if(!n) return null;
+  if(n.type==='cdc-oracle'||n.type==='catalog') return n;
+  // Walk upstream edges
+  var upstream = edges
+    .filter(function(e){ return e.to===n.id; })
+    .map(function(e){ return nodes.find(function(x){ return x.id===e.from; }); })
+    .filter(Boolean);
+  for(var i=0;i<upstream.length;i++){
+    var found = _srcNodeFor(upstream[i].id);
+    if(found) return found;
+  }
+  return null;
+}
+
+// Map UI dbtype label → API source key
+function _srcKey(dbtype){
+  var m = {'Oracle':'oracle','oracle':'oracle','MongoDB':'mongodb','mongodb':'mongodb',
+           'PostgreSQL':'postgres','postgres':'postgres','postgresql':'postgres'};
+  return m[dbtype] || 'oracle';
+}
+
+// Render column headers from an array of column name strings
+function _renderPreviewHead(headId, cols){
+  var el = document.getElementById(headId); if(!el) return;
+  el.innerHTML = '<tr>' + cols.map(function(c){ return '<th>'+c+'</th>'; }).join('') + '</tr>';
+}
+
+// Prepend a row to a preview tbody (max 50 rows shown at once)
+function _prependPreviewRow(tbodyId, vals){
+  var tbody = document.getElementById(tbodyId); if(!tbody) return;
+  var tr = document.createElement('tr');
+  tr.innerHTML = vals.map(function(v){
+    return '<td>'+(v===null||v===undefined?'<span style="color:var(--faint)">NULL</span>':
+      String(v).length>60?String(v).slice(0,57)+'…':v)+'</td>';
+  }).join('');
+  tbody.insertBefore(tr, tbody.firstChild);
+  while(tbody.rows.length > 50) tbody.deleteRow(tbody.rows.length-1);
+}
+
+// Core: open an SSE connection and stream rows into the given tbody/thead
+function _startPreviewStream(headId, tbodyId, statusId, nodeId, windowVal){
+  // Resolve source node
+  var srcNode = _srcNodeFor(nodeId) || nodes.find(function(n){
+    return n.type==='cdc-oracle'||n.type==='catalog';
+  });
+
+  if(!srcNode){
+    document.getElementById(tbodyId).innerHTML =
+      '<tr><td style="color:var(--err);padding:12px">No CDC source block found on canvas.</td></tr>';
+    return null;
+  }
+
+  var dbtype = (srcNode.data&&srcNode.data.dbtype) || 'Oracle';
+  var table  = (srcNode.data&&srcNode.data.table)  || '';
+  if(!table){
+    document.getElementById(tbodyId).innerHTML =
+      '<tr><td style="color:var(--err);padding:12px">Source block has no table selected.</td></tr>';
+    return null;
+  }
+
+  var source  = _srcKey(dbtype);
+  var limit   = 50;
+  var url = '/api/etl/flink/preview?source='+encodeURIComponent(source)
+           +'&table='+encodeURIComponent(table)
+           +'&limit='+limit
+           +'&window='+encodeURIComponent(windowVal||'30s');
+
+  // Show connecting state
+  document.getElementById(tbodyId).innerHTML =
+    '<tr><td colspan="99" style="color:var(--mute);padding:12px;font-size:13px">'
+    +'⏳ Connecting to '+source+'.'+table+'…</td></tr>';
+
+  var statusEl = statusId ? document.getElementById(statusId) : null;
+  if(statusEl) statusEl.textContent = 'Connecting…';
+
+  var es = new EventSource(url);
+  var colsReceived = false;
+
+  es.onmessage = function(evt){
+    var msg;
+    try { msg = JSON.parse(evt.data); } catch(e){ return; }
+
+    if(msg.error){
+      document.getElementById(tbodyId).innerHTML =
+        '<tr><td style="color:var(--err);padding:12px">⚠ '+msg.error+'</td></tr>';
+      es.close();
+      if(statusEl) statusEl.textContent = 'Error';
+      return;
+    }
+
+    if(msg.cols && !colsReceived){
+      colsReceived = true;
+      _renderPreviewHead(headId, msg.cols);
+      document.getElementById(tbodyId).innerHTML = '';
+      if(statusEl) statusEl.textContent = 'Streaming from '+table;
+    }
+
+    if(msg.rows && msg.rows.length){
+      if(!colsReceived && msg.meta){
+        colsReceived = true;
+        _renderPreviewHead(headId, msg.meta);
+        document.getElementById(tbodyId).innerHTML = '';
+      }
+      msg.rows.forEach(function(row){ _prependPreviewRow(tbodyId, row); });
+      if(statusEl) statusEl.textContent = 'Live · '+msg.rows.length+' new rows';
+    }
+
+    if(msg.done){
+      es.close();
+      var info = msg.total_seen !== undefined ? ' ('+msg.total_seen+' rows seen)' : '';
+      if(statusEl) statusEl.textContent = 'Complete'+info;
+      toast('Preview complete'+info);
+    }
+  };
+
+  es.onerror = function(){
+    // Connection closed by server (normal after stream ends) or network error
+    if(es.readyState === EventSource.CLOSED) return;
+    es.close();
+    if(statusEl) statusEl.textContent = 'Disconnected';
+  };
+
+  return es;
+}
+
 function fillPreviewBlocks(){
   var sel=document.getElementById('prev-block-full'); if(!sel) return;
   sel.innerHTML=nodes.map(function(n){return '<option value="'+n.id+'">'+n.id+'</option>';}).join('');
@@ -2025,51 +2163,50 @@ function fillPreviewBlocks(){
 function fillPreviewBlocksBot(){
   var sel=document.getElementById('prev-block-sel'); if(!sel) return;
   sel.innerHTML=nodes.map(function(n){return '<option value="'+n.id+'">'+n.id+'</option>';}).join('');
-  updatePreviewHeader(sel.value, 'prev-bot-head');
 }
-function updatePreviewHeader(nodeId, headId){
-  var n=nodes.find(function(x){return x.id===nodeId;}); if(!n) return;
-  var cols=getNodeCols(n);
-  var el=document.getElementById(headId); if(!el) return;
-  el.innerHTML='<tr>'+cols.slice(0,6).map(function(c){return '<th>'+c.split(' ')[0]+'</th>';}).join('')+'</tr>';
-}
+
 function startPreviewFull(){
   fillPreviewBlocks();
-  var selEl=document.getElementById('prev-block-full');
-  var nodeId=selEl?selEl.value:'';
-  updatePreviewHeader(nodeId,'prev-full-head');
+  if(_prevEsFull){ _prevEsFull.close(); _prevEsFull=null; }
+  var selEl   = document.getElementById('prev-block-full');
+  var readSel = document.getElementById('prev-read-full');
+  var nodeId  = selEl ? selEl.value : '';
+  var windowV = readSel ? (
+    readSel.value==='Latest 60 s' ? '60s' :
+    readSel.value==='First 100 rows' ? '100rows' : '30s'
+  ) : '30s';
   document.getElementById('stop-prev-full').style.display='inline-flex';
   document.getElementById('prev-full-body').innerHTML='';
-  _prevIntFull=setInterval(function(){streamPreviewRow('prev-full-body',nodeId);},900);
-  toast('Preview running…');
+  _prevEsFull = _startPreviewStream('prev-full-head','prev-full-body','prev-status-full',nodeId,windowV);
+  if(_prevEsFull) toast('Preview connecting to real source…');
 }
-function stopPreviewFull(){clearInterval(_prevIntFull); document.getElementById('stop-prev-full').style.display='none'; toast('Preview stopped');}
+
+function stopPreviewFull(){
+  if(_prevEsFull){ _prevEsFull.close(); _prevEsFull=null; }
+  document.getElementById('stop-prev-full').style.display='none';
+  toast('Preview stopped');
+}
+
 function startPreviewBot(){
-  var selEl=document.getElementById('prev-block-sel');
-  var nodeId=selEl?selEl.value:'';
-  updatePreviewHeader(nodeId,'prev-bot-head');
+  fillPreviewBlocksBot();
+  if(_prevEsBot){ _prevEsBot.close(); _prevEsBot=null; }
+  var selEl   = document.getElementById('prev-block-sel');
+  var readSel = document.getElementById('prev-read-sel');
+  var nodeId  = selEl ? selEl.value : '';
+  var windowV = readSel ? (
+    readSel.value==='Latest 60 s' ? '60s' :
+    readSel.value==='First 100 rows' ? '100rows' : '30s'
+  ) : '30s';
   document.getElementById('stop-prev-bot').style.display='inline-flex';
   document.getElementById('prev-bot-body').innerHTML='';
-  _prevInt=setInterval(function(){streamPreviewRow('prev-bot-body',nodeId);},1100);
-  toast('Preview running…');
+  _prevEsBot = _startPreviewStream('prev-bot-head','prev-bot-body',null,nodeId,windowV);
+  if(_prevEsBot) toast('Preview connecting to real source…');
 }
-function stopPreviewBot(){clearInterval(_prevInt); document.getElementById('stop-prev-bot').style.display='none'; toast('Preview stopped');}
-function streamPreviewRow(tbodyId, nodeId){
-  var tbody=document.getElementById(tbodyId); if(!tbody) return;
-  var n=nodes.find(function(x){return x.id===nodeId;});
-  var cols=n?getNodeCols(n):COLS.ORDERS;
-  var vals=cols.slice(0,6).map(function(c){
-    var t=c.split(' ').slice(1).join(' ').toUpperCase();
-    if(t.includes('BIGINT')||t.includes('INT')) return Math.floor(Math.random()*10000);
-    if(t.includes('DECIMAL')) return (Math.random()*1000).toFixed(2);
-    if(t.includes('VARCHAR')) return ['PENDING','SHIPPED','DELIVERED','US','UK','NEW YORK'][Math.floor(Math.random()*6)];
-    if(t.includes('TIMESTAMP')) return new Date().toISOString().replace('T',' ').substring(0,19);
-    return '-';
-  });
-  var tr=document.createElement('tr');
-  tr.innerHTML=vals.map(function(v){return '<td>'+v+'</td>';}).join('');
-  tbody.insertBefore(tr,tbody.firstChild);
-  while(tbody.rows.length>8) tbody.deleteRow(tbody.rows.length-1);
+
+function stopPreviewBot(){
+  if(_prevEsBot){ _prevEsBot.close(); _prevEsBot=null; }
+  document.getElementById('stop-prev-bot').style.display='none';
+  toast('Preview stopped');
 }
 
 // ═══════════════════════════════════════════════════════════════

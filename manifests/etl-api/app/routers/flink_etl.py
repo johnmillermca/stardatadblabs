@@ -12,11 +12,14 @@ DELETE /api/etl/flink/jobs/{id}         cancel + delete
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from datetime import datetime
+from typing import AsyncGenerator
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -952,6 +955,165 @@ async def delete_job(
     await session.delete(j)
     await session.commit()
     return {"success": True, "deleted_id": job_id}
+
+
+# ─────────────────────────────────────────────────────────────
+# LIVE PREVIEW  — streams real rows from Oracle / MongoDB / PostgreSQL
+# via the Doris external catalog (SELECT … FROM catalog.schema.table).
+# Uses Server-Sent Events so the browser receives rows as they arrive
+# without polling.
+# ─────────────────────────────────────────────────────────────
+
+# Map UI dbtype strings → SOURCES catalog key
+_DBTYPE_TO_SRC: dict[str, str] = {
+    "oracle":     "oracle",
+    "Oracle":     "oracle",
+    "mongodb":    "mongodb",
+    "MongoDB":    "mongodb",
+    "postgres":   "postgres",
+    "postgresql": "postgres",
+    "PostgreSQL": "postgres",
+}
+
+
+async def _preview_event_stream(
+    source: str,
+    table: str,
+    limit: int,
+    poll_secs: float,
+    max_polls: int,
+) -> AsyncGenerator[str, None]:
+    """
+    Yields SSE-formatted events:
+      data: {"cols": [...], "rows": [[...], ...]}   — first event: schema + first batch
+      data: {"rows": [[...], ...]}                  — subsequent events: new rows only
+      data: {"done": true}                          — stream finished
+      data: {"error": "..."}                        — query error
+
+    Strategy: query the source table through Doris external catalog with ORDER BY
+    the first column DESC so we get the most-recent rows.  We re-query every
+    poll_secs seconds and emit only NEW rows (rows not seen in previous batches)
+    so the UI shows a live-updating stream.
+    """
+    from app.routers.introspect import SOURCES as _SOURCES
+
+    src_meta = _SOURCES.get(source)
+    if not src_meta:
+        yield f"data: {json.dumps({'error': f'Unknown source: {source}'})}\n\n"
+        return
+
+    catalog = src_meta["catalog"]
+    schema  = src_meta["schema"]
+
+    # Introspect columns so we know the actual schema
+    try:
+        col_defs = await dc.describe_table(catalog, schema, table)
+    except Exception as exc:
+        yield f"data: {json.dumps({'error': f'Cannot describe {source}.{table}: {exc}'})}\n\n"
+        return
+
+    if not col_defs:
+        yield f"data: {json.dumps({'error': f'No columns found for {source}.{table}'})}\n\n"
+        return
+
+    col_names = [c["name"] for c in col_defs]
+    pk_col    = next((c["name"] for c in col_defs if c.get("key")), col_names[0])
+
+    # Send schema event immediately so the UI can render headers
+    yield f"data: {json.dumps({'cols': col_names})}\n\n"
+
+    seen_pks: set = set()
+    polls = 0
+
+    while polls < max_polls:
+        try:
+            stmt = (
+                f"SELECT * FROM `{catalog}`.`{schema}`.`{table}` "
+                f"ORDER BY `{pk_col}` DESC"
+            )
+            result = await dc.query("information_schema", stmt, limit=limit)
+            rows      = result["rows"]
+            meta_cols = [m["name"] for m in result["meta"]]
+
+            # Find pk index in result columns (may differ from col_defs order)
+            try:
+                pk_idx = meta_cols.index(pk_col)
+            except ValueError:
+                pk_idx = 0
+
+            new_rows = []
+            for row in rows:
+                pk_val = row[pk_idx] if pk_idx < len(row) else None
+                key    = str(pk_val)
+                if key not in seen_pks:
+                    seen_pks.add(key)
+                    # Serialise values: dates/datetimes → ISO string
+                    safe = []
+                    for v in row:
+                        if hasattr(v, "isoformat"):
+                            safe.append(v.isoformat())
+                        elif v is None:
+                            safe.append(None)
+                        else:
+                            safe.append(str(v) if not isinstance(v, (int, float, bool)) else v)
+                    new_rows.append(safe)
+
+            if new_rows:
+                # Send cols on first batch that has rows, in case schema event
+                # arrived before client attached its listener
+                payload: dict = {"rows": new_rows, "meta": meta_cols}
+                yield f"data: {json.dumps(payload)}\n\n"
+
+        except Exception as exc:
+            log.warning("preview stream error source=%s table=%s: %s", source, table, exc)
+            yield f"data: {json.dumps({'error': str(exc)})}\n\n"
+            return
+
+        polls += 1
+        if polls < max_polls:
+            await asyncio.sleep(poll_secs)
+
+    yield f"data: {json.dumps({'done': True, 'total_seen': len(seen_pks)})}\n\n"
+
+
+@router.get("/preview")
+async def preview_source(
+    source: str = Query(..., description="oracle | mongodb | postgres"),
+    table:  str = Query(..., description="Table name, e.g. ORDERS"),
+    limit:  int = Query(50,  description="Max rows per poll (1–200)", ge=1, le=200),
+    window: str = Query("30s", description="Stream window: 30s | 60s | 100rows"),
+) -> StreamingResponse:
+    """
+    Stream live rows from Oracle, MongoDB, or PostgreSQL via Doris external catalog.
+    Returns Server-Sent Events.
+
+    GET /api/etl/flink/preview?source=oracle&table=ORDERS&limit=50&window=30s
+
+    SSE events:
+      {"cols": ["ORDER_ID", "CUSTOMER_ID", ...]}    — column names
+      {"rows": [[...], ...], "meta": [...]}          — batch of new rows
+      {"done": true, "total_seen": N}                — stream ended
+      {"error": "..."}                               — query failed
+    """
+    # Resolve source alias (UI sends "Oracle", "MongoDB", "PostgreSQL")
+    src_key = _DBTYPE_TO_SRC.get(source, source.lower())
+
+    # Parse window into poll config
+    if window == "60s":
+        poll_secs, max_polls, row_limit = 5.0, 12, limit
+    elif window == "100rows":
+        poll_secs, max_polls, row_limit = 2.0,  1, 100
+    else:  # default: 30s
+        poll_secs, max_polls, row_limit = 5.0,  6, limit
+
+    return StreamingResponse(
+        _preview_event_stream(src_key, table, row_limit, poll_secs, max_polls),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control":    "no-cache",
+            "X-Accel-Buffering": "no",   # tell nginx not to buffer SSE
+        },
+    )
 
 
 # ─────────────────────────────────────────────────────────────
