@@ -1167,7 +1167,11 @@ function saveState(){
     localStorage.setItem(LS_KEY, JSON.stringify({
       nodes: nodes, edges: edges, nodeSeq: nodeSeq,
       jobName: document.getElementById('job-name').value,
-      jobState: jobState
+      jobState: jobState,
+      // Persist the active backend job id so page refresh re-fetches the
+      // canonical node data (with correct data.condition etc.) from the API.
+      apiJobId: _activeApiJobId || null,
+      savepointPath: _activeSavepointPath || null
     }));
   } catch(e){}
 }
@@ -1176,11 +1180,63 @@ function loadInitialNodes(){
     var raw = localStorage.getItem(LS_KEY);
     if(raw){
       var s = JSON.parse(raw);
-      nodes    = s.nodes    || [];
-      edges    = s.edges    || [];
-      nodeSeq  = s.nodeSeq  || {};
+      // Always restore jobName / jobState first so the top bar looks right
+      // while the async API fetch is in flight.
       if(s.jobName){ document.getElementById('job-name').value = s.jobName; }
       if(s.jobState){ jobState = s.jobState; syncNames(); }
+      if(s.apiJobId){
+        // Re-fetch from the API so we always get fresh, fully-decoded nodes
+        // (correct data.condition, data.expr, etc.) instead of a potentially
+        // stale localStorage snapshot that may predate the label-decode fix.
+        _activeApiJobId      = s.apiJobId;
+        _activeSavepointPath = s.savepointPath || null;
+        // Show cached nodes immediately (avoids flash of empty canvas)
+        nodes   = s.nodes   || [];
+        edges   = s.edges   || [];
+        nodeSeq = s.nodeSeq || {};
+        renderCanvas();
+        // Then silently refresh from the API in the background
+        fetch('/api/etl/flink/jobs/'+s.apiJobId)
+          .then(function(r){ return r.json(); })
+          .then(function(j){
+            if(!j || !j.id) return;
+            var beNodes = j.canvas_nodes || [];
+            if(!beNodes.length) return;
+            // Run the same decode logic as loadJobFromApi
+            var decoded = beNodes.map(function(n){
+              var parts = (n.label||'').split('\n');
+              var line2 = (parts[1]||'').trim();
+              var nodeType = n.sub==='oracle'?'cdc-oracle': n.sub==='doris'?'doris-upsert': n.sub||'filter';
+              var nodeData = { table: line2, pk: (j.src_pks||['ORDER_ID'])[0]||'ORDER_ID' };
+              if(n.kind==='trf' || (n.kind!=='src' && n.kind!=='tgt')){
+                var decode = {
+                  filter:'condition', columns:'expr', map:'expr', quality:'rules',
+                  customsql:'sql', pattern:'sql', dedup:'key', topn:'partBy',
+                  'window-agg':'size', 'group-agg':'groupBy',
+                  join:'cond', 'interval-join':'cond', 'window-join':'cond'
+                };
+                var field = decode[n.sub] || 'condition';
+                if(line2) nodeData[field] = line2;
+                nodeData.table = '';
+              }
+              return { id:n.id, type:nodeType, x:n.x||100, y:n.y||100,
+                       label:(parts[0]||n.id), data:nodeData };
+            });
+            nodes   = decoded;
+            edges   = (j.canvas_edges||[]).map(function(e){ return {from:e[0],to:e[1]}; });
+            jobState = j.status==='running'?'Running': j.status==='paused'?'Paused':'Draft';
+            if(s.jobName){ document.getElementById('job-name').value = j.name||s.jobName; }
+            syncNames();
+            renderCanvas();
+            saveState(); // overwrite stale snapshot with fresh decoded nodes
+          })
+          .catch(function(){}); // silently ignore if API unreachable
+        return;
+      }
+      // No apiJobId — restore from localStorage snapshot as-is
+      nodes   = s.nodes   || [];
+      edges   = s.edges   || [];
+      nodeSeq = s.nodeSeq || {};
       renderCanvas();
       return;
     }
