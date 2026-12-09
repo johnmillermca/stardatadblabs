@@ -114,12 +114,41 @@ class FlinkJobUpdate(BaseModel):
 class FlinkJobStart(BaseModel):
     startup_mode: str = Field(
         default="resume",
-        description="resume | snapshot | never | timestamp",
+        description=(
+            "resume          — restore from last savepoint (default)\n"
+            "snapshot        — full snapshot then stream (drops+recreates Doris table)\n"
+            "never           — stream from current log position only\n"
+            "timestamp       — stream from a specific wall-clock time\n"
+            "specific-offset — stream from a specific log position (SCN / LSN / binlog)\n"
+        ),
     )
     savepoint_path: str | None = None   # explicit savepoint override
+    # For startup_mode=timestamp: wall-clock time to start reading CDC logs from.
+    # ISO-8601 string (e.g. "2026-11-29T09:30:00") or Unix epoch milliseconds as string.
+    start_timestamp: str | None = None
+    # For startup_mode=specific-offset: DB-native log position identifier.
+    # Oracle: "SCN:1234567"
+    # PostgreSQL: "LSN:0/1A2B3C4"
+    # MongoDB: "OPTIME:1234567890:1" (seconds:increment of BSON Timestamp)
+    # MySQL/Binlog: "FILE:mysql-bin.000001:4"
+    log_position: str | None = None
 
 
 class FlinkJobStop(BaseModel):
+    # stop_mode selects the stop behaviour:
+    #   "savepoint"        — STOP WITH SAVEPOINT; resumes with zero data loss (default)
+    #   "drain"            — STOP WITH SAVEPOINT + drain; flushes open windows/timers
+    #                        then takes a final savepoint. All data written to Doris
+    #                        before the job exits.
+    #   "cancel"           — hard PATCH /jobs/{id}?mode=cancel; no savepoint saved
+    #   "delete"           — cancel then DELETE the job record from the database
+    stop_mode: str = Field(
+        default="savepoint",
+        description="savepoint | drain | cancel | delete",
+    )
+    # Legacy field — kept for backward compatibility with older UI versions.
+    # If stop_mode is not given, with_savepoint=True maps to "savepoint" and
+    # with_savepoint=False maps to "cancel".
     with_savepoint: bool = True
 
 

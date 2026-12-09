@@ -361,18 +361,32 @@ async def cancel_job(job_id: str) -> None:
         raise FlinkError(f"Cancel failed: {exc}") from exc
 
 
-async def stop_with_savepoint(job_id: str, savepoint_dir: str = "/opt/flink/savepoints") -> str:
+async def stop_with_savepoint(
+    job_id: str,
+    savepoint_dir: str = "/opt/flink/savepoints",
+    drain: bool = False,
+) -> str:
     """
     Stop a running Flink job with a savepoint (STOP WITH SAVEPOINT).
+
+    drain=True adds "drain": true to the payload which instructs the source
+    operators to flush their internal state (open windows, timers) and emit
+    all pending records before shutting down.  Every record from the source
+    will reach the Doris sink before the job exits.  Use this before a schema
+    change or when you need a clean cutover.
+
     Returns the savepoint path on success, or raises FlinkError.
     The stop+savepoint is triggered via the REST API and polled until complete.
     Savepoint dir must be reachable from the JobManager — the JM PVC is at /opt/flink/ha.
     """
     trigger_url = f"{FLINK_REST}/jobs/{job_id}/savepoints"
-    payload = {
+    payload: dict = {
         "cancel-job": True,
         "target-directory": savepoint_dir,
     }
+    if drain:
+        # Flink REST API 1.17+: "drain": true flushes all data before stopping.
+        payload["drain"] = True
     try:
         async with httpx.AsyncClient(timeout=TIMEOUT) as client:
             r = await client.post(trigger_url, json=payload)

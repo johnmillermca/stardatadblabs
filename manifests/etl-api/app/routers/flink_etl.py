@@ -340,7 +340,30 @@ async def preview_sql(body: PreviewSqlRequest) -> dict:
                 "x": n.get("x", 0), "y": n.get("y", 0),
             })
         else:
-            cond = (n.get("label") or d.get("condition") or "")
+            # For transform nodes the UI node's `data` dict holds the condition/
+            # expression in a type-specific key.  `n.get("label")` is just the
+            # display name (e.g. "TOTAL_AMOUNT"), NOT the SQL expression — so we
+            # must NOT use it as the condition.  Priority order:
+            #   1. d.condition  — filter nodes
+            #   2. d.expr       — columns / map nodes
+            #   3. d.sql        — customsql / pattern nodes
+            #   4. d.cond       — join / interval-join / window-join nodes
+            #   5. d.key        — dedup nodes
+            #   6. d.rules      — quality nodes
+            #   7. d.partBy     — topn nodes
+            #   8. d.groupBy    — group-agg / window-agg nodes
+            #   9. fall back to empty string (never the display label)
+            cond = (
+                d.get("condition") or
+                d.get("expr") or
+                d.get("sql") or
+                d.get("cond") or
+                d.get("key") or
+                d.get("rules") or
+                d.get("partBy") or
+                d.get("groupBy") or
+                ""
+            )
             gen_nodes.append({
                 "id": n.get("id", ""),
                 "kind": n.get("kind", "trf"),
@@ -398,10 +421,17 @@ async def start_job(
     Start or resume a Flink ETL job.
 
     startup_mode controls where the CDC source reads from:
-      - "resume"   : restore from the savepoint recorded at last stop (default)
-      - "snapshot" : full snapshot then stream ('initial' in Flink CDC)
-      - "never"    : skip snapshot, stream from current log position only
-      - "timestamp": not yet implemented
+      - "resume"          : restore from the savepoint recorded at last stop (default)
+      - "snapshot"        : full snapshot then stream — drops+recreates the Doris target
+                            table so stale data is never mixed with the fresh copy, then
+                            bulk-loads all existing rows via JDBC, then starts the CDC
+                            stream from the current log position (latest-offset).
+      - "never"           : skip snapshot, stream from current log position only
+      - "timestamp"       : stream CDC logs starting from the wall-clock time given in
+                            body.start_timestamp (ISO-8601 or epoch-ms string)
+      - "specific-offset" : stream CDC logs starting from the log position given in
+                            body.log_position (Oracle: SCN number, Postgres: LSN string
+                            "0/1A2B3C4", MongoDB: "seconds:increment" optime)
 
     If startup_mode=="resume" and no savepoint is stored, falls back to "never"
     to avoid the snapshot-flood bug (see reason below).
@@ -448,13 +478,56 @@ async def start_job(
             savepoint_path = None
         # else: savepoint_path is set; submit_sql_pipeline will inject it
 
+    # Resolve timestamp (ms) for timestamp mode
+    start_timestamp_ms: int | None = None
+    if startup_mode == "timestamp" and body.start_timestamp:
+        ts_raw = body.start_timestamp.strip()
+        if ts_raw.isdigit():
+            start_timestamp_ms = int(ts_raw)
+        else:
+            # Parse ISO-8601 string → epoch milliseconds
+            from datetime import timezone
+            import re as _re
+            try:
+                # Accept "2026-11-29T09:30" or "2026-11-29T09:30:00" or with tz offset
+                dt_str = ts_raw
+                if "T" not in dt_str:
+                    dt_str = dt_str.replace(" ", "T")
+                # Append :00 seconds if only HH:MM given
+                if _re.match(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$", dt_str):
+                    dt_str += ":00"
+                # Try naive then aware
+                try:
+                    from datetime import datetime as _dt
+                    parsed = _dt.fromisoformat(dt_str)
+                    if parsed.tzinfo is None:
+                        parsed = parsed.replace(tzinfo=timezone.utc)
+                    start_timestamp_ms = int(parsed.timestamp() * 1000)
+                except ValueError:
+                    log.warning("Job %d: could not parse start_timestamp %r", job_id, ts_raw)
+            except Exception:
+                log.warning("Job %d: start_timestamp parse error for %r", job_id, ts_raw)
+
+    # log_position for specific-offset mode
+    log_position: str | None = None
+    if startup_mode == "specific-offset" and body.log_position:
+        raw_pos = body.log_position.strip()
+        # Strip "SCN:" prefix for Oracle (connector expects a bare number)
+        if raw_pos.upper().startswith("SCN:"):
+            raw_pos = raw_pos[4:].strip()
+        # Strip "LSN:" prefix for Postgres (connector expects "hex/hex" format)
+        elif raw_pos.upper().startswith("LSN:"):
+            raw_pos = raw_pos[4:].strip()
+        # Strip "OPTIME:" prefix for MongoDB
+        elif raw_pos.upper().startswith("OPTIME:"):
+            raw_pos = raw_pos[7:].strip()
+        log_position = raw_pos
+
     # Map UI startup_mode names to per-connector scan.startup.mode values.
-    # oracle-cdc valid values : initial | snapshot | latest-offset
-    # postgres-cdc valid values: initial | never | latest-offset
-    # mongodb-cdc valid values : initial | latest-offset
+    # oracle-cdc valid values : initial | snapshot | latest-offset | timestamp | specific-offset
+    # postgres-cdc valid values: initial | never | latest-offset | timestamp | specific-offset
+    # mongodb-cdc valid values : initial | latest-offset | timestamp | specific-offset
     # "never" is ONLY valid for postgres-cdc; use "latest-offset" for oracle/mongo.
-    src_type = j.src_type  # oracle / postgres / mongodb (from canvas node sub type)
-    # Determine connector type from canvas nodes
     _src_node = next(
         (n for n in json.loads(j.canvas_nodes_json or "[]") if n.get("kind") == "src"),
         {},
@@ -462,29 +535,31 @@ async def start_job(
     _connector = _src_node.get("sub", "oracle")
 
     if _connector == "postgres":
-        _CDC_MODE = {
-            "snapshot": "initial",
-            "never":    "never",
-            "resume":   "never",
+        _CDC_MODE: dict[str, str] = {
+            "snapshot":        "initial",
+            "never":           "never",
+            "resume":          "never",
+            "timestamp":       "timestamp",
+            "specific-offset": "specific-offset",
         }
     else:
         # Oracle CDC 3.7.0 + SchemalessHistory: scan.startup.mode=initial causes
         # SCN=0 in the stream split (IncrementalSourceEnumerator creates the stream
         # split before snapshot completes and sets offset.scn=0).  The streaming
         # phase then fails: "REDO LOG files do not contain the offset scn 0."
-        # This is a bug in flink-cdc-pipeline-connector-oracle-3.7.0-1.20.jar.
-        # Workaround: use latest-offset (stream from current log position) for all
-        # oracle startup modes.  Existing data is loaded via the doris_client
-        # bulk-load path (INSERT INTO doris SELECT * FROM oracle JDBC catalog).
+        # Workaround: use latest-offset for Oracle snapshot (bulk-load path handles
+        # the initial data copy).  timestamp and specific-offset pass through directly.
         _CDC_MODE = {
-            "snapshot": "latest-offset",
-            "never":    "latest-offset",
-            "resume":   "latest-offset",
+            "snapshot":        "latest-offset",
+            "never":           "latest-offset",
+            "resume":          "latest-offset",
+            "timestamp":       "timestamp",
+            "specific-offset": "specific-offset",
         }
     cdc_startup = _CDC_MODE.get(startup_mode, "latest-offset")
 
-    log.info("Job %d [1/5] startup_mode=%s cdc_startup=%s connector=%s",
-             job_id, startup_mode, cdc_startup, _connector)
+    log.info("Job %d [1/5] startup_mode=%s cdc_startup=%s connector=%s ts_ms=%s log_pos=%s",
+             job_id, startup_mode, cdc_startup, _connector, start_timestamp_ms, log_position)
 
     # 1. Ensure ODS_CACHING
     log.info("Job %d [2/5] ensuring ODS_CACHING database", job_id)
@@ -493,30 +568,33 @@ async def start_job(
     except Exception as exc:
         log.warning("ODS_CACHING creation: %s", exc)
 
-    # 2. Create target table (native or iceberg)
+    # 2. Create (or drop+recreate) target table
     cols = json.loads(j.src_columns_json or "[]")
     pks = json.loads(j.src_pks_json or '["id"]')
-    log.info("Job %d [3/5] ensuring target table %s (type=%s)", job_id, j.target_table, j.table_type)
+    log.info("Job %d [3/5] ensuring target table %s (type=%s, snapshot=%s)",
+             job_id, j.target_table, j.table_type, startup_mode == "snapshot")
     try:
         if j.table_type == "iceberg":
             await dc.create_iceberg_table(j.target_table, cols, pks, namespace="ODS_CACHING")
             log.info("Iceberg target table ensured: ODS_CACHING.%s", j.target_table)
+        elif startup_mode == "snapshot":
+            # Full-snapshot mode: drop + recreate so the fresh copy is never mixed
+            # with rows from a previous pipeline run.
+            await dc.drop_and_recreate_table_native(j.target_table, cols, pks)
+            log.info("Target table dropped+recreated for full snapshot: ODS_CACHING.%s", j.target_table)
         else:
             await dc.create_ods_table_native(j.target_table, cols, pks)
             log.info("Native target table ensured: ODS_CACHING.%s", j.target_table)
     except Exception as exc:
         log.warning("Target table creation: %s", exc)
 
-    # 2b. Oracle initial snapshot via Doris JDBC bulk-load
-    # Oracle CDC 3.7.0 has a bug where scan.startup.mode=initial sets SCN=0 in
-    # the stream split causing DebeziumException.  We work around this by:
-    #   - Always using latest-offset for the Flink CDC job (streams new changes only)
-    #   - Running a one-shot bulk INSERT INTO doris SELECT FROM oracle JDBC catalog
-    #     when startup_mode=snapshot, to load all existing rows first.
-    # The WHERE clause is extracted from any filter nodes on the canvas so the
-    # initial load is consistent with what the streaming job will produce.
-    if startup_mode == "snapshot" and _connector not in ("postgres", "mongodb"):
-        # Extract WHERE conditions from canvas filter nodes
+    # 2b. Oracle / MongoDB initial snapshot via Doris JDBC bulk-load
+    # For snapshot mode: existing rows are copied via the JDBC catalog so the
+    # Flink CDC job only needs to stream new changes (latest-offset), avoiding
+    # the Oracle CDC 3.7.0 SCN=0 bug.
+    # The WHERE clause is extracted from canvas filter nodes so the bulk load
+    # is consistent with what the streaming job will produce.
+    if startup_mode == "snapshot" and _connector not in ("postgres",):
         filter_nodes = [
             n for n in json.loads(j.canvas_nodes_json or "[]")
             if n.get("kind") == "trf" and n.get("sub") == "filter"
@@ -529,8 +607,8 @@ async def start_job(
         where_clause = " AND ".join(where_parts) if where_parts else ""
 
         log.info(
-            "Job %d [3b] bulk-loading existing Oracle data → Doris "
-            "(where=%r, table=%s)", job_id, where_clause, j.src_table,
+            "Job %d [3b] bulk-loading existing %s data → Doris "
+            "(where=%r, table=%s)", job_id, _connector.upper(), where_clause, j.src_table,
         )
         try:
             loaded = await dc.bulk_load_from_oracle(
@@ -546,7 +624,7 @@ async def start_job(
             # Non-fatal — Flink will continue streaming new changes
             log.warning("Job %d bulk-load failed (Flink CDC will still stream): %s", job_id, exc)
 
-    # 3. Build SQL with the resolved CDC startup mode
+    # 3. Build SQL with the resolved CDC startup mode and optional offset parameters
     from app.sql_generator import generate_canvas_sql as _gen
     nodes = json.loads(j.canvas_nodes_json or "[]")
     edges = json.loads(j.canvas_edges_json or "[]")
@@ -559,6 +637,8 @@ async def start_job(
         src_columns=cols,
         src_pks=pks,
         startup_mode=cdc_startup,
+        start_timestamp_ms=start_timestamp_ms,
+        start_log_position=log_position,
     )
     j.generated_sql = sql
 
@@ -620,39 +700,86 @@ async def stop_job(
     session: AsyncSession = Depends(get_session),
 ) -> FlinkJobOut:
     """
-    Stop a running Flink job.
+    Stop a running Flink job.  stop_mode selects the behaviour:
 
-    with_savepoint=true (default): triggers STOP WITH SAVEPOINT, waits for the
-    savepoint to complete, stores the path in savepoint_path so the next start
-    can resume from the exact read position — preventing snapshot replay.
+    "savepoint" (default)
+        STOP WITH SAVEPOINT — saves all Flink operator state and CDC read
+        positions.  The next start with startup_mode=resume will restore from
+        this exact point with zero data loss.  Recommended for routine pauses.
 
-    with_savepoint=false: hard cancel (no state saved). Use only when the job is
-    already failed and cannot be savepointed.
+    "drain"
+        STOP WITH SAVEPOINT + drain=True — instructs every source operator to
+        flush its internal buffers, complete all open windows/timers, and emit
+        every pending record to Doris before the job shuts down.  Takes a final
+        savepoint after the drain.  Use this before a schema change or when you
+        need a clean, complete cutover with no in-flight data left in Flink.
+
+    "cancel"
+        Hard cancel (PATCH /jobs/{id}?mode=cancel) — no savepoint is written.
+        The job terminates immediately.  Resume is possible only from the last
+        checkpoint; some recent changes may be reprocessed.  Use when the job is
+        already failed and cannot be savepointed.
+
+    "delete"
+        Cancel the Flink job (no savepoint) then DELETE the job record from the
+        database entirely.  The Doris target table is kept.  This is the same as
+        choosing "Stop and delete job" in the UI.
+
+    Legacy field: with_savepoint=True maps to "savepoint", False maps to "cancel"
+    when stop_mode is not supplied.
     """
     j = await _get_or_404(session, job_id)
+
+    # Resolve effective stop mode — stop_mode takes priority; fall back to
+    # the legacy with_savepoint boolean for backward compatibility.
+    effective_mode = body.stop_mode
+    if effective_mode == "savepoint" and not body.with_savepoint:
+        # Caller used the old API with with_savepoint=False
+        effective_mode = "cancel"
+
     if j.flink_job_id:
-        if body.with_savepoint:
+        if effective_mode in ("savepoint", "drain"):
             try:
                 sp_path = await fc.stop_with_savepoint(
                     j.flink_job_id,
                     savepoint_dir="/opt/flink/savepoints",
+                    drain=(effective_mode == "drain"),
                 )
                 j.savepoint_path = sp_path
-                log.info("Job %d stopped with savepoint: %s", job_id, sp_path)
+                log.info("Job %d stopped (%s) with savepoint: %s", job_id, effective_mode, sp_path)
             except Exception as exc:
                 log.warning(
-                    "Savepoint stop failed for job %s (%s) — falling back to cancel",
-                    j.flink_job_id, exc,
+                    "Savepoint stop (%s) failed for job %s (%s) — falling back to cancel",
+                    effective_mode, j.flink_job_id, exc,
                 )
                 try:
                     await fc.cancel_job(j.flink_job_id)
                 except Exception as exc2:
                     log.warning("Fallback cancel also failed: %s", exc2)
         else:
+            # cancel or delete — both use a hard cancel with no savepoint
             try:
                 await fc.cancel_job(j.flink_job_id)
             except Exception as exc:
                 log.warning("Cancel job %s: %s", j.flink_job_id, exc)
+
+    if effective_mode == "delete":
+        # Remove the job record from the database entirely (Doris tables kept)
+        log.info("Job %d: delete requested — removing record from database", job_id)
+        await session.delete(j)
+        await session.commit()
+        # Return a minimal stub so callers get a 200 (not a 404) on the response
+        from app.schemas import FlinkJobOut as _Out
+        from datetime import datetime as _dt
+        return _Out(
+            id=job_id, name=j.name, src_type=j.src_type, src_table=j.src_table,
+            target_table=j.target_table, target_db=j.target_db, table_type=j.table_type,
+            canvas_nodes=[], canvas_edges=[], generated_sql="",
+            flink_job_id=None, savepoint_path=None,
+            status="deleted", throughput="—", error_msg=None,
+            created_at=j.created_at, updated_at=datetime.utcnow(),
+        )
+
     j.status = "stopped"
     j.throughput = "—"
     j.updated_at = datetime.utcnow()

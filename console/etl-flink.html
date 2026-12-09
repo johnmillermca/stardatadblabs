@@ -159,7 +159,11 @@ details.adv[open] summary::before{content:"▼"}
 .spage.on{display:block}
 .spage h1{font-size:22px;margin:0 0 4px}
 .spage .lead{color:var(--mute);margin:0 0 20px;font-size:15px}
+/* Monitor page needs extra width to fit the jobs table without clipping */
+#p-monitor{max-width:1140px}
 .win{border:1px solid var(--line);border-radius:10px;overflow:hidden;box-shadow:0 4px 18px rgba(20,24,33,.07);background:#fff;margin-bottom:16px}
+/* Jobs table panel: allow horizontal scroll instead of clipping */
+#p-monitor .win{overflow:visible}
 .wbar{display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--line);background:#fff;flex-wrap:wrap}
 .wbar .nm{font-weight:700;font-size:15px}
 /* validate */
@@ -210,11 +214,13 @@ a:hover{text-decoration:underline}
 table.t{border-collapse:collapse;width:100%;font-size:13px}
 table.t th,table.t td{border-bottom:1px solid var(--line2);padding:6px 8px;vertical-align:top}
 table.t th{color:var(--mute);font-weight:600;background:#fafbfc}
-.jtable{border:1px solid var(--line);border-radius:8px;overflow:hidden}
-.jtable table{width:100%;border-collapse:collapse}
-.jtable th{padding:7px 12px;text-align:left;font-size:11px;font-weight:700;color:var(--mute);text-transform:uppercase;letter-spacing:.05em;border-bottom:1px solid var(--line);background:#fafbfc}
+.jtable{border:1px solid var(--line);border-radius:8px;overflow-x:auto;overflow-y:hidden}
+.jtable table{width:100%;border-collapse:collapse;min-width:760px}
+.jtable th{padding:7px 12px;text-align:left;font-size:11px;font-weight:700;color:var(--mute);text-transform:uppercase;letter-spacing:.05em;border-bottom:1px solid var(--line);background:#fafbfc;white-space:nowrap}
 .jtable td{padding:8px 12px;border-bottom:1px solid var(--line2);font-size:13px}
 .jtable tr:last-child td{border-bottom:none}
+/* Actions column: never shrink below the width needed for all 3 buttons */
+.jtable .col-actions{min-width:230px;width:230px;text-align:right;white-space:nowrap}
 .badge{padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700}
 .badge-g{background:var(--ok-bg);color:var(--ok)}
 .badge-o{background:var(--warn-bg);color:var(--warn)}
@@ -2086,14 +2092,14 @@ function _apiJobId(){
   return null;
 }
 
-function _callJobStart(startupMode, savepointPath, label, onSuccess, onError){
+function _callJobStart(startupMode, savepointPath, label, onSuccess, onError, extraOpts){
   var jid = _apiJobId();
   if(!jid){
     // No backend record yet — auto-create one from the current canvas, then start.
-    _autoCreateJobThenStart(startupMode, savepointPath, label, onSuccess, onError);
+    _autoCreateJobThenStart(startupMode, savepointPath, label, onSuccess, onError, extraOpts);
     return;
   }
-  _doStartByJobId(jid, startupMode, savepointPath, onSuccess, onError);
+  _doStartByJobId(jid, startupMode, savepointPath, onSuccess, onError, extraOpts);
 }
 
 // Auto-creates a FlinkJob record from the current canvas nodes, then starts it.
@@ -2118,10 +2124,38 @@ function _autoCreateJobThenStart(startupMode, savepointPath, label, onSuccess, o
     target_db: 'ODS_CACHING',
     table_type: tableType,
     canvas_nodes: nodes.map(function(n){
-      return { id: n.id, kind: (n.type==='cdc-oracle'||n.type==='catalog'||n.type==='files'||n.type==='testdata') ? 'src'
-                                : (n.type==='doris-upsert'||n.type==='doris-append') ? 'tgt' : 'trf',
-               sub: n.type==='cdc-oracle' ? 'oracle' : n.type==='doris-upsert'||n.type==='doris-append' ? 'doris' : n.type,
-               label: n.id+'\n'+((n.data||{}).table||'').split('.').pop(),
+      var d = n.data || {};
+      var isSrc = n.type==='cdc-oracle'||n.type==='catalog'||n.type==='files'||n.type==='testdata';
+      var isTgt = n.type==='doris-upsert'||n.type==='doris-append';
+      // For source/target nodes the label second line is the table name.
+      // For transform nodes it is the primary condition/expression so the
+      // sql_generator can read label.split('\n')[1] to get the WHERE clause,
+      // computed column, quality rule, etc.  Each type uses a different data field:
+      var labelLine2;
+      if(isSrc || isTgt){
+        labelLine2 = (d.table||'').split('.').pop();
+      } else {
+        switch(n.type){
+          case 'filter':       labelLine2 = d.condition || ''; break;
+          case 'columns':      labelLine2 = d.expr      || ''; break;
+          case 'map':          labelLine2 = d.expr      || d.condition || ''; break;
+          case 'quality':      labelLine2 = d.rules     || ''; break;
+          case 'customsql':    labelLine2 = d.sql       || ''; break;
+          case 'pattern':      labelLine2 = d.sql       || ''; break;
+          case 'dedup':        labelLine2 = d.key       || ''; break;
+          case 'topn':         labelLine2 = d.partBy    || ''; break;
+          case 'window-agg':   labelLine2 = d.size      || ''; break;
+          case 'group-agg':    labelLine2 = d.groupBy   || ''; break;
+          case 'join':         labelLine2 = d.cond      || ''; break;
+          case 'interval-join':labelLine2 = d.cond      || ''; break;
+          case 'window-join':  labelLine2 = d.cond      || ''; break;
+          default:             labelLine2 = d.condition || d.expr || d.sql || d.key || d.cond || ''; break;
+        }
+      }
+      return { id: n.id,
+               kind: isSrc ? 'src' : isTgt ? 'tgt' : 'trf',
+               sub:  n.type==='cdc-oracle' ? 'oracle' : isTgt ? 'doris' : n.type,
+               label: n.id+'\n'+labelLine2,
                x: n.x, y: n.y };
     }),
     canvas_edges: edges.map(function(e){ return [e.from, e.to]; })
@@ -2149,7 +2183,7 @@ function _autoCreateJobThenStart(startupMode, savepointPath, label, onSuccess, o
     else { jobs.forEach(function(j){ if(j.name===jobName) j.api_id = created.id; }); }
     try { localStorage.setItem(LS_SUBMITTED, JSON.stringify(jobs)); } catch(e){}
     _injectSystemLog('INFO','job','Job record created — id='+created.id+', submitting to Flink…');
-    _doStartByJobId(created.id, startupMode, savepointPath, onSuccess, onError);
+    _doStartByJobId(created.id, startupMode, savepointPath, onSuccess, onError, extraOpts);
   })
   .catch(function(err){
     console.warn('Auto-create job failed:', err);
@@ -2159,9 +2193,14 @@ function _autoCreateJobThenStart(startupMode, savepointPath, label, onSuccess, o
   });
 }
 
-function _doStartByJobId(jid, startupMode, savepointPath, onSuccess, onError){
+function _doStartByJobId(jid, startupMode, savepointPath, onSuccess, onError, extraOpts){
   var body = { startup_mode: startupMode };
   if(savepointPath) body.savepoint_path = savepointPath;
+  // Forward optional timestamp / log-position parameters to the backend
+  if(extraOpts){
+    if(extraOpts.start_timestamp) body.start_timestamp = extraOpts.start_timestamp;
+    if(extraOpts.log_position)    body.log_position    = extraOpts.log_position;
+  }
   fetch('/api/etl/flink/jobs/'+jid+'/start', {
     method:'POST', headers:{'Content-Type':'application/json'},
     body: JSON.stringify(body)
@@ -2186,7 +2225,11 @@ function _doStartByJobId(jid, startupMode, savepointPath, onSuccess, onError){
   });
 }
 
-function _callJobStop(withSavepoint, onSuccess, onError){
+function _callJobStop(stopMode, onSuccess, onError){
+  // stopMode: "savepoint" | "drain" | "cancel" | "delete"
+  // Legacy boolean true/false still accepted for Restart path.
+  if(stopMode === true)  stopMode = 'savepoint';
+  if(stopMode === false) stopMode = 'cancel';
   var jid = _apiJobId();
   if(!jid){
     if(onSuccess) onSuccess(null);
@@ -2194,7 +2237,7 @@ function _callJobStop(withSavepoint, onSuccess, onError){
   }
   fetch('/api/etl/flink/jobs/'+jid+'/stop', {
     method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({with_savepoint: withSavepoint})
+    body: JSON.stringify({stop_mode: stopMode, with_savepoint: (stopMode === 'savepoint' || stopMode === 'drain')})
   })
   .then(function(r){ return r.json(); })
   .then(function(data){
@@ -2203,6 +2246,13 @@ function _callJobStop(withSavepoint, onSuccess, onError){
     if(sp){
       _activeSavepointPath = sp;
       _updateStoredJob(data.name||'', {savepoint_path: sp, state:'Paused'});
+    }
+    if(stopMode === 'delete'){
+      // Job record was removed — clear local references
+      _activeApiJobId = null;
+      var jname = data.name || '';
+      var jobs = getSubmittedJobs().filter(function(j){ return j.name !== jname; });
+      try { localStorage.setItem(LS_SUBMITTED, JSON.stringify(jobs)); } catch(e){}
     }
     if(onSuccess) onSuccess(data);
   })
@@ -2229,22 +2279,33 @@ function doStart(){
   } else if(mode.indexOf('log position') !== -1){
     startupMode = 'specific-offset'; label = 'Changes from log position';
   } else {
-    // Default: stream from current log position (safe for Oracle CDC — avoids
-    // snapshot phase which requires a durable DDL history store).
     startupMode = 'never'; label = 'Changes only from now';
+  }
+
+  // Read optional extra parameters from the visible rc-reveal inputs
+  var extraOpts = {};
+  if(startupMode === 'timestamp'){
+    var tsEl = document.getElementById('start-ts');
+    if(tsEl && tsEl.value) extraOpts.start_timestamp = tsEl.value;
+  }
+  if(startupMode === 'specific-offset'){
+    var posEl = document.getElementById('start-pos');
+    if(posEl && posEl.value) extraOpts.log_position = posEl.value;
   }
 
   // Optimistic UI update immediately
   jobState = 'Running';
   historyLog.unshift({time:new Date().toLocaleString(),ev:'Starting · '+label,user:'you',type:'start'});
   syncNames();
-  _injectSystemLog('INFO','job','Start requested — startup_mode='+startupMode);
+  _injectSystemLog('INFO','job','Start requested — startup_mode='+startupMode
+    +(extraOpts.start_timestamp ? ' ts='+extraOpts.start_timestamp : '')
+    +(extraOpts.log_position    ? ' pos='+extraOpts.log_position    : ''));
   _injectSystemLog('INFO','job','JobManager submitting job to cluster — startup_mode='+startupMode);
   _actEntry('▶', 'Job starting — '+label);
   toast('Starting… ('+label+')');
   showPage('monitor');
 
-  // Real API call
+  // Real API call — pass extraOpts so timestamp / log-position reach the backend
   _callJobStart(startupMode, null, label,
     function(data){
       if(data){
@@ -2259,7 +2320,8 @@ function doStart(){
       syncNames();
       _injectSystemLog('ERROR','job','Start failed: '+msg);
       buildMonitorCanvas();
-    }
+    },
+    extraOpts
   );
 }
 
@@ -2270,42 +2332,64 @@ function doStop(){
   var rc = document.querySelector('#stop-rc .rc-opt.on b');
   var mode = rc ? rc.textContent.trim() : 'Pause (savepoint)';
 
-  var withSavepoint, newState, label;
+  // Map UI label → API stop_mode
+  var stopMode, newState, label;
   if(mode.indexOf('Pause') !== -1){
-    withSavepoint = true;  newState = 'Paused'; label = 'Pause (savepoint)';
+    // Pause (savepoint) — STOP WITH SAVEPOINT, resume with zero data loss
+    stopMode = 'savepoint'; newState = 'Paused';  label = 'Pause (savepoint)';
   } else if(mode.indexOf('drain') !== -1 || mode.indexOf('finish windows') !== -1){
-    withSavepoint = true;  newState = 'Paused'; label = 'Drain and savepoint';
+    // Stop and finish windows (drain) — flush all data to Doris then savepoint
+    stopMode = 'drain';     newState = 'Paused';  label = 'Drain (all data written to Doris)';
   } else if(mode.indexOf('without savepoint') !== -1){
-    withSavepoint = false; newState = 'Stopped'; label = 'Stop without savepoint';
+    // Stop without savepoint — hard cancel, no state saved
+    stopMode = 'cancel';    newState = 'Stopped'; label = 'Stop without savepoint';
   } else if(mode.indexOf('delete') !== -1){
-    withSavepoint = false; newState = 'Stopped'; label = 'Stop and delete job';
+    // Stop and delete job — cancel then remove record from ETL Studio
+    stopMode = 'delete';    newState = 'Stopped'; label = 'Stop and delete job';
   } else {
-    withSavepoint = true;  newState = 'Paused'; label = 'Pause (savepoint)';
+    stopMode = 'savepoint'; newState = 'Paused';  label = 'Pause (savepoint)';
   }
 
   // Optimistic UI update
   jobState = newState;
   historyLog.unshift({time:new Date().toLocaleString(),ev:'Stopping · '+label,user:'you',type:'stop'});
   syncNames();
-  _injectSystemLog('INFO','job','Stop requested — with_savepoint='+withSavepoint);
-  if(withSavepoint){
-    _injectSystemLog('INFO','job','Triggering savepoint before shutdown…');
+  _injectSystemLog('INFO','job','Stop requested — stop_mode='+stopMode);
+  if(stopMode === 'savepoint' || stopMode === 'drain'){
+    _injectSystemLog('INFO','job', stopMode === 'drain'
+      ? 'Draining all operators — flushing buffers and open windows to Doris…'
+      : 'Triggering savepoint before shutdown…');
   }
   _actEntry('⏸', 'Job stopping — '+label);
   toast('Stopping… ('+label+')');
   showPage('monitor');
 
   // Real API call
-  _callJobStop(withSavepoint,
+  _callJobStop(stopMode,
     function(data){
+      if(stopMode === 'delete'){
+        // Job was deleted — clear canvas and go back to monitor list
+        nodes=[]; edges=[]; selNode=null; nodeSeq={}; undoStack=[];
+        jobState='Draft';
+        document.getElementById('job-name').value='new_pipeline';
+        resetMonLoad();
+        try { localStorage.removeItem(LS_KEY); } catch(e){}
+        renderCanvas();
+        syncNames();
+        _injectSystemLog('INFO','job','Job record deleted — canvas cleared');
+        toast('Job deleted from ETL Studio');
+        buildAllJobsTable();
+        buildMonitorCanvas();
+        return;
+      }
       if(data && data.savepoint_path){
         _injectSystemLog('CHECKPOINT','ckpt','Savepoint COMPLETED  path='+data.savepoint_path);
         _injectSystemLog('INFO','job','All operators stopped cleanly — state: '+newState);
-        // Show savepoint path in restart modal
         var el = document.getElementById('restart-sp-time');
         if(el) el.textContent = 'Savepoint at '+new Date().toLocaleString()+' · '+data.savepoint_path;
       } else {
-        _injectSystemLog('INFO','job','Job stopped — state: '+newState+(withSavepoint ? ' (savepoint may still be in progress)' : ''));
+        _injectSystemLog('INFO','job','Job stopped — state: '+newState
+          +(stopMode==='savepoint'||stopMode==='drain' ? ' (savepoint may still be in progress)' : ''));
       }
       buildMonitorCanvas();
     },
@@ -2527,21 +2611,29 @@ function _renderAllJobsTable(el, apiJobs){
   var rows = merged.map(function(j){
     var stateClass = {Running:'badge-g',Paused:'badge-gr',Failed:'badge-r','In review':'badge-b',Approved:'badge-b',Stopped:'badge-gr',Draft:'badge-gr'}[j.state]||'badge-gr';
 
-    // Monitor button: for any job that has a known Flink job ID (running, error, or stopped)
+    // Monitor button: for running/error jobs
     var monBtn = '';
     if(j.api_id && (j.status === 'running' || j.status === 'error' || j.flink_job_id)){
-      monBtn = '<button class="btn pri" style="font-size:11.5px;padding:3px 10px;margin-right:4px" '
+      monBtn = '<button class="btn pri" style="font-size:11.5px;padding:3px 9px;margin-right:4px" '
         +'onclick="monitorApiJob('+j.api_id+')">Monitor</button>';
     }
 
-    // Load & edit button
+    // Start button: for stopped / paused / failed / draft jobs that have a backend ID
+    var startBtn = '';
+    if(j.api_id && j.status !== 'running'){
+      var jNameEsc = (j.name||'').replace(/'/g,"\\'");
+      startBtn = '<button class="btn" style="font-size:11.5px;padding:3px 9px;margin-right:4px;color:var(--ok);border-color:#b2dfdb" '
+        +'onclick="openStartModal('+j.api_id+',\''+jNameEsc+'\')">▶</button>';
+    }
+
+    // Edit button — compact icon label so all 3 buttons fit in one line
     var loadBtn;
     if(j.lsIdx >= 0){
-      loadBtn = '<button class="btn" style="font-size:11.5px;padding:3px 10px" onclick="loadJobMonitor('+j.lsIdx+')">Load &amp; edit</button>';
+      loadBtn = '<button class="btn" style="font-size:11.5px;padding:3px 9px" title="Load &amp; edit" onclick="loadJobMonitor('+j.lsIdx+')">✎ Edit</button>';
     } else if(j.api_id){
-      loadBtn = '<button class="btn" style="font-size:11.5px;padding:3px 10px" onclick="loadJobFromApi('+j.api_id+')">Load &amp; edit</button>';
+      loadBtn = '<button class="btn" style="font-size:11.5px;padding:3px 9px" title="Load &amp; edit" onclick="loadJobFromApi('+j.api_id+')">✎ Edit</button>';
     } else {
-      loadBtn = '<button class="btn" style="font-size:11.5px;padding:3px 10px;opacity:.4;cursor:not-allowed" disabled>Load &amp; edit</button>';
+      loadBtn = '<button class="btn" style="font-size:11.5px;padding:3px 9px;opacity:.4;cursor:not-allowed" disabled title="No canvas data">✎ Edit</button>';
     }
 
     var prLink = j.pr_url
@@ -2557,12 +2649,20 @@ function _renderAllJobsTable(el, apiJobs){
       +'<td style="color:var(--mute);white-space:nowrap">'+j.reviewer+'</td>'
       +'<td style="color:var(--mute);font-size:12px;white-space:nowrap">'+j.submittedAt+'</td>'
       +'<td>'+prLink+'</td>'
-      +'<td style="text-align:right;white-space:nowrap">'+monBtn+loadBtn+'</td>'
+      +'<td class="col-actions">'+monBtn+startBtn+loadBtn+'</td>'
       +'</tr>';
   }).join('');
 
   el.innerHTML = '<div class="jtable"><table>'
-    +'<thead><tr><th>Job name</th><th>Status</th><th>Topology</th><th>Reviewer</th><th>Submitted</th><th>PR</th><th></th></tr></thead>'
+    +'<thead><tr>'
+    +'<th style="min-width:140px">Job name</th>'
+    +'<th style="min-width:80px">Status</th>'
+    +'<th style="min-width:140px">Topology</th>'
+    +'<th style="min-width:120px">Reviewer</th>'
+    +'<th style="min-width:140px">Submitted</th>'
+    +'<th style="min-width:60px">PR</th>'
+    +'<th class="col-actions"></th>'
+    +'</tr></thead>'
     +'<tbody>'+rows+'</tbody>'
     +'</table></div>';
 }
@@ -2576,6 +2676,22 @@ function monitorApiJob(apiId){
   loadJobFromApi(apiId);  // loads canvas, sets jobState, _activeApiJobId, navigates to canvas
   // After load completes it calls showPage('canvas') — redirect to monitor instead
   setTimeout(function(){ showPage('monitor'); }, 400);
+}
+
+// ═══════════════════════════════════════════════════════════════
+// openStartModal(apiId, jobName)
+// Opens the Start modal (page 12) pre-wired to a specific backend job ID
+// so the user picks a startup mode and clicks Start without leaving the
+// monitor page.  Called from the ▶ Start button in the All Jobs table.
+// ═══════════════════════════════════════════════════════════════
+function openStartModal(apiId, jobName){
+  // Wire _activeApiJobId so _callJobStart targets the right job
+  _activeApiJobId = apiId;
+  // Update the name shown in the Start modal header
+  var nm = document.getElementById('start-nm');
+  if(nm) nm.textContent = 'Start ' + jobName;
+  // Show the start page
+  showPage('start');
 }
 
 // Load a job from the All Jobs table and jump to the active monitor panel
@@ -3310,11 +3426,36 @@ function loadJobFromApi(jobId){
       if(beNodes.length){
         // Convert backend CanvasNode format → canvas node format
         nodes = beNodes.map(function(n){
-          var parts = (n.label||'').split('\n');
-          var tbl = parts[1] || '';
+          var parts  = (n.label||'').split('\n');
+          var line2  = (parts[1] || '').trim();
           var nodeType = n.sub==='oracle'?'cdc-oracle': n.sub==='doris'?'doris-upsert': n.sub||'filter';
+          // Source / target: line2 is the table name.
+          // Transform nodes: line2 is the primary condition/expression field.
+          // Decode it back into the right data key so every panel form renders
+          // the user's actual value instead of falling back to a hardcoded default.
+          var nodeData = { table: line2, pk: (j.src_pks||['ORDER_ID'])[0]||'ORDER_ID' };
+          if(n.kind === 'trf' || (n.kind !== 'src' && n.kind !== 'tgt')){
+            switch(n.sub){
+              case 'filter':       if(line2) nodeData.condition = line2; break;
+              case 'columns':      if(line2) nodeData.expr      = line2; break;
+              case 'map':          if(line2) nodeData.expr      = line2; break;
+              case 'quality':      if(line2) nodeData.rules     = line2; break;
+              case 'customsql':    if(line2) nodeData.sql       = line2; break;
+              case 'pattern':      if(line2) nodeData.sql       = line2; break;
+              case 'dedup':        if(line2) nodeData.key       = line2; break;
+              case 'topn':         if(line2) nodeData.partBy    = line2; break;
+              case 'window-agg':   if(line2) nodeData.size      = line2; break;
+              case 'group-agg':    if(line2) nodeData.groupBy   = line2; break;
+              case 'join':         if(line2) nodeData.cond      = line2; break;
+              case 'interval-join':if(line2) nodeData.cond      = line2; break;
+              case 'window-join':  if(line2) nodeData.cond      = line2; break;
+              default:             if(line2) nodeData.condition = line2; break;
+            }
+            // Clear table for transform nodes — they don't have a table
+            nodeData.table = '';
+          }
           return { id: n.id, type: nodeType, x: n.x||100, y: n.y||100,
-                   label: parts[0]||n.id, data: { table: tbl, pk: (j.src_pks||['ORDER_ID'])[0]||'ORDER_ID' } };
+                   label: parts[0]||n.id, data: nodeData };
         });
         edges = (j.canvas_edges||[]).map(function(e){ return {from:e[0],to:e[1]}; });
       } else {

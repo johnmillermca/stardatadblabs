@@ -78,6 +78,8 @@ def oracle_cdc_source_ddl(
     columns: list[dict],
     primary_keys: list[str],
     startup_mode: str = "latest-offset",
+    start_timestamp_ms: int | None = None,
+    start_scn: int | None = None,
 ) -> str:
     col_defs = _columns_to_flink_ddl(columns, primary_keys)
     src_id = f"src_oracle_{table_name}"
@@ -97,6 +99,19 @@ def oracle_cdc_source_ddl(
     # The original no-op storeRecord/recoverRecords meant the high-watermark SCN
     # written at end of snapshot was never persisted → streaming started at SCN 0.
     # Fixed: SchemalessHistory now stores records in a thread-safe in-memory list.
+    extra_props: list[str] = []
+    if startup_mode == "timestamp" and start_timestamp_ms is not None:
+        # scan.startup.mode=timestamp requires the epoch-ms offset property.
+        extra_props.append(
+            f"  'scan.startup.timestamp-millis' = '{start_timestamp_ms}'"
+        )
+    if startup_mode == "specific-offset" and start_scn is not None:
+        # Oracle-CDC 3.x: specific-offset reads from the given SCN.
+        # scan.startup.mode=specific-offset + scan.startup.specific-offset.scn
+        extra_props.append(
+            f"  'scan.startup.specific-offset.scn' = '{start_scn}'"
+        )
+    extra_block = (",\n" + ",\n".join(extra_props)) if extra_props else ""
     return f"""CREATE TABLE IF NOT EXISTS `{src_id}` (
 {col_defs}
 ) WITH (
@@ -113,7 +128,7 @@ def oracle_cdc_source_ddl(
   'debezium.log.mining.strategy'                     = 'redo_log_catalog',
   'debezium.database.history'                        = 'stardata.SchemalessHistory',
   'debezium.database.history.skip.unparseable.ddl'   = 'true',
-  'debezium.database.history.store.only.monitored.tables.ddl' = 'true'
+  'debezium.database.history.store.only.monitored.tables.ddl' = 'true'{extra_block}
 );"""
 
 
@@ -122,9 +137,27 @@ def mongodb_cdc_source_ddl(
     columns: list[dict],
     primary_keys: list[str],
     startup_mode: str = "initial",
+    start_timestamp_ms: int | None = None,
+    start_optime: str | None = None,
 ) -> str:
     col_defs = _columns_to_flink_ddl(columns, primary_keys)
     src_id = f"src_mongo_{collection_name}"
+    extra_props: list[str] = []
+    if startup_mode == "timestamp" and start_timestamp_ms is not None:
+        # MongoDB-CDC: scan.startup.mode=timestamp reads oplog from the given
+        # epoch-second (note: seconds, not milliseconds, for mongo-cdc 3.x).
+        start_epoch_s = start_timestamp_ms // 1000
+        extra_props.append(
+            f"  'scan.startup.timestamp-millis' = '{start_timestamp_ms}'"
+        )
+    if startup_mode == "specific-offset" and start_optime is not None:
+        # MongoDB oplog position: "seconds:increment" of a BSON Timestamp.
+        # scan.startup.mode=specific-offset + scan.startup.specific-offset.file/pos
+        # For mongo-cdc we encode as the oplog timestamp string.
+        extra_props.append(
+            f"  'scan.startup.specific-offset.timestamp' = '{start_optime}'"
+        )
+    extra_block = (",\n" + ",\n".join(extra_props)) if extra_props else ""
     return f"""CREATE TABLE IF NOT EXISTS `{src_id}` (
 {col_defs}
 ) WITH (
@@ -135,7 +168,7 @@ def mongodb_cdc_source_ddl(
   'database'           = 'cache_testing',
   'collection'         = '{collection_name}',
   'scan.startup.mode'  = '{startup_mode}',
-  'copy.existing'      = '{str(startup_mode == "initial").lower()}'
+  'copy.existing'      = '{str(startup_mode == "initial").lower()}'{extra_block}
 );"""
 
 
@@ -144,10 +177,23 @@ def postgres_cdc_source_ddl(
     columns: list[dict],
     primary_keys: list[str],
     startup_mode: str = "initial",
+    start_timestamp_ms: int | None = None,
+    start_lsn: str | None = None,
 ) -> str:
     col_defs = _columns_to_flink_ddl(columns, primary_keys)
     src_id = f"src_pg_{table_name}"
     slot_name = f"etl_cdc_{table_name.lower()}"
+    extra_props: list[str] = []
+    if startup_mode == "timestamp" and start_timestamp_ms is not None:
+        extra_props.append(
+            f"  'scan.startup.timestamp-millis' = '{start_timestamp_ms}'"
+        )
+    if startup_mode == "specific-offset" and start_lsn is not None:
+        # postgres-cdc 3.x: specific-offset reads WAL from the given LSN.
+        extra_props.append(
+            f"  'scan.startup.specific-offset.file' = '{start_lsn}'"
+        )
+    extra_block = (",\n" + ",\n".join(extra_props)) if extra_props else ""
     return f"""CREATE TABLE IF NOT EXISTS `{src_id}` (
 {col_defs}
 ) WITH (
@@ -161,7 +207,7 @@ def postgres_cdc_source_ddl(
   'table-name'             = '{table_name}',
   'slot.name'              = '{slot_name}',
   'scan.startup.mode'      = '{startup_mode}',
-  'decoding.plugin.name'   = 'pgoutput'
+  'decoding.plugin.name'   = 'pgoutput'{extra_block}
 );"""
 
 
@@ -292,6 +338,8 @@ def _node_source_ddl(
     columns: list[dict],
     pks: list[str],
     startup_mode: str = "never",
+    start_timestamp_ms: int | None = None,
+    start_log_position: str | None = None,
 ) -> tuple[str, str]:
     """Generate source DDL for a canvas source node. Returns (src_id, ddl)."""
     sub = node.get("sub", "oracle")
@@ -300,13 +348,29 @@ def _node_source_ddl(
 
     if sub == "oracle":
         src_id = f"src_oracle_{table_name}"
-        ddl = oracle_cdc_source_ddl(table_name, columns, pks, startup_mode=startup_mode)
+        scn = int(start_log_position) if startup_mode == "specific-offset" and start_log_position else None
+        ddl = oracle_cdc_source_ddl(
+            table_name, columns, pks,
+            startup_mode=startup_mode,
+            start_timestamp_ms=start_timestamp_ms,
+            start_scn=scn,
+        )
     elif sub == "mongodb":
         src_id = f"src_mongo_{table_name}"
-        ddl = mongodb_cdc_source_ddl(table_name, columns, pks, startup_mode=startup_mode)
+        ddl = mongodb_cdc_source_ddl(
+            table_name, columns, pks,
+            startup_mode=startup_mode,
+            start_timestamp_ms=start_timestamp_ms,
+            start_optime=start_log_position if startup_mode == "specific-offset" else None,
+        )
     elif sub == "postgres":
         src_id = f"src_pg_{table_name}"
-        ddl = postgres_cdc_source_ddl(table_name, columns, pks, startup_mode=startup_mode)
+        ddl = postgres_cdc_source_ddl(
+            table_name, columns, pks,
+            startup_mode=startup_mode,
+            start_timestamp_ms=start_timestamp_ms,
+            start_lsn=start_log_position if startup_mode == "specific-offset" else None,
+        )
     else:
         src_id = f"src_catalog_{table_name}"
         ddl = f"-- Catalog source: {table_name} (configure manually)\n"
@@ -322,6 +386,8 @@ def generate_canvas_sql(
     src_columns: list[dict],
     src_pks: list[str],
     startup_mode: str = "never",
+    start_timestamp_ms: int | None = None,
+    start_log_position: str | None = None,
 ) -> str:
     """
     Generate Flink SQL from canvas node graph.
@@ -347,7 +413,12 @@ def generate_canvas_sql(
     # 1. Source DDL
     src_ids: list[str] = []
     for sn in src_nodes:
-        src_id, ddl = _node_source_ddl(sn, src_columns, src_pks, startup_mode=startup_mode)
+        src_id, ddl = _node_source_ddl(
+            sn, src_columns, src_pks,
+            startup_mode=startup_mode,
+            start_timestamp_ms=start_timestamp_ms,
+            start_log_position=start_log_position,
+        )
         lines.append(ddl)
         lines.append("")
         src_ids.append(src_id)

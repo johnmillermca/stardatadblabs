@@ -229,6 +229,23 @@ def _map_to_iceberg_type(src_type: str) -> str:
 
 # ── Table creation ───────────────────────────────────────────────────────────
 
+async def drop_and_recreate_table_native(
+    table_name: str,
+    columns: list[dict],
+    primary_keys: list[str],
+) -> str:
+    """
+    DROP TABLE IF EXISTS then CREATE TABLE in ODS_CACHING.
+
+    Used by the full-snapshot start mode so stale data from a previous run is
+    never mixed with the fresh snapshot.  Returns the CREATE DDL executed.
+    """
+    await ensure_ods_caching()
+    await execute("ODS_CACHING", f"DROP TABLE IF EXISTS `ODS_CACHING`.`{table_name}`")
+    log.info("Dropped ODS_CACHING.%s for full-snapshot reload", table_name)
+    return await create_ods_table_native(table_name, columns, primary_keys)
+
+
 async def create_ods_table_native(
     table_name: str,
     columns: list[dict],
