@@ -1298,368 +1298,707 @@ metadata:
 ---
 apiVersion: v1
 data:
-  flink_client.py: "\"\"\"\nFlink SQL Gateway REST client.\nService: flinksql-gateway.flink.svc.cluster.local:8083\n\
-    API version: v3 (Flink 1.20 SQL Gateway REST API — sessions at /v3/sessions)\n\
-    \"\"\"\nfrom __future__ import annotations\n\nimport asyncio\nimport logging\n\
-    import os\nimport time\nfrom typing import Any\n\nimport httpx\n\nlog = logging.getLogger(__name__)\n\
-    \nFLINK_GATEWAY = os.getenv(\n    \"FLINK_GATEWAY_URL\",\n    \"http://flinksql-gateway.flink.svc.cluster.local:8083\"\
-    ,\n)\nFLINK_REST = os.getenv(\n    \"FLINK_REST_URL\",\n    \"http://flinksql-gateway.flink.svc.cluster.local:8081\"\
-    ,\n)\nTIMEOUT = 60.0\nPOLL_INTERVAL = 2.0   # seconds between status polls\nPOLL_MAX\
-    \ = 60         # max poll iterations (120 s)\n\n\nclass FlinkError(Exception):\n\
-    \    pass\n\n\n# ─────────────────────────────────────────────────────────────\n\
-    # Session management\n# ─────────────────────────────────────────────────────────────\n\
-    \nasync def open_session(session_name: str = \"etl-api\", properties: dict | None\
-    \ = None) -> str:\n    \"\"\"Open a SQL Gateway session, return session_handle.\"\
-    \"\"\n    url = f\"{FLINK_GATEWAY}/v3/sessions\"\n    payload = {\"sessionName\"\
-    : session_name, \"properties\": properties or {}}\n    async with httpx.AsyncClient(timeout=TIMEOUT)\
-    \ as client:\n        r = await client.post(url, json=payload)\n    r.raise_for_status()\n\
-    \    data = r.json()\n    sid = data.get(\"sessionHandle\")\n    if not sid:\n\
-    \        raise FlinkError(f\"No sessionHandle in response: {data}\")\n    log.info(\"\
-    Flink session opened: %s\", sid)\n    return sid\n\n\nasync def close_session(session_handle:\
-    \ str) -> None:\n    \"\"\"Close a SQL Gateway session.\"\"\"\n    url = f\"{FLINK_GATEWAY}/v3/sessions/{session_handle}\"\
-    \n    try:\n        async with httpx.AsyncClient(timeout=TIMEOUT) as client:\n\
-    \            await client.delete(url)\n        log.info(\"Flink session closed:\
-    \ %s\", session_handle)\n    except Exception as exc:\n        log.warning(\"\
-    Failed to close Flink session %s: %s\", session_handle, exc)\n\n\n# ─────────────────────────────────────────────────────────────\n\
-    # Statement execution\n# ─────────────────────────────────────────────────────────────\n\
-    \nasync def execute_statement(session_handle: str, statement: str) -> str:\n \
-    \   \"\"\"\n    Submit a SQL statement to an open session.\n    Returns operation_handle.\n\
-    \    \"\"\"\n    url = f\"{FLINK_GATEWAY}/v3/sessions/{session_handle}/statements\"\
-    \n    payload = {\"statement\": statement}\n    async with httpx.AsyncClient(timeout=TIMEOUT)\
-    \ as client:\n        r = await client.post(url, json=payload)\n    r.raise_for_status()\n\
-    \    data = r.json()\n    op = data.get(\"operationHandle\")\n    if not op:\n\
-    \        raise FlinkError(f\"No operationHandle in response: {data}\")\n    log.debug(\"\
-    Flink statement submitted, op=%s\", op)\n    return op\n\n\nasync def wait_for_operation(session_handle:\
-    \ str, operation_handle: str) -> str:\n    \"\"\"\n    Poll operation status until\
-    \ FINISHED, RUNNING, or FAILED.\n    Returns final status string.\n    \"\"\"\n\
-    \    url = f\"{FLINK_GATEWAY}/v3/sessions/{session_handle}/operations/{operation_handle}/status\"\
-    \n    for _ in range(POLL_MAX):\n        async with httpx.AsyncClient(timeout=TIMEOUT)\
-    \ as client:\n            r = await client.get(url)\n        r.raise_for_status()\n\
-    \        status = r.json().get(\"status\", \"UNKNOWN\")\n        log.debug(\"\
-    Flink op %s status: %s\", operation_handle, status)\n        # RUNNING / FINISHED\
-    \ = job is active or DDL completed — stop polling\n        # FAILED / CANCELED\
-    \ / CLOSED = genuine failures\n        # ERROR = SQL Gateway internal error tracking\
-    \ the op — treat like RUNNING\n        #         because the streaming job itself\
-    \ is likely alive in Flink\n        if status in (\"FINISHED\", \"RUNNING\", \"\
-    FAILED\", \"CANCELED\", \"CLOSED\", \"ERROR\"):\n            return status\n \
-    \       await asyncio.sleep(POLL_INTERVAL)\n    return \"TIMEOUT\"\n\n\nasync\
-    \ def fetch_result(session_handle: str, operation_handle: str) -> dict:\n    \"\
-    \"\"Fetch the first page of results for a finished operation.\"\"\"\n    url =\
-    \ f\"{FLINK_GATEWAY}/v3/sessions/{session_handle}/operations/{operation_handle}/result/0\"\
-    \n    async with httpx.AsyncClient(timeout=TIMEOUT) as client:\n        r = await\
-    \ client.get(url)\n    r.raise_for_status()\n    return r.json()\n\n\nasync def\
-    \ execute_ddl(session_handle: str, statement: str) -> None:\n    \"\"\"Execute\
-    \ a DDL statement (CREATE TABLE, SET, etc.) and wait for FINISHED.\"\"\"\n   \
-    \ op = await execute_statement(session_handle, statement)\n    status = await\
-    \ wait_for_operation(session_handle, op)\n    if status not in (\"FINISHED\",\
-    \ \"RUNNING\"):\n        raise FlinkError(f\"DDL failed with status {status}:\
-    \ {statement[:200]}\")\n\n\nasync def submit_insert(session_handle: str, statement:\
-    \ str, submit_time_ms: int | None = None) -> tuple[str, str]:\n    \"\"\"\n  \
-    \  Submit an INSERT INTO ... SELECT streaming job.\n    Returns (operation_handle,\
-    \ flink_job_id).\n\n    The Flink SQL Gateway returns NOT_READY immediately for\
-    \ a streaming INSERT\n    (the job is RUNNING but the result page hasn't materialised\
-    \ yet).\n    We poll nextResultUri until the result is PAYLOAD or we time out.\n\
-    \n    submit_time_ms: epoch-milliseconds recorded just before submission.  The\
-    \ REST\n    fallback filters to jobs that started after this timestamp so it cannot\n\
-    \    accidentally pick an older job from a previous session.\n    \"\"\"\n   \
-    \ if submit_time_ms is None:\n        submit_time_ms = int(time.time() * 1000)\n\
-    \    op = await execute_statement(session_handle, statement)\n    status = await\
-    \ wait_for_operation(session_handle, op)\n    # \"ERROR\" from the SQL Gateway\
-    \ op tracker does NOT mean the Flink job failed —\n    # it means the gateway\
-    \ itself had an error tracking the operation result.\n    # The streaming INSERT\
-    \ job is likely RUNNING in Flink. Only raise on \"FAILED\".\n    if status ==\
-    \ \"FAILED\":\n        raise FlinkError(f\"INSERT job failed. op={op}\")\n\n \
-    \   # Poll result pages until we get a PAYLOAD (job ID row) or time out.\n   \
-    \ # The SQL Gateway frequently returns 500 on result/0 for streaming INSERTs —\n\
-    \    # in that case skip straight to the REST fallback below.\n    next_token\
-    \ = 0\n    for _ in range(POLL_MAX):\n        url = (\n            f\"{FLINK_GATEWAY}/v3/sessions/{session_handle}\"\
-    \n            f\"/operations/{op}/result/{next_token}?rowFormat=JSON\"\n     \
-    \   )\n        try:\n            async with httpx.AsyncClient(timeout=TIMEOUT)\
-    \ as client:\n                r = await client.get(url)\n            if r.status_code\
-    \ >= 500:\n                log.debug(\"SQL Gateway result endpoint returned %s\
-    \ — using REST fallback\", r.status_code)\n                break   # jump to REST\
-    \ fallback\n            r.raise_for_status()\n            result = r.json()\n\
-    \        except Exception as exc:\n            log.debug(\"Result poll error (will\
-    \ use REST fallback): %s\", exc)\n            break\n\n        result_type = result.get(\"\
-    resultType\", \"\")\n        if result_type == \"PAYLOAD\":\n            job_id\
-    \ = _extract_job_id(result)\n            log.info(\"Flink job submitted: job_id=%s\
-    \ op=%s\", job_id, op)\n            return op, job_id\n        if result_type\
-    \ == \"EOS\":\n            break\n\n        # NOT_READY — advance token from nextResultUri\
-    \ if present\n        next_uri = result.get(\"nextResultUri\", \"\")\n       \
-    \ if next_uri:\n            try:\n                next_token = int(next_uri.split(\"\
-    /result/\")[1].split(\"?\")[0])\n            except (IndexError, ValueError):\n\
-    \                next_token = 0\n        await asyncio.sleep(POLL_INTERVAL)\n\n\
-    \    # Try the REST API /jobs/overview as a last-resort fallback to get the job\
-    \ ID\n    # (the SQL Gateway sometimes can't serve result/0 for a streaming INSERT\
-    \ op)\n    await asyncio.sleep(POLL_INTERVAL)   # give Flink time to register\
-    \ the new job\n    try:\n        jobs = await list_jobs()\n        # Filter to\
-    \ jobs that started *after* we submitted this INSERT so we cannot\n        # accidentally\
-    \ pick an older job from a previous session that is still running.\n        #\
-    \ Allow a 10-second window before submit_time_ms to handle clock skew.\n     \
-    \   min_start = submit_time_ms - 10_000\n        candidates = [\n            j\
-    \ for j in jobs\n            if j.get(\"state\") in (\"RUNNING\", \"CREATED\"\
-    , \"INITIALIZING\")\n            and j.get(\"start-time\", 0) >= min_start\n \
-    \       ]\n        if candidates:\n            # Pick the most recently started\
-    \ among matching candidates\n            candidates.sort(key=lambda j: j.get(\"\
-    start-time\", 0), reverse=True)\n            jid = candidates[0].get(\"jid\",\
-    \ \"unknown\")\n            log.info(\"Flink job ID from REST fallback (start-time\
-    \ filter): %s op=%s\", jid, op)\n            return op, jid\n        # If nothing\
-    \ passes the time filter, fall through to \"unknown\" rather than\n        # picking\
-    \ a stale job ID that would corrupt our state.\n    except Exception as exc:\n\
-    \        log.warning(\"REST fallback for job ID failed: %s\", exc)\n\n    log.warning(\"\
-    Could not extract job ID for op=%s — returning 'unknown'\", op)\n    return op,\
-    \ \"unknown\"\n\n\ndef _extract_job_id(result: dict) -> str:\n    \"\"\"\n   \
-    \ Extract the Flink job ID from a SQL Gateway PAYLOAD result.\n\n    The SQL Gateway\
-    \ v3 result format for INSERT is:\n      { \"resultType\": \"PAYLOAD\",\n    \
-    \    \"results\": {\n          \"columns\": [{\"name\": \"job id\", \"logicalType\"\
-    : {...}}],\n          \"data\": [{\"kind\": \"INSERT\", \"fields\": [\"<32-char-hex-job-id>\"\
-    ]}]\n        }\n      }\n    \"\"\"\n    # v3 format\n    results = result.get(\"\
-    results\") or {}\n    columns = results.get(\"columns\") or []\n    rows    =\
-    \ results.get(\"data\") or []\n\n    # Also handle older \"data\" top-level key\n\
-    \    if not rows:\n        rows    = result.get(\"data\", {}).get(\"data\") or\
-    \ []\n        columns = result.get(\"data\", {}).get(\"columns\") or []\n\n  \
-    \  # Find the column named \"job id\" (case-insensitive)\n    col_names = [c.get(\"\
-    name\", \"\").lower() for c in columns]\n    for col_idx, name in enumerate(col_names):\n\
-    \        if \"job\" in name:\n            for row in rows:\n                fields\
-    \ = row.get(\"fields\") or []\n                if col_idx < len(fields) and fields[col_idx]:\n\
-    \                    return str(fields[col_idx])\n\n    # Fallback: scan all fields\
-    \ for a 32-char hex string (Flink job ID format)\n    import re\n    _hex32 =\
-    \ re.compile(r'^[0-9a-f]{32}$', re.IGNORECASE)\n    for row in rows:\n       \
-    \ for f in (row.get(\"fields\") or []):\n            if f and _hex32.match(str(f)):\n\
-    \                return str(f)\n\n    return \"unknown\"\n\n\n# ─────────────────────────────────────────────────────────────\n\
-    # Job management (Flink REST API v1)\n# ─────────────────────────────────────────────────────────────\n\
-    \nasync def get_job_status(job_id: str) -> dict[str, Any]:\n    \"\"\"\n    Get\
-    \ live Flink job status from the REST API.\n    Returns {\"state\": str, \"name\"\
-    : str, \"start-time\": int, ...}\n\n    A 404 means Flink has no record of this\
-    \ job ID — the cluster was\n    restarted or the job was purged.  We return state=\"\
-    NOT_FOUND\" so\n    callers can distinguish \"cluster unreachable\" (UNKNOWN)\
-    \ from\n    \"job definitively gone\" (NOT_FOUND) and act accordingly.\n    \"\
-    \"\"\n    url = f\"{FLINK_REST}/jobs/{job_id}\"\n    try:\n        async with\
-    \ httpx.AsyncClient(timeout=TIMEOUT) as client:\n            r = await client.get(url)\n\
-    \        if r.status_code == 404:\n            log.warning(\"get_job_status %s:\
-    \ 404 — job not found in Flink\", job_id)\n            return {\"state\": \"NOT_FOUND\"\
-    , \"jid\": job_id}\n        r.raise_for_status()\n        return r.json()\n  \
-    \  except Exception as exc:\n        log.warning(\"get_job_status %s failed: %s\"\
-    , job_id, exc)\n        return {\"state\": \"UNKNOWN\", \"jid\": job_id}\n\n\n\
-    async def get_job_metrics(job_id: str) -> dict[str, Any]:\n    \"\"\"\n    Get\
-    \ throughput/checkpoint metrics for a running job.\n    Returns {\"records_per_second\"\
-    : float, \"checkpoints\": int, \"lag_ms\": int}\n\n    Flink's metrics endpoint\
-    \ returns HTTP 200 with an empty list even for\n    unknown/dead job IDs — this\
-    \ makes a dead job look \"running but idle\".\n    We first verify the job exists\
-    \ (get_job_status) and return empty dict\n    if the job is NOT_FOUND or in a\
-    \ terminal state.\n    \"\"\"\n    # Guard: don't pretend metrics are valid if\
-    \ the job is dead\n    status = await get_job_status(job_id)\n    if status.get(\"\
-    state\") in (\"NOT_FOUND\", \"FAILED\", \"CANCELED\", \"FINISHED\"):\n       \
-    \ return {}\n\n    metric_keys = (\n        \"numRecordsOutPerSecond,\"\n    \
-    \    \"numBytesOutPerSecond,\"\n        \"lastCheckpointSize,\"\n        \"lastCheckpointDuration\"\
-    \n    )\n    url = f\"{FLINK_REST}/jobs/{job_id}/metrics?get={metric_keys}\"\n\
-    \    try:\n        async with httpx.AsyncClient(timeout=TIMEOUT) as client:\n\
-    \            r = await client.get(url)\n        r.raise_for_status()\n       \
-    \ raw = r.json()\n        metrics: dict[str, Any] = {}\n        for m in raw:\n\
-    \            metrics[m.get(\"id\", \"\")] = m.get(\"value\", 0)\n        return\
-    \ {\n            \"records_per_second\": float(metrics.get(\"numRecordsOutPerSecond\"\
-    , 0)),\n            \"bytes_per_second\": float(metrics.get(\"numBytesOutPerSecond\"\
-    , 0)),\n            \"last_checkpoint_size\": int(metrics.get(\"lastCheckpointSize\"\
-    , 0)),\n            \"last_checkpoint_duration_ms\": int(metrics.get(\"lastCheckpointDuration\"\
-    , 0)),\n        }\n    except Exception as exc:\n        log.warning(\"get_job_metrics\
-    \ %s failed: %s\", job_id, exc)\n        return {}\n\n\nasync def get_job_checkpoints(job_id:\
-    \ str) -> list[dict]:\n    \"\"\"Return recent checkpoint history for a job.\"\
-    \"\"\n    url = f\"{FLINK_REST}/jobs/{job_id}/checkpoints\"\n    try:\n      \
-    \  async with httpx.AsyncClient(timeout=TIMEOUT) as client:\n            r = await\
-    \ client.get(url)\n        r.raise_for_status()\n        data = r.json()\n   \
-    \     history = data.get(\"history\") or []\n        return [\n            {\n\
-    \                \"id\": c.get(\"id\"),\n                \"status\": c.get(\"\
-    status\"),\n                \"duration_ms\": c.get(\"duration\"),\n          \
-    \      \"trigger_timestamp\": c.get(\"trigger_timestamp\"),\n                \"\
-    num_subtasks\": c.get(\"num_subtasks\"),\n            }\n            for c in\
-    \ history[-10:]  # last 10\n        ]\n    except Exception as exc:\n        log.warning(\"\
-    get_job_checkpoints %s failed: %s\", job_id, exc)\n        return []\n\n\nasync\
-    \ def cancel_job(job_id: str) -> None:\n    \"\"\"Cancel a running Flink job (no\
-    \ savepoint).\"\"\"\n    url = f\"{FLINK_REST}/jobs/{job_id}?mode=cancel\"\n \
-    \   try:\n        async with httpx.AsyncClient(timeout=TIMEOUT) as client:\n \
-    \           r = await client.patch(url)\n        r.raise_for_status()\n      \
-    \  log.info(\"Flink job cancelled: %s\", job_id)\n    except Exception as exc:\n\
-    \        log.warning(\"cancel_job %s failed: %s\", job_id, exc)\n        raise\
-    \ FlinkError(f\"Cancel failed: {exc}\") from exc\n\n\nasync def stop_with_savepoint(\n\
-    \    job_id: str,\n    savepoint_dir: str = \"/opt/flink/savepoints\",\n    drain:\
-    \ bool = False,\n) -> str:\n    \"\"\"\n    Stop a running Flink job with a savepoint\
-    \ (STOP WITH SAVEPOINT).\n\n    drain=True adds \"drain\": true to the payload\
-    \ which instructs the source\n    operators to flush their internal state (open\
-    \ windows, timers) and emit\n    all pending records before shutting down.  Every\
-    \ record from the source\n    will reach the Doris sink before the job exits.\
-    \  Use this before a schema\n    change or when you need a clean cutover.\n\n\
-    \    Returns the savepoint path on success, or raises FlinkError.\n    The stop+savepoint\
-    \ is triggered via the REST API and polled until complete.\n    Savepoint dir\
-    \ must be reachable from the JobManager — the JM PVC is at /opt/flink/ha.\n  \
-    \  \"\"\"\n    trigger_url = f\"{FLINK_REST}/jobs/{job_id}/savepoints\"\n    payload:\
-    \ dict = {\n        \"cancel-job\": True,\n        \"target-directory\": savepoint_dir,\n\
-    \    }\n    if drain:\n        # Flink REST API 1.17+: \"drain\": true flushes\
-    \ all data before stopping.\n        payload[\"drain\"] = True\n    try:\n   \
-    \     async with httpx.AsyncClient(timeout=TIMEOUT) as client:\n            r\
-    \ = await client.post(trigger_url, json=payload)\n        r.raise_for_status()\n\
-    \        trigger_id = r.json().get(\"request-id\")\n        if not trigger_id:\n\
-    \            raise FlinkError(f\"No request-id in savepoint trigger response:\
-    \ {r.json()}\")\n        log.info(\"Savepoint triggered for job %s, request_id=%s\"\
-    , job_id, trigger_id)\n    except Exception as exc:\n        log.warning(\"stop_with_savepoint\
-    \ trigger failed for %s: %s\", job_id, exc)\n        raise FlinkError(f\"Savepoint\
-    \ trigger failed: {exc}\") from exc\n\n    # Poll until savepoint completes or\
-    \ fails\n    poll_url = f\"{FLINK_REST}/jobs/{job_id}/savepoints/{trigger_id}\"\
-    \n    for _ in range(POLL_MAX):\n        await asyncio.sleep(POLL_INTERVAL)\n\
-    \        try:\n            async with httpx.AsyncClient(timeout=TIMEOUT) as client:\n\
-    \                r = await client.get(poll_url)\n            r.raise_for_status()\n\
-    \            data = r.json()\n            status = (data.get(\"status\") or {}).get(\"\
-    id\", \"IN_PROGRESS\")\n            if status == \"COMPLETED\":\n            \
-    \    sp_path = (data.get(\"operation\") or {}).get(\"location\", \"\")\n     \
-    \           log.info(\"Savepoint completed: %s\", sp_path)\n                return\
-    \ sp_path\n            if status == \"FAILED\":\n                reason = (data.get(\"\
-    operation\") or {}).get(\"failure-cause\", {}).get(\"class\", \"unknown\")\n \
-    \               raise FlinkError(f\"Savepoint FAILED: {reason}\")\n        except\
-    \ FlinkError:\n            raise\n        except Exception as exc:\n         \
-    \   log.debug(\"Polling savepoint status: %s\", exc)\n\n    raise FlinkError(f\"\
-    Savepoint did not complete within {POLL_MAX * POLL_INTERVAL}s\")\n\n\nasync def\
-    \ list_jobs() -> list[dict]:\n    \"\"\"List all Flink jobs from REST API.\"\"\
-    \"\n    url = f\"{FLINK_REST}/jobs/overview\"\n    try:\n        async with httpx.AsyncClient(timeout=TIMEOUT)\
-    \ as client:\n            r = await client.get(url)\n        r.raise_for_status()\n\
-    \        return r.json().get(\"jobs\", [])\n    except Exception as exc:\n   \
-    \     log.warning(\"list_jobs failed: %s\", exc)\n        return []\n\n\nasync\
-    \ def get_job_vertices(job_id: str) -> list[dict]:\n    \"\"\"\n    Return per-vertex\
-    \ (operator) busy-time metrics for a running job.\n    Calls GET /jobs/{jid}/vertices\
-    \ and for each vertex fetches its\n    busyTimeMsPerSecond metric from /jobs/{jid}/vertices/{vid}/metrics.\n\
-    \n    Returns a list of:\n      {\"id\": str, \"name\": str, \"busy_pct\": float,\
-    \ \"records_in\": int, \"records_out\": int}\n\n    busy_pct is derived from busyTimeMsPerSecond\
-    \ / 10 (the metric is ms per second,\n    so dividing by 10 converts it to a percentage).\n\
-    \    \"\"\"\n    vertices_url = f\"{FLINK_REST}/jobs/{job_id}/vertices\"\n   \
-    \ try:\n        async with httpx.AsyncClient(timeout=TIMEOUT) as client:\n   \
-    \         r = await client.get(vertices_url)\n        r.raise_for_status()\n \
-    \       raw_vertices = r.json().get(\"vertices\", [])\n    except Exception as\
-    \ exc:\n        log.warning(\"get_job_vertices %s failed: %s\", job_id, exc)\n\
-    \        return []\n\n    result: list[dict] = []\n    for v in raw_vertices:\n\
-    \        vid = v.get(\"id\", \"\")\n        vname = v.get(\"name\", vid)\n   \
-    \     busy_pct = 0.0\n        records_in = 0\n        records_out = 0\n      \
-    \  if vid:\n            try:\n                metric_keys = \"busyTimeMsPerSecond,numRecordsIn,numRecordsOut\"\
-    \n                murl = f\"{FLINK_REST}/jobs/{job_id}/vertices/{vid}/metrics?get={metric_keys}\"\
-    \n                async with httpx.AsyncClient(timeout=TIMEOUT) as client:\n \
-    \                   mr = await client.get(murl)\n                mr.raise_for_status()\n\
-    \                for m in mr.json():\n                    mid = m.get(\"id\",\
-    \ \"\")\n                    val = m.get(\"value\", 0)\n                    try:\n\
-    \                        fval = float(val)\n                    except (TypeError,\
-    \ ValueError):\n                        fval = 0.0\n                    if mid\
-    \ == \"busyTimeMsPerSecond\":\n                        # ms of busy time per second\
-    \ → percentage\n                        busy_pct = round(min(100.0, fval / 10.0),\
-    \ 1)\n                    elif mid == \"numRecordsIn\":\n                    \
-    \    records_in = int(fval)\n                    elif mid == \"numRecordsOut\"\
-    :\n                        records_out = int(fval)\n            except Exception\
-    \ as exc:\n                log.debug(\"get_job_vertices metrics for %s/%s failed:\
-    \ %s\", job_id, vid, exc)\n        result.append({\n            \"id\": vid,\n\
-    \            \"name\": vname,\n            \"busy_pct\": busy_pct,\n         \
-    \   \"records_in\": records_in,\n            \"records_out\": records_out,\n \
-    \       })\n    return result\n\n\n\nasync def get_job_exceptions(job_id: str)\
-    \ -> list[dict]:\n    \"\"\"\n    Return the exception history for a Flink job.\n\
-    \    Calls GET /jobs/{jid}/exceptions?maxExceptions=20.\n    Returns a list of\
-    \ {exception, task, location, timestamp} dicts.\n    \"\"\"\n    url = f\"{FLINK_REST}/jobs/{job_id}/exceptions?maxExceptions=20\"\
-    \n    try:\n        async with httpx.AsyncClient(timeout=TIMEOUT) as client:\n\
-    \            r = await client.get(url)\n        r.raise_for_status()\n       \
-    \ data = r.json()\n        all_exc: list[dict] = []\n        # Root exception\n\
-    \        root = data.get(\"root-exception\")\n        if root:\n            all_exc.append({\n\
-    \                \"exception\": root,\n                \"task\": \"root\",\n \
-    \               \"location\": \"\",\n                \"timestamp\": data.get(\"\
-    timestamp\", 0),\n            })\n        # All exceptions list\n        for exc\
-    \ in (data.get(\"all-exceptions\") or []):\n            all_exc.append({\n   \
-    \             \"exception\": exc.get(\"exception\", \"\"),\n                \"\
-    task\": exc.get(\"task\", \"\"),\n                \"location\": exc.get(\"location\"\
-    , \"\"),\n                \"timestamp\": exc.get(\"timestamp\", 0),\n        \
-    \    })\n        return all_exc\n    except Exception as exc:\n        log.warning(\"\
-    get_job_exceptions %s failed: %s\", job_id, exc)\n        return []\n\n\nasync\
-    \ def get_taskmanager_logs(job_id: str, max_lines: int = 200) -> list[dict]:\n\
-    \    \"\"\"\n    Return recent log lines from all TaskManagers for the given job.\n\
-    \n    Strategy:\n      1. GET /jobs/{jid}/vertices to get task vertex IDs\n  \
-    \    2. GET /taskmanagers to list all TM IDs\n      3. GET /taskmanagers/{tmid}/logs\
-    \ (plain text) for each TM — returns last\n         max_lines lines parsed into\
-    \ {ts, level, logger, msg, tm_id} entries.\n\n    Falls back to [] if the cluster\
-    \ is unreachable or returns no data.\n    \"\"\"\n    # 1. List all task manager\
-    \ IDs\n    try:\n        async with httpx.AsyncClient(timeout=TIMEOUT) as client:\n\
-    \            r = await client.get(f\"{FLINK_REST}/taskmanagers\")\n        r.raise_for_status()\n\
-    \        tm_ids = [tm[\"id\"] for tm in (r.json().get(\"taskmanagers\") or [])]\n\
-    \    except Exception as exc:\n        log.warning(\"get_taskmanager_logs: list\
-    \ TMs failed: %s\", exc)\n        return []\n\n    result: list[dict] = []\n \
-    \   for tm_id in tm_ids[:3]:  # cap at 3 TMs\n        try:\n            async\
-    \ with httpx.AsyncClient(timeout=TIMEOUT) as client:\n                r = await\
-    \ client.get(f\"{FLINK_REST}/taskmanagers/{tm_id}/log\")\n            r.raise_for_status()\n\
-    \            # Response is plain text — last N lines\n            raw_lines =\
-    \ r.text.splitlines()[-max_lines:]\n            for line in raw_lines:\n     \
-    \           result.append({\n                    \"tm_id\": tm_id,\n         \
-    \           \"raw\": line,\n                })\n        except Exception as exc:\n\
-    \            log.debug(\"get_taskmanager_logs: TM %s failed: %s\", tm_id, exc)\n\
-    \n    return result\n\n\nasync def get_job_logs(job_id: str, max_lines: int =\
-    \ 300) -> list[dict]:\n    \"\"\"\n    Return recent Flink JobManager log lines\
-    \ relevant to the given job.\n    Calls GET /jobmanager/logs (plain text), filters\
-    \ to lines containing job_id,\n    and returns them as {ts, level, logger, msg}\
-    \ dicts.\n\n    Falls back to [] if logs are unavailable (e.g. on managed clusters).\n\
-    \    \"\"\"\n    url = f\"{FLINK_REST}/jobmanager/log\"\n    try:\n        async\
-    \ with httpx.AsyncClient(timeout=TIMEOUT) as client:\n            r = await client.get(url)\n\
-    \        r.raise_for_status()\n        raw_lines = r.text.splitlines()\n     \
-    \   # Filter to lines mentioning the job_id; also include ERROR/Exception lines\
-    \ for context\n        job_short = job_id[:8]  # Flink logs use short IDs\n  \
-    \      relevant = [l for l in raw_lines if job_short in l or \"Exception\" in\
-    \ l or \" ERROR \" in l]\n        # Return last max_lines\n        import re as\
-    \ _re\n        # Flink log format:\n        # \"2026-12-04 04:49:00,123 INFO \
-    \ org.apache.flink.Foo     [] - message\"\n        # The [] is an MDC context\
-    \ placeholder (may be empty or contain thread names).\n        _flink_re = _re.compile(\n\
-    \            r'^(\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2},\\d+)\\s+'   # ts\n\
-    \            r'(TRACE|DEBUG|INFO|WARN|WARNING|ERROR|FATAL)\\s+'     # level\n\
-    \            r'(\\S+)'                                               # logger\
-    \ class\n            r'(?:\\s+\\[.*?\\])?\\s+-\\s+'                          \
-    \   # optional [MDC] - separator\n            r'(.*)'                        \
-    \                        # msg\n        )\n        out: list[dict] = []\n    \
-    \    for line in relevant[-max_lines:]:\n            m = _flink_re.match(line)\n\
-    \            if m:\n                # Shorten logger to last two segments for\
-    \ readability\n                full_logger = m.group(3)\n                short_logger\
-    \ = \".\".join(full_logger.split(\".\")[-2:]) if \".\" in full_logger else full_logger\n\
-    \                out.append({\"ts\": m.group(1), \"level\": m.group(2), \"logger\"\
-    : short_logger, \"msg\": m.group(4)})\n            else:\n                # Continuation\
-    \ line or non-standard — emit as INFO with raw content\n                out.append({\"\
-    ts\": \"\", \"level\": \"INFO\", \"logger\": \"flink\", \"msg\": line.strip()})\n\
-    \        return out\n    except Exception as exc:\n        log.warning(\"get_job_logs\
-    \ %s failed: %s\", job_id, exc)\n        return []\n\n\n# ─────────────────────────────────────────────────────────────\n\
-    # High-level pipeline submission\n# ─────────────────────────────────────────────────────────────\n\
-    \nasync def submit_sql_pipeline(\n    statements: list[str],\n    savepoint_path:\
-    \ str | None = None,\n    job_name: str = \"etl-api\",\n) -> tuple[str, list[str]]:\n\
-    \    \"\"\"\n    Open a session, execute all DDL statements, submit all INSERT\
-    \ statements.\n    Does NOT close the session on success — the session must stay\
-    \ open for the\n    lifetime of the streaming jobs inside it.\n    Returns (session_handle,\
-    \ job_ids).\n    On failure the session is closed and the exception is re-raised.\n\
-    \n    savepoint_path: when set, inject SET 'execution.savepoint.path' before INSERT\n\
-    \    statements so Flink restores state from that savepoint instead of starting\
-    \ fresh.\n    \"\"\"\n    sid = await open_session(\n        session_name=job_name,\n\
-    \        properties={\n            # Enable checkpointing — without this the interval\
-    \ is Long.MAX_VALUE\n            # and the Doris stream-load sink never commits\
-    \ rows to storage.\n            # 5s interval = rows visible in Doris within ~5\
-    \ seconds of arrival.\n            \"execution.checkpointing.interval\": \"5s\"\
-    ,\n            \"execution.checkpointing.mode\": \"AT_LEAST_ONCE\",\n        },\n\
-    \    )\n    job_ids: list[str] = []\n    try:\n        ddl_stmts = [s for s in\
-    \ statements if not s.strip().upper().startswith(\"INSERT\")]\n        insert_stmts\
-    \ = [s for s in statements if s.strip().upper().startswith(\"INSERT\")]\n\n  \
-    \      log.info(\"submit_sql_pipeline: session=%s ddl=%d insert=%d\", sid, len(ddl_stmts),\
-    \ len(insert_stmts))\n\n        # Execute all DDL first\n        for i, ddl in\
-    \ enumerate(ddl_stmts, 1):\n            log.info(\"DDL [%d/%d]: %s\", i, len(ddl_stmts),\
-    \ ddl[:200])\n            await execute_ddl(sid, ddl)\n            log.info(\"\
-    DDL [%d/%d] OK\", i, len(ddl_stmts))\n\n        # Restore from savepoint if provided\n\
-    \        if savepoint_path:\n            sp_stmt = f\"SET 'execution.savepoint.path'\
-    \ = '{savepoint_path}';\"\n            log.info(\"Restoring from savepoint: %s\"\
-    , savepoint_path)\n            await execute_ddl(sid, sp_stmt)\n\n        # Submit\
-    \ all INSERT jobs.\n        # Record t_submit immediately before each INSERT so\
-    \ the REST fallback\n        # only matches jobs that started after *this specific*\
-    \ submission —\n        # avoids the previous INSERT's job being re-matched for\
-    \ the next one.\n        for i, ins in enumerate(insert_stmts, 1):\n         \
-    \   t_submit = int(time.time() * 1000)\n            log.info(\"INSERT [%d/%d]\
-    \ submitting: %s\", i, len(insert_stmts), ins[:200])\n            _, job_id =\
-    \ await submit_insert(sid, ins, submit_time_ms=t_submit)\n            log.info(\"\
-    INSERT [%d/%d] submitted: flink_job_id=%s\", i, len(insert_stmts), job_id)\n \
-    \           job_ids.append(job_id)\n    except Exception:\n        await close_session(sid)\n\
-    \        raise\n\n    return sid, job_ids\n"
+  flink_client.py: |
+    """
+    Flink SQL Gateway REST client.
+    Service: flinksql-gateway.flink.svc.cluster.local:8083
+    API version: v3 (Flink 1.20 SQL Gateway REST API — sessions at /v3/sessions)
+    """
+    from __future__ import annotations
+
+    import asyncio
+    import logging
+    import os
+    import time
+    from typing import Any
+
+    import httpx
+
+    log = logging.getLogger(__name__)
+
+    FLINK_GATEWAY = os.getenv(
+        "FLINK_GATEWAY_URL",
+        "http://flinksql-gateway.flink.svc.cluster.local:8083",
+    )
+    FLINK_REST = os.getenv(
+        "FLINK_REST_URL",
+        "http://flinksql-gateway.flink.svc.cluster.local:8081",
+    )
+    TIMEOUT = 60.0
+    POLL_INTERVAL = 2.0   # seconds between status polls
+    POLL_MAX = 60         # max poll iterations (120 s)
+
+
+    class FlinkError(Exception):
+        pass
+
+
+    # ─────────────────────────────────────────────────────────────
+    # Session management
+    # ─────────────────────────────────────────────────────────────
+
+    async def open_session(session_name: str = "etl-api", properties: dict | None = None) -> str:
+        """Open a SQL Gateway session, return session_handle."""
+        url = f"{FLINK_GATEWAY}/v3/sessions"
+        payload = {"sessionName": session_name, "properties": properties or {}}
+        async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+            r = await client.post(url, json=payload)
+        r.raise_for_status()
+        data = r.json()
+        sid = data.get("sessionHandle")
+        if not sid:
+            raise FlinkError(f"No sessionHandle in response: {data}")
+        log.info("Flink session opened: %s", sid)
+        return sid
+
+
+    async def close_session(session_handle: str) -> None:
+        """Close a SQL Gateway session."""
+        url = f"{FLINK_GATEWAY}/v3/sessions/{session_handle}"
+        try:
+            async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+                await client.delete(url)
+            log.info("Flink session closed: %s", session_handle)
+        except Exception as exc:
+            log.warning("Failed to close Flink session %s: %s", session_handle, exc)
+
+
+    # ─────────────────────────────────────────────────────────────
+    # Statement execution
+    # ─────────────────────────────────────────────────────────────
+
+    async def execute_statement(session_handle: str, statement: str) -> str:
+        """
+        Submit a SQL statement to an open session.
+        Returns operation_handle.
+        """
+        url = f"{FLINK_GATEWAY}/v3/sessions/{session_handle}/statements"
+        payload = {"statement": statement}
+        async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+            r = await client.post(url, json=payload)
+        r.raise_for_status()
+        data = r.json()
+        op = data.get("operationHandle")
+        if not op:
+            raise FlinkError(f"No operationHandle in response: {data}")
+        log.debug("Flink statement submitted, op=%s", op)
+        return op
+
+
+    async def wait_for_operation(session_handle: str, operation_handle: str) -> str:
+        """
+        Poll operation status until FINISHED, RUNNING, or FAILED.
+        Returns final status string.
+        """
+        url = f"{FLINK_GATEWAY}/v3/sessions/{session_handle}/operations/{operation_handle}/status"
+        for _ in range(POLL_MAX):
+            async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+                r = await client.get(url)
+            r.raise_for_status()
+            status = r.json().get("status", "UNKNOWN")
+            log.debug("Flink op %s status: %s", operation_handle, status)
+            # RUNNING / FINISHED = job is active or DDL completed — stop polling
+            # FAILED / CANCELED / CLOSED = genuine failures
+            # ERROR = SQL Gateway internal error tracking the op — treat like RUNNING
+            #         because the streaming job itself is likely alive in Flink
+            if status in ("FINISHED", "RUNNING", "FAILED", "CANCELED", "CLOSED", "ERROR"):
+                return status
+            await asyncio.sleep(POLL_INTERVAL)
+        return "TIMEOUT"
+
+
+    async def fetch_result(session_handle: str, operation_handle: str) -> dict:
+        """Fetch the first page of results for a finished operation."""
+        url = f"{FLINK_GATEWAY}/v3/sessions/{session_handle}/operations/{operation_handle}/result/0"
+        async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+            r = await client.get(url)
+        r.raise_for_status()
+        return r.json()
+
+
+    async def execute_ddl(session_handle: str, statement: str) -> None:
+        """Execute a DDL statement (CREATE TABLE, SET, etc.) and wait for FINISHED."""
+        op = await execute_statement(session_handle, statement)
+        status = await wait_for_operation(session_handle, op)
+        if status not in ("FINISHED", "RUNNING"):
+            raise FlinkError(f"DDL failed with status {status}: {statement[:200]}")
+
+
+    async def submit_insert(session_handle: str, statement: str, submit_time_ms: int | None = None) -> tuple[str, str]:
+        """
+        Submit an INSERT INTO ... SELECT streaming job.
+        Returns (operation_handle, flink_job_id).
+
+        The Flink SQL Gateway returns NOT_READY immediately for a streaming INSERT
+        (the job is RUNNING but the result page hasn't materialised yet).
+        We poll nextResultUri until the result is PAYLOAD or we time out.
+
+        submit_time_ms: epoch-milliseconds recorded just before submission.  The REST
+        fallback filters to jobs that started after this timestamp so it cannot
+        accidentally pick an older job from a previous session.
+        """
+        if submit_time_ms is None:
+            submit_time_ms = int(time.time() * 1000)
+        op = await execute_statement(session_handle, statement)
+        status = await wait_for_operation(session_handle, op)
+        # "ERROR" from the SQL Gateway op tracker does NOT mean the Flink job failed —
+        # it means the gateway itself had an error tracking the operation result.
+        # The streaming INSERT job is likely RUNNING in Flink. Only raise on "FAILED".
+        if status == "FAILED":
+            raise FlinkError(f"INSERT job failed. op={op}")
+
+        # Poll result pages until we get a PAYLOAD (job ID row) or time out.
+        # The SQL Gateway frequently returns 500 on result/0 for streaming INSERTs —
+        # in that case skip straight to the REST fallback below.
+        next_token = 0
+        for _ in range(POLL_MAX):
+            url = (
+                f"{FLINK_GATEWAY}/v3/sessions/{session_handle}"
+                f"/operations/{op}/result/{next_token}?rowFormat=JSON"
+            )
+            try:
+                async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+                    r = await client.get(url)
+                if r.status_code >= 500:
+                    log.debug("SQL Gateway result endpoint returned %s — using REST fallback", r.status_code)
+                    break   # jump to REST fallback
+                r.raise_for_status()
+                result = r.json()
+            except Exception as exc:
+                log.debug("Result poll error (will use REST fallback): %s", exc)
+                break
+
+            result_type = result.get("resultType", "")
+            if result_type == "PAYLOAD":
+                job_id = _extract_job_id(result)
+                log.info("Flink job submitted: job_id=%s op=%s", job_id, op)
+                return op, job_id
+            if result_type == "EOS":
+                break
+
+            # NOT_READY — advance token from nextResultUri if present
+            next_uri = result.get("nextResultUri", "")
+            if next_uri:
+                try:
+                    next_token = int(next_uri.split("/result/")[1].split("?")[0])
+                except (IndexError, ValueError):
+                    next_token = 0
+            await asyncio.sleep(POLL_INTERVAL)
+
+        # Try the REST API /jobs/overview as a last-resort fallback to get the job ID
+        # (the SQL Gateway sometimes can't serve result/0 for a streaming INSERT op)
+        await asyncio.sleep(POLL_INTERVAL)   # give Flink time to register the new job
+        try:
+            jobs = await list_jobs()
+            # Filter to jobs that started *after* we submitted this INSERT so we cannot
+            # accidentally pick an older job from a previous session that is still running.
+            # Allow a 10-second window before submit_time_ms to handle clock skew.
+            min_start = submit_time_ms - 10_000
+            candidates = [
+                j for j in jobs
+                if j.get("state") in ("RUNNING", "CREATED", "INITIALIZING")
+                and j.get("start-time", 0) >= min_start
+            ]
+            if candidates:
+                # Pick the most recently started among matching candidates
+                candidates.sort(key=lambda j: j.get("start-time", 0), reverse=True)
+                jid = candidates[0].get("jid", "unknown")
+                log.info("Flink job ID from REST fallback (start-time filter): %s op=%s", jid, op)
+                return op, jid
+            # If nothing passes the time filter, fall through to "unknown" rather than
+            # picking a stale job ID that would corrupt our state.
+        except Exception as exc:
+            log.warning("REST fallback for job ID failed: %s", exc)
+
+        log.warning("Could not extract job ID for op=%s — returning 'unknown'", op)
+        return op, "unknown"
+
+
+    def _extract_job_id(result: dict) -> str:
+        """
+        Extract the Flink job ID from a SQL Gateway PAYLOAD result.
+
+        The SQL Gateway v3 result format for INSERT is:
+          { "resultType": "PAYLOAD",
+            "results": {
+              "columns": [{"name": "job id", "logicalType": {...}}],
+              "data": [{"kind": "INSERT", "fields": ["<32-char-hex-job-id>"]}]
+            }
+          }
+        """
+        # v3 format
+        results = result.get("results") or {}
+        columns = results.get("columns") or []
+        rows    = results.get("data") or []
+
+        # Also handle older "data" top-level key
+        if not rows:
+            rows    = result.get("data", {}).get("data") or []
+            columns = result.get("data", {}).get("columns") or []
+
+        # Find the column named "job id" (case-insensitive)
+        col_names = [c.get("name", "").lower() for c in columns]
+        for col_idx, name in enumerate(col_names):
+            if "job" in name:
+                for row in rows:
+                    fields = row.get("fields") or []
+                    if col_idx < len(fields) and fields[col_idx]:
+                        return str(fields[col_idx])
+
+        # Fallback: scan all fields for a 32-char hex string (Flink job ID format)
+        import re
+        _hex32 = re.compile(r'^[0-9a-f]{32}$', re.IGNORECASE)
+        for row in rows:
+            for f in (row.get("fields") or []):
+                if f and _hex32.match(str(f)):
+                    return str(f)
+
+        return "unknown"
+
+
+    # ─────────────────────────────────────────────────────────────
+    # Job management (Flink REST API v1)
+    # ─────────────────────────────────────────────────────────────
+
+    async def get_job_status(job_id: str) -> dict[str, Any]:
+        """
+        Get live Flink job status from the REST API.
+        Returns {"state": str, "name": str, "start-time": int, ...}
+
+        A 404 means Flink has no record of this job ID — the cluster was
+        restarted or the job was purged.  We return state="NOT_FOUND" so
+        callers can distinguish "cluster unreachable" (UNKNOWN) from
+        "job definitively gone" (NOT_FOUND) and act accordingly.
+        """
+        url = f"{FLINK_REST}/jobs/{job_id}"
+        try:
+            async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+                r = await client.get(url)
+            if r.status_code == 404:
+                log.warning("get_job_status %s: 404 — job not found in Flink", job_id)
+                return {"state": "NOT_FOUND", "jid": job_id}
+            r.raise_for_status()
+            return r.json()
+        except Exception as exc:
+            log.warning("get_job_status %s failed: %s", job_id, exc)
+            return {"state": "UNKNOWN", "jid": job_id}
+
+
+    async def get_job_metrics(job_id: str) -> dict[str, Any]:
+        """
+        Get throughput/checkpoint metrics for a running job.
+        Returns {"records_per_second": float, "checkpoints": int, "lag_ms": int}
+
+        Flink's metrics endpoint returns HTTP 200 with an empty list even for
+        unknown/dead job IDs — this makes a dead job look "running but idle".
+        We first verify the job exists (get_job_status) and return empty dict
+        if the job is NOT_FOUND or in a terminal state.
+        """
+        # Guard: don't pretend metrics are valid if the job is dead
+        status = await get_job_status(job_id)
+        if status.get("state") in ("NOT_FOUND", "FAILED", "CANCELED", "FINISHED"):
+            return {}
+
+        metric_keys = (
+            "numRecordsOutPerSecond,"
+            "numBytesOutPerSecond,"
+            "lastCheckpointSize,"
+            "lastCheckpointDuration"
+        )
+        url = f"{FLINK_REST}/jobs/{job_id}/metrics?get={metric_keys}"
+        try:
+            async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+                r = await client.get(url)
+            r.raise_for_status()
+            raw = r.json()
+            metrics: dict[str, Any] = {}
+            for m in raw:
+                metrics[m.get("id", "")] = m.get("value", 0)
+            return {
+                "records_per_second": float(metrics.get("numRecordsOutPerSecond", 0)),
+                "bytes_per_second": float(metrics.get("numBytesOutPerSecond", 0)),
+                "last_checkpoint_size": int(metrics.get("lastCheckpointSize", 0)),
+                "last_checkpoint_duration_ms": int(metrics.get("lastCheckpointDuration", 0)),
+            }
+        except Exception as exc:
+            log.warning("get_job_metrics %s failed: %s", job_id, exc)
+            return {}
+
+
+    async def get_job_checkpoints(job_id: str) -> list[dict]:
+        """Return recent checkpoint history for a job."""
+        url = f"{FLINK_REST}/jobs/{job_id}/checkpoints"
+        try:
+            async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+                r = await client.get(url)
+            r.raise_for_status()
+            data = r.json()
+            history = data.get("history") or []
+            return [
+                {
+                    "id": c.get("id"),
+                    "status": c.get("status"),
+                    "duration_ms": c.get("duration"),
+                    "trigger_timestamp": c.get("trigger_timestamp"),
+                    "num_subtasks": c.get("num_subtasks"),
+                }
+                for c in history[-10:]  # last 10
+            ]
+        except Exception as exc:
+            log.warning("get_job_checkpoints %s failed: %s", job_id, exc)
+            return []
+
+
+    async def cancel_job(job_id: str) -> None:
+        """Cancel a running Flink job (no savepoint)."""
+        url = f"{FLINK_REST}/jobs/{job_id}?mode=cancel"
+        try:
+            async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+                r = await client.patch(url)
+            r.raise_for_status()
+            log.info("Flink job cancelled: %s", job_id)
+        except Exception as exc:
+            log.warning("cancel_job %s failed: %s", job_id, exc)
+            raise FlinkError(f"Cancel failed: {exc}") from exc
+
+
+    async def stop_with_savepoint(
+        job_id: str,
+        savepoint_dir: str = "/opt/flink/savepoints",
+        drain: bool = False,
+    ) -> str:
+        """
+        Stop a running Flink job with a savepoint (STOP WITH SAVEPOINT).
+
+        drain=True adds "drain": true to the payload which instructs the source
+        operators to flush their internal state (open windows, timers) and emit
+        all pending records before shutting down.  Every record from the source
+        will reach the Doris sink before the job exits.  Use this before a schema
+        change or when you need a clean cutover.
+
+        Returns the savepoint path on success, or raises FlinkError.
+        The stop+savepoint is triggered via the REST API and polled until complete.
+        Savepoint dir must be reachable from the JobManager — the JM PVC is at /opt/flink/ha.
+        """
+        trigger_url = f"{FLINK_REST}/jobs/{job_id}/savepoints"
+        payload: dict = {
+            "cancel-job": True,
+            "target-directory": savepoint_dir,
+        }
+        if drain:
+            # Flink REST API 1.17+: "drain": true flushes all data before stopping.
+            payload["drain"] = True
+        try:
+            async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+                r = await client.post(trigger_url, json=payload)
+            r.raise_for_status()
+            trigger_id = r.json().get("request-id")
+            if not trigger_id:
+                raise FlinkError(f"No request-id in savepoint trigger response: {r.json()}")
+            log.info("Savepoint triggered for job %s, request_id=%s", job_id, trigger_id)
+        except Exception as exc:
+            log.warning("stop_with_savepoint trigger failed for %s: %s", job_id, exc)
+            raise FlinkError(f"Savepoint trigger failed: {exc}") from exc
+
+        # Poll until savepoint completes or fails
+        poll_url = f"{FLINK_REST}/jobs/{job_id}/savepoints/{trigger_id}"
+        for _ in range(POLL_MAX):
+            await asyncio.sleep(POLL_INTERVAL)
+            try:
+                async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+                    r = await client.get(poll_url)
+                r.raise_for_status()
+                data = r.json()
+                status = (data.get("status") or {}).get("id", "IN_PROGRESS")
+                if status == "COMPLETED":
+                    sp_path = (data.get("operation") or {}).get("location", "")
+                    log.info("Savepoint completed: %s", sp_path)
+                    return sp_path
+                if status == "FAILED":
+                    reason = (data.get("operation") or {}).get("failure-cause", {}).get("class", "unknown")
+                    raise FlinkError(f"Savepoint FAILED: {reason}")
+            except FlinkError:
+                raise
+            except Exception as exc:
+                log.debug("Polling savepoint status: %s", exc)
+
+        raise FlinkError(f"Savepoint did not complete within {POLL_MAX * POLL_INTERVAL}s")
+
+
+    async def list_jobs() -> list[dict]:
+        """List all Flink jobs from REST API."""
+        url = f"{FLINK_REST}/jobs/overview"
+        try:
+            async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+                r = await client.get(url)
+            r.raise_for_status()
+            return r.json().get("jobs", [])
+        except Exception as exc:
+            log.warning("list_jobs failed: %s", exc)
+            return []
+
+
+    async def get_job_vertices(job_id: str) -> list[dict]:
+        """
+        Return per-vertex (operator) busy-time metrics for a running job.
+        Calls GET /jobs/{jid}/vertices and for each vertex fetches its
+        busyTimeMsPerSecond metric from /jobs/{jid}/vertices/{vid}/metrics.
+
+        Returns a list of:
+          {"id": str, "name": str, "busy_pct": float, "records_in": int, "records_out": int}
+
+        busy_pct is derived from busyTimeMsPerSecond / 10 (the metric is ms per second,
+        so dividing by 10 converts it to a percentage).
+        """
+        vertices_url = f"{FLINK_REST}/jobs/{job_id}/vertices"
+        try:
+            async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+                r = await client.get(vertices_url)
+            r.raise_for_status()
+            raw_vertices = r.json().get("vertices", [])
+        except Exception as exc:
+            log.warning("get_job_vertices %s failed: %s", job_id, exc)
+            return []
+
+        result: list[dict] = []
+        for v in raw_vertices:
+            vid = v.get("id", "")
+            vname = v.get("name", vid)
+            busy_pct = 0.0
+            records_in = 0
+            records_out = 0
+            if vid:
+                try:
+                    metric_keys = "busyTimeMsPerSecond,numRecordsIn,numRecordsOut"
+                    murl = f"{FLINK_REST}/jobs/{job_id}/vertices/{vid}/metrics?get={metric_keys}"
+                    async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+                        mr = await client.get(murl)
+                    mr.raise_for_status()
+                    for m in mr.json():
+                        mid = m.get("id", "")
+                        val = m.get("value", 0)
+                        try:
+                            fval = float(val)
+                        except (TypeError, ValueError):
+                            fval = 0.0
+                        if mid == "busyTimeMsPerSecond":
+                            # ms of busy time per second → percentage
+                            busy_pct = round(min(100.0, fval / 10.0), 1)
+                        elif mid == "numRecordsIn":
+                            records_in = int(fval)
+                        elif mid == "numRecordsOut":
+                            records_out = int(fval)
+                except Exception as exc:
+                    log.debug("get_job_vertices metrics for %s/%s failed: %s", job_id, vid, exc)
+            result.append({
+                "id": vid,
+                "name": vname,
+                "busy_pct": busy_pct,
+                "records_in": records_in,
+                "records_out": records_out,
+            })
+        return result
+
+
+
+    async def get_job_exceptions(job_id: str) -> list[dict]:
+        """
+        Return the exception history for a Flink job.
+        Calls GET /jobs/{jid}/exceptions?maxExceptions=20.
+        Returns a list of {exception, task, location, timestamp} dicts.
+        """
+        url = f"{FLINK_REST}/jobs/{job_id}/exceptions?maxExceptions=20"
+        try:
+            async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+                r = await client.get(url)
+            r.raise_for_status()
+            data = r.json()
+            all_exc: list[dict] = []
+            # Root exception
+            root = data.get("root-exception")
+            if root:
+                all_exc.append({
+                    "exception": root,
+                    "task": "root",
+                    "location": "",
+                    "timestamp": data.get("timestamp", 0),
+                })
+            # All exceptions list
+            for exc in (data.get("all-exceptions") or []):
+                all_exc.append({
+                    "exception": exc.get("exception", ""),
+                    "task": exc.get("task", ""),
+                    "location": exc.get("location", ""),
+                    "timestamp": exc.get("timestamp", 0),
+                })
+            return all_exc
+        except Exception as exc:
+            log.warning("get_job_exceptions %s failed: %s", job_id, exc)
+            return []
+
+
+    async def get_taskmanager_logs(job_id: str, max_lines: int = 200) -> list[dict]:
+        """
+        Return recent log lines from all TaskManagers for the given job.
+
+        Strategy:
+          1. GET /jobs/{jid}/vertices to get task vertex IDs
+          2. GET /taskmanagers to list all TM IDs
+          3. GET /taskmanagers/{tmid}/logs (plain text) for each TM — returns last
+             max_lines lines parsed into {ts, level, logger, msg, tm_id} entries.
+
+        Falls back to [] if the cluster is unreachable or returns no data.
+        """
+        # 1. List all task manager IDs
+        try:
+            async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+                r = await client.get(f"{FLINK_REST}/taskmanagers")
+            r.raise_for_status()
+            tm_ids = [tm["id"] for tm in (r.json().get("taskmanagers") or [])]
+        except Exception as exc:
+            log.warning("get_taskmanager_logs: list TMs failed: %s", exc)
+            return []
+
+        result: list[dict] = []
+        for tm_id in tm_ids[:3]:  # cap at 3 TMs
+            try:
+                async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+                    r = await client.get(f"{FLINK_REST}/taskmanagers/{tm_id}/log")
+                r.raise_for_status()
+                # Response is plain text — last N lines
+                raw_lines = r.text.splitlines()[-max_lines:]
+                for line in raw_lines:
+                    result.append({
+                        "tm_id": tm_id,
+                        "raw": line,
+                    })
+            except Exception as exc:
+                log.debug("get_taskmanager_logs: TM %s failed: %s", tm_id, exc)
+
+        return result
+
+
+    async def get_job_logs(job_id: str, max_lines: int = 300) -> list[dict]:
+        """
+        Return recent Flink JobManager log lines relevant to the given job.
+        Calls GET /jobmanager/logs (plain text), filters to lines containing job_id,
+        and returns them as {ts, level, logger, msg} dicts.
+
+        Falls back to [] if logs are unavailable (e.g. on managed clusters).
+        """
+        url = f"{FLINK_REST}/jobmanager/log"
+        try:
+            async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+                r = await client.get(url)
+            r.raise_for_status()
+            raw_lines = r.text.splitlines()
+            # Filter to lines mentioning the job_id; also include ERROR/Exception lines for context
+            job_short = job_id[:8]  # Flink logs use short IDs
+            relevant = [l for l in raw_lines if job_short in l or "Exception" in l or " ERROR " in l]
+            # Return last max_lines
+            import re as _re
+            # Flink log format:
+            # "2026-12-04 04:49:00,123 INFO  org.apache.flink.Foo     [] - message"
+            # The [] is an MDC context placeholder (may be empty or contain thread names).
+            _flink_re = _re.compile(
+                r'^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d+)\s+'   # ts
+                r'(TRACE|DEBUG|INFO|WARN|WARNING|ERROR|FATAL)\s+'     # level
+                r'(\S+)'                                               # logger class
+                r'(?:\s+\[.*?\])?\s+-\s+'                             # optional [MDC] - separator
+                r'(.*)'                                                # msg
+            )
+            out: list[dict] = []
+            for line in relevant[-max_lines:]:
+                m = _flink_re.match(line)
+                if m:
+                    # Shorten logger to last two segments for readability
+                    full_logger = m.group(3)
+                    short_logger = ".".join(full_logger.split(".")[-2:]) if "." in full_logger else full_logger
+                    out.append({"ts": m.group(1), "level": m.group(2), "logger": short_logger, "msg": m.group(4)})
+                else:
+                    # Continuation line or non-standard — emit as INFO with raw content
+                    out.append({"ts": "", "level": "INFO", "logger": "flink", "msg": line.strip()})
+            return out
+        except Exception as exc:
+            log.warning("get_job_logs %s failed: %s", job_id, exc)
+            return []
+
+
+    # ─────────────────────────────────────────────────────────────
+    # High-level pipeline submission
+    # ─────────────────────────────────────────────────────────────
+
+    async def submit_sql_pipeline(
+        statements: list[str],
+        savepoint_path: str | None = None,
+        job_name: str = "etl-api",
+    ) -> tuple[str, list[str]]:
+        """
+        Open a session, execute all DDL statements, submit all INSERT statements.
+        Does NOT close the session on success — the session must stay open for the
+        lifetime of the streaming jobs inside it.
+        Returns (session_handle, job_ids).
+        On failure the session is closed and the exception is re-raised.
+
+        savepoint_path: when set, inject SET 'execution.savepoint.path' before INSERT
+        statements so Flink restores state from that savepoint instead of starting fresh.
+        """
+        sid = await open_session(
+            session_name=job_name,
+            properties={
+                # Enable checkpointing — without this the interval is Long.MAX_VALUE
+                # and the Doris stream-load sink never commits rows to storage.
+                # 5s interval = rows visible in Doris within ~5 seconds of arrival.
+                "execution.checkpointing.interval": "5s",
+                "execution.checkpointing.mode": "AT_LEAST_ONCE",
+            },
+        )
+        job_ids: list[str] = []
+        try:
+            def _is_insert(stmt: str) -> bool:
+                # Strip leading SQL line comments (-- ...) before classifying.
+                # e.g. "-- Deduplication using ROW_NUMBER\nINSERT INTO ..." must be INSERT.
+                stripped = "\n".join(
+                    line for line in stmt.splitlines() if not line.strip().startswith("--")
+                ).strip()
+                return stripped.upper().startswith("INSERT")
+
+            ddl_stmts = [s for s in statements if not _is_insert(s)]
+            insert_stmts = [s for s in statements if _is_insert(s)]
+
+            log.info("submit_sql_pipeline: session=%s ddl=%d insert=%d", sid, len(ddl_stmts), len(insert_stmts))
+
+            # Execute all DDL first
+            for i, ddl in enumerate(ddl_stmts, 1):
+                log.info("DDL [%d/%d]: %s", i, len(ddl_stmts), ddl[:200])
+                await execute_ddl(sid, ddl)
+                log.info("DDL [%d/%d] OK", i, len(ddl_stmts))
+
+            # Restore from savepoint if provided
+            if savepoint_path:
+                sp_stmt = f"SET 'execution.savepoint.path' = '{savepoint_path}';"
+                log.info("Restoring from savepoint: %s", savepoint_path)
+                await execute_ddl(sid, sp_stmt)
+
+            # Submit all INSERT jobs.
+            # Record t_submit immediately before each INSERT so the REST fallback
+            # only matches jobs that started after *this specific* submission —
+            # avoids the previous INSERT's job being re-matched for the next one.
+            for i, ins in enumerate(insert_stmts, 1):
+                t_submit = int(time.time() * 1000)
+                log.info("INSERT [%d/%d] submitting: %s", i, len(insert_stmts), ins[:200])
+                _, job_id = await submit_insert(sid, ins, submit_time_ms=t_submit)
+                log.info("INSERT [%d/%d] submitted: flink_job_id=%s", i, len(insert_stmts), job_id)
+                job_ids.append(job_id)
+        except Exception:
+            await close_session(sid)
+            raise
+
+        return sid, job_ids
 kind: ConfigMap
 metadata:
   labels:
     app: etl-api
+  creationTimestamp: null
   name: etl-api-flink-client
   namespace: prod

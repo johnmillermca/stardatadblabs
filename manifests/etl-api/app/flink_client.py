@@ -654,8 +654,16 @@ async def submit_sql_pipeline(
     )
     job_ids: list[str] = []
     try:
-        ddl_stmts = [s for s in statements if not s.strip().upper().startswith("INSERT")]
-        insert_stmts = [s for s in statements if s.strip().upper().startswith("INSERT")]
+        def _is_insert(stmt: str) -> bool:
+            # Strip leading SQL line comments (-- ...) before classifying.
+            # e.g. "-- Deduplication using ROW_NUMBER\nINSERT INTO ..." must be INSERT.
+            stripped = "\n".join(
+                line for line in stmt.splitlines() if not line.strip().startswith("--")
+            ).strip()
+            return stripped.upper().startswith("INSERT")
+
+        ddl_stmts = [s for s in statements if not _is_insert(s)]
+        insert_stmts = [s for s in statements if _is_insert(s)]
 
         log.info("submit_sql_pipeline: session=%s ddl=%d insert=%d", sid, len(ddl_stmts), len(insert_stmts))
 
