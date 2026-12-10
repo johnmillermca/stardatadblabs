@@ -243,7 +243,11 @@ def doris_sink_ddl(
   'write.upsert.enabled'   = 'true'
 );"""
     else:
-        return f"""CREATE TABLE IF NOT EXISTS `{sink_id}` (
+        # DROP + CREATE (not IF NOT EXISTS) so each fresh session always uses
+        # the current schema. Each job start opens a new SQL Gateway session so
+        # the DROP only affects the in-session virtual table, not Doris data.
+        return f"""DROP TABLE IF EXISTS `{sink_id}`;
+CREATE TABLE `{sink_id}` (
 {col_defs}
 ) WITH (
   'connector'              = 'doris',
