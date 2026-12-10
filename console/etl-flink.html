@@ -273,7 +273,7 @@ table.t th{color:var(--mute);font-weight:600;background:#fafbfc}
 <div class="page on" id="p-canvas" style="flex-direction:column">
   <!-- top bar -->
   <div class="top-bar">
-    <input id="job-name" class="inp" value="new_pipeline" style="width:160px;font-weight:700;font-size:14px" title="Pipeline name" oninput="syncNames();saveState()">
+    <input id="job-name" class="inp" value="new_pipeline" style="width:160px;font-weight:700;font-size:14px" title="Pipeline name" oninput="onJobNameInput()">
     <span class="etl-badge">Flink ETL</span>
     <span class="chip draft" id="job-state-chip">Draft</span>
     <span class="sp"></span>
@@ -393,6 +393,15 @@ table.t th{color:var(--mute);font-weight:600;background:#fafbfc}
       <button class="btn pri" id="val-btn" onclick="runValidate()">Validate</button>
       <button class="btn" onclick="showPage('start')">Start job</button>
       <button class="btn" onclick="openModal('settings-modal')">⚙</button>
+    </div>
+    <!-- Job selector row -->
+    <div style="padding:10px 16px 0;display:flex;align-items:center;gap:8px;flex-wrap:wrap;border-bottom:1px solid var(--line2)">
+      <label style="font-weight:600;font-size:13px;white-space:nowrap">Job</label>
+      <select class="sel" id="val-job-sel" style="width:260px" onchange="onValidateJobChange()">
+        <option value="">— current canvas —</option>
+      </select>
+      <span id="val-job-meta" style="font-size:12px;color:var(--mute)"></span>
+      <button class="btn" style="font-size:11.5px;padding:3px 9px" onclick="loadValidateJobs(true)" title="Refresh job list">↻</button>
     </div>
     <div style="padding:14px 16px" id="val-results">
       <div style="color:var(--mute);font-size:13px">Click Validate to run checks.</div>
@@ -1042,7 +1051,7 @@ function showPage(p, sub) {
     if(p==='history') buildHistory();
     if(p==='preview') { loadPreviewJobs(); }
     if(p==='restart') { _populateSavepointTable(); }
-    if(p==='validate') {/* just show */}
+    if(p==='validate') { loadValidateJobs(); }
   }
   // update nav active state
   document.querySelectorAll('.nav-link').forEach(function(b){b.classList.remove('on');});
@@ -1849,6 +1858,22 @@ var _cachedSQL = '';
 function generateSQL(){ return _cachedSQL; }
 
 function _fetchSqlFromBackend(onDone){
+  // If a saved job is active (e.g. selected on Validate page), fetch SQL directly
+  // from the backend job record — avoids edge-format mismatches and missing data.dbtype
+  // that occur when the canvas nodes/edges were rebuilt from a saved job.
+  if(_activeApiJobId){
+    fetch('/api/etl/flink/jobs/'+_activeApiJobId+'/sql')
+      .then(function(r){ return r.json(); })
+      .then(function(data){
+        _cachedSQL = data.sql || '-- (empty)';
+        if(onDone) onDone(_cachedSQL);
+      })
+      .catch(function(err){
+        _cachedSQL = '-- Error fetching SQL from backend: ' + err;
+        if(onDone) onDone(_cachedSQL);
+      });
+    return;
+  }
   if(!nodes.length){
     _cachedSQL = '-- Add a source and target block to generate SQL.';
     if(onDone) onDone(_cachedSQL);
@@ -1857,10 +1882,15 @@ function _fetchSqlFromBackend(onDone){
   var jobName = (document.getElementById('job-name')||{value:'new_pipeline'}).value || 'new_pipeline';
   var tgtNode = nodes.find(function(n){ return n.type==='doris-upsert'||n.type==='doris-append'; });
   var targetTable = tgtNode ? ((tgtNode.data||{}).table||'').split('.').pop() : jobName;
+  // Normalise edges to [[from, to]] pairs — _applyValidateJob stores them as
+  // {from, to} objects; the backend expects list[list[str]].
+  var edgeArrays = edges.map(function(e){
+    return Array.isArray(e) ? e : [e.from, e.to];
+  });
   var payload = {
     job_name: jobName,
     nodes: nodes,
-    edges: edges,
+    edges: edgeArrays,
     target_table: targetTable,
     table_type: 'native',
     startup_mode: 'latest-offset'
@@ -2199,11 +2229,9 @@ function _startPreviewStream(headId, tbodyId, statusId, nodeId, windowVal){
 // Loaded once when the preview page opens; cached so navigation doesn't re-fetch.
 var _previewJobsCache = null;
 
-function loadPreviewJobs(){
+function loadPreviewJobs(forceRefresh){
   var sel = document.getElementById('prev-job-full'); if(!sel) return;
-  // If already populated (more than the placeholder) don't re-fetch
-  if(sel.options.length > 1 && _previewJobsCache) return;
-
+  // Always re-fetch (don't cache-skip) so the list stays current
   sel.innerHTML = '<option value="">Loading…</option>';
   fetch('/api/etl/flink/jobs')
     .then(function(r){ return r.json(); })
@@ -2224,6 +2252,17 @@ function loadPreviewJobs(){
     })
     .catch(function(){
       sel.innerHTML = '<option value="">— current canvas —</option>';
+      // Fall back to jobs stored in localStorage so the dropdown is never empty
+      var lsJobs = getSubmittedJobs();
+      lsJobs.forEach(function(j){
+        if(!j.name) return;
+        var el = document.createElement('option');
+        el.value = j.api_id || '';
+        el.textContent = j.name + (j.api_id ? '' : ' (local)');
+        if(j.api_id && j.api_id === _activeApiJobId) el.selected = true;
+        sel.appendChild(el);
+      });
+      onPreviewJobChange();
     });
 }
 
@@ -2378,6 +2417,14 @@ function _callJobStart(startupMode, savepointPath, label, onSuccess, onError, ex
 // Auto-creates a FlinkJob record from the current canvas nodes, then starts it.
 function _autoCreateJobThenStart(startupMode, savepointPath, label, onSuccess, onError){
   var jobName  = (document.getElementById('job-name')||{value:'new_pipeline'}).value || 'new_pipeline';
+  // Block creation if the name would collide with an existing job
+  if(_isJobNameTaken(jobName, null)){
+    toast('⚠ Job name "'+jobName+'" is already in use — rename before starting');
+    var inp = document.getElementById('job-name');
+    if(inp){ inp.style.borderColor='var(--err)'; inp.focus(); }
+    if(onError) onError('Duplicate job name');
+    return;
+  }
   var srcNode  = nodes.find(function(n){ return n.type==='cdc-oracle'||n.type==='catalog'||n.type==='files'||n.type==='testdata'; });
   var tgtNode  = nodes.find(function(n){ return n.type==='doris-upsert'||n.type==='doris-append'; });
   if(!srcNode || !tgtNode){
@@ -3832,7 +3879,191 @@ document.addEventListener('keydown',function(e){
 // ═══════════════════════════════════════════════════════════════
 // HELPERS
 // ═══════════════════════════════════════════════════════════════
-function saveDraft(){ toast('Draft saved'); }
+// ═══════════════════════════════════════════════════════════════
+// VALIDATE — job selector (page 9)
+// ═══════════════════════════════════════════════════════════════
+var _validateJobsCache = null;
+
+function loadValidateJobs(forceRefresh){
+  var sel = document.getElementById('val-job-sel'); if(!sel) return;
+  sel.innerHTML = '<option value="">Loading…</option>';
+  fetch('/api/etl/flink/jobs')
+    .then(function(r){ return r.json(); })
+    .then(function(jobs){
+      _validateJobsCache = jobs;
+      sel.innerHTML = '<option value="">— current canvas —</option>';
+      jobs.forEach(function(j){
+        var src = j.src_type ? ' · '+j.src_type.toUpperCase()+':'+j.src_table : '';
+        var statusLabel = j.status ? ' ['+j.status+']' : '';
+        var el = document.createElement('option');
+        el.value = j.id;
+        el.textContent = j.name + src + statusLabel;
+        // Pre-select if this matches the currently active job
+        if(j.id === _activeApiJobId) el.selected = true;
+        sel.appendChild(el);
+      });
+      onValidateJobChange();
+    })
+    .catch(function(){
+      sel.innerHTML = '<option value="">— current canvas —</option>';
+      // Fall back to localStorage jobs so the dropdown is never empty
+      var lsJobs = getSubmittedJobs();
+      lsJobs.forEach(function(j){
+        if(!j.name) return;
+        var el = document.createElement('option');
+        el.value = j.api_id || '';
+        el.textContent = j.name + (j.api_id ? '' : ' (local)');
+        if(j.api_id && j.api_id === _activeApiJobId) el.selected = true;
+        sel.appendChild(el);
+      });
+      onValidateJobChange();
+    });
+}
+
+function onValidateJobChange(){
+  var sel    = document.getElementById('val-job-sel'); if(!sel) return;
+  var jobId  = parseInt(sel.value) || 0;
+  var metaEl = document.getElementById('val-job-meta');
+
+  if(!jobId){
+    // "— current canvas —" selected
+    var nm = document.getElementById('job-name'); if(nm) nm;
+    if(metaEl) metaEl.textContent = nodes.length ? nodes.length+' blocks on canvas' : 'Current canvas';
+    // Reset result area prompt
+    var res = document.getElementById('val-results');
+    if(res) res.innerHTML = '<div style="color:var(--mute);font-size:13px">Click Validate to run checks.</div>';
+    return;
+  }
+
+  // Load the selected job into the active canvas context so runValidate() uses it
+  var job = _validateJobsCache && _validateJobsCache.find(function(j){ return j.id===jobId; });
+  if(job){
+    _applyValidateJob(job);
+  } else {
+    fetch('/api/etl/flink/jobs/'+jobId)
+      .then(function(r){ return r.json(); })
+      .then(function(j){ _applyValidateJob(j); })
+      .catch(function(){ if(metaEl) metaEl.textContent = '⚠ Could not load job'; });
+  }
+}
+
+function _applyValidateJob(job){
+  var metaEl = document.getElementById('val-job-meta');
+  var nmEl   = document.getElementById('val-job-nm');
+
+  // Show metadata
+  var srcLabel    = (job.src_type||'').toUpperCase() + ':' + (job.src_table||'');
+  var statusLabel = job.status ? ' · '+job.status : '';
+  if(metaEl) metaEl.textContent = srcLabel + statusLabel;
+  if(nmEl)   nmEl.textContent   = job.name || '';
+
+  // Set active job id so validate / SQL generation targets this job
+  _activeApiJobId = job.id;
+
+  // Restore canvas nodes from the job so runValidate() has the graph
+  var beNodes = job.canvas_nodes || [];
+  if(beNodes.length){
+    var decode = {
+      filter:'condition', columns:'expr', map:'expr', quality:'rules',
+      customsql:'sql', pattern:'sql', dedup:'key', topn:'partBy',
+      'window-agg':'size', 'group-agg':'groupBy',
+      join:'cond', 'interval-join':'cond', 'window-join':'cond'
+    };
+    nodes = beNodes.map(function(n){
+      var parts = (n.label||'').split('\n');
+      var line2 = (parts[1]||'').trim();
+      var nodeType = n.sub==='oracle'?'cdc-oracle': n.sub==='doris'?'doris-upsert': n.sub||'filter';
+      var nodeData = { table: line2, pk: (job.src_pks||['ORDER_ID'])[0]||'ORDER_ID' };
+      if(n.kind==='trf' || (n.kind!=='src' && n.kind!=='tgt')){
+        var field = decode[n.sub] || 'condition';
+        if(line2) nodeData[field] = line2;
+        nodeData.table = '';
+      }
+      return { id:n.id, type:nodeType, x:n.x||100, y:n.y||100,
+               label:(n.label||parts[0]||n.id), data:nodeData };
+    });
+    edges = (job.canvas_edges||[]).map(function(e){ return {from:e[0],to:e[1]}; });
+  }
+  document.getElementById('job-name').value = job.name || '';
+  jobState = job.status==='running'?'Running': job.status==='paused'?'Paused':'Draft';
+  syncNames();
+
+  // Reset result area
+  var res = document.getElementById('val-results');
+  if(res) res.innerHTML = '<div style="color:var(--mute);font-size:13px">Job "'+job.name+'" loaded. Click Validate to run checks.</div>';
+}
+
+// ═══════════════════════════════════════════════════════════════
+// JOB NAME UNIQUENESS
+// ═══════════════════════════════════════════════════════════════
+// Returns true if jobName is already used by a DIFFERENT job in localStorage
+// or the backend cache.  currentApiJobId may be null for a brand-new canvas.
+function _isJobNameTaken(jobName, currentApiJobId){
+  if(!jobName) return false;
+  var lower = jobName.trim().toLowerCase();
+  // Check localStorage submitted jobs
+  var lsJobs = getSubmittedJobs();
+  for(var i=0;i<lsJobs.length;i++){
+    var j = lsJobs[i];
+    if((j.name||'').toLowerCase() === lower){
+      // Allow if this IS the current job (same api_id)
+      if(currentApiJobId && j.api_id && j.api_id === currentApiJobId) continue;
+      return true;
+    }
+  }
+  // Check backend cache (preview and validate both populate _previewJobsCache)
+  var cache = _previewJobsCache || _validateJobsCache || [];
+  for(var k=0;k<cache.length;k++){
+    var cj = cache[k];
+    if((cj.name||'').toLowerCase() === lower){
+      if(currentApiJobId && cj.id === currentApiJobId) continue;
+      return true;
+    }
+  }
+  return false;
+}
+
+// Called on every keystroke in the job-name input
+function onJobNameInput(){
+  var inp = document.getElementById('job-name'); if(!inp) return;
+  var val = inp.value.trim();
+  var warn = document.getElementById('job-name-warn');
+  if(!warn){
+    warn = document.createElement('span');
+    warn.id = 'job-name-warn';
+    warn.style.cssText = 'font-size:11.5px;color:var(--err);margin-left:6px';
+    inp.parentNode.insertBefore(warn, inp.nextSibling);
+  }
+  if(_isJobNameTaken(val, _activeApiJobId)){
+    inp.style.borderColor = 'var(--err)';
+    warn.textContent = '⚠ Name already in use';
+  } else {
+    inp.style.borderColor = '';
+    warn.textContent = '';
+  }
+  syncNames();
+  saveState();
+}
+
+// ═══════════════════════════════════════════════════════════════
+// SAVE DRAFT — saves canvas state to localStorage and validates name
+// ═══════════════════════════════════════════════════════════════
+function saveDraft(){
+  var inp = document.getElementById('job-name');
+  var name = inp ? inp.value.trim() : '';
+  if(!name){
+    toast('⚠ Enter a job name before saving');
+    if(inp) inp.focus();
+    return;
+  }
+  if(_isJobNameTaken(name, _activeApiJobId)){
+    toast('⚠ Job name "'+name+'" is already in use — choose a unique name');
+    if(inp){ inp.style.borderColor='var(--err)'; inp.focus(); }
+    return;
+  }
+  saveState();
+  toast('Draft saved — "'+name+'"');
+}
 function toggleChk(el){ var b=el.querySelector('.chk-box'); if(b) b.classList.toggle('on'); }
 var _toastT;
 function toast(msg){ var el=document.getElementById('toast'); el.textContent=msg; el.style.display='block'; clearTimeout(_toastT); _toastT=setTimeout(function(){el.style.display='none';},3200); }

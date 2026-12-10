@@ -155,7 +155,7 @@ data:
     -->\n<main>\n\n<!-- ═══ CANVAS (pages 1-8 share this) ═══ -->\n<div class=\"page
     on\" id=\"p-canvas\" style=\"flex-direction:column\">\n  <!-- top bar -->\n  <div
     class=\"top-bar\">\n    <input id=\"job-name\" class=\"inp\" value=\"new_pipeline\"
-    style=\"width:160px;font-weight:700;font-size:14px\" title=\"Pipeline name\" oninput=\"syncNames();saveState()\">\n
+    style=\"width:160px;font-weight:700;font-size:14px\" title=\"Pipeline name\" oninput=\"onJobNameInput()\">\n
     \   <span class=\"etl-badge\">Flink ETL</span>\n    <span class=\"chip draft\"
     id=\"job-state-chip\">Draft</span>\n    <span class=\"sp\"></span>\n    <button
     class=\"btn\" onclick=\"saveDraft()\">Save</button>\n    <button class=\"btn\"
@@ -242,7 +242,14 @@ data:
     pri\" id=\"val-btn\" onclick=\"runValidate()\">Validate</button>\n      <button
     class=\"btn\" onclick=\"showPage('start')\">Start job</button>\n      <button
     class=\"btn\" onclick=\"openModal('settings-modal')\">⚙</button>\n    </div>\n
-    \   <div style=\"padding:14px 16px\" id=\"val-results\">\n      <div style=\"color:var(--mute);font-size:13px\">Click
+    \   <!-- Job selector row -->\n    <div style=\"padding:10px 16px 0;display:flex;align-items:center;gap:8px;flex-wrap:wrap;border-bottom:1px
+    solid var(--line2)\">\n      <label style=\"font-weight:600;font-size:13px;white-space:nowrap\">Job</label>\n
+    \     <select class=\"sel\" id=\"val-job-sel\" style=\"width:260px\" onchange=\"onValidateJobChange()\">\n
+    \       <option value=\"\">— current canvas —</option>\n      </select>\n      <span
+    id=\"val-job-meta\" style=\"font-size:12px;color:var(--mute)\"></span>\n      <button
+    class=\"btn\" style=\"font-size:11.5px;padding:3px 9px\" onclick=\"loadValidateJobs(true)\"
+    title=\"Refresh job list\">↻</button>\n    </div>\n    <div style=\"padding:14px
+    16px\" id=\"val-results\">\n      <div style=\"color:var(--mute);font-size:13px\">Click
     Validate to run checks.</div>\n    </div>\n  </div>\n  <div class=\"note-box\">Validation
     checks: SQL compiles, Flink EXPLAIN, event time for windows, updating streams
     to upsert targets, exactly-once on. Click any result row to select that block.</div>\n</div>\n\n<!--
@@ -693,8 +700,8 @@ data:
     \   if(el) {el.style.display='block'; el.classList.add('on');}\n    currentPage
     = p;\n    if(p==='monitor') { buildAllJobsTable(); buildMonitorCanvas(); }\n    if(p==='history')
     buildHistory();\n    if(p==='preview') { loadPreviewJobs(); }\n    if(p==='restart')
-    { _populateSavepointTable(); }\n    if(p==='validate') {/* just show */}\n  }\n
-    \ // update nav active state\n  document.querySelectorAll('.nav-link').forEach(function(b){b.classList.remove('on');});\n
+    { _populateSavepointTable(); }\n    if(p==='validate') { loadValidateJobs(); }\n
+    \ }\n  // update nav active state\n  document.querySelectorAll('.nav-link').forEach(function(b){b.classList.remove('on');});\n
     \ var navKey = p==='canvas'?('canvas'+(sub?'-'+{sources:'src',transforms:'trf',joins:'join',windows:'win',quality:'qual',target:'tgt',more:'more'}[sub]||'':'')):'canvas';\n
     \ if(p!=='canvas') navKey=p;\n  var nb = document.querySelector('[data-p=\"'+navKey+'\"]');\n
     \ if(!nb) nb = document.querySelector('[data-p=\"canvas\"]');\n  if(nb) nb.classList.add('on');\n
@@ -1273,25 +1280,35 @@ data:
     the preview is always accurate and consistent.\n// Returns the last cached SQL
     string synchronously (for validate checks);\n// async updates happen via _fetchSqlFromBackend().\nvar
     _cachedSQL = '';\nfunction generateSQL(){ return _cachedSQL; }\n\nfunction _fetchSqlFromBackend(onDone){\n
-    \ if(!nodes.length){\n    _cachedSQL = '-- Add a source and target block to generate
-    SQL.';\n    if(onDone) onDone(_cachedSQL);\n    return;\n  }\n  var jobName =
-    (document.getElementById('job-name')||{value:'new_pipeline'}).value || 'new_pipeline';\n
-    \ var tgtNode = nodes.find(function(n){ return n.type==='doris-upsert'||n.type==='doris-append';
+    \ // If a saved job is active (e.g. selected on Validate page), fetch SQL directly\n
+    \ // from the backend job record — avoids edge-format mismatches and missing data.dbtype\n
+    \ // that occur when the canvas nodes/edges were rebuilt from a saved job.\n  if(_activeApiJobId){\n
+    \   fetch('/api/etl/flink/jobs/'+_activeApiJobId+'/sql')\n      .then(function(r){
+    return r.json(); })\n      .then(function(data){\n        _cachedSQL = data.sql
+    || '-- (empty)';\n        if(onDone) onDone(_cachedSQL);\n      })\n      .catch(function(err){\n
+    \       _cachedSQL = '-- Error fetching SQL from backend: ' + err;\n        if(onDone)
+    onDone(_cachedSQL);\n      });\n    return;\n  }\n  if(!nodes.length){\n    _cachedSQL
+    = '-- Add a source and target block to generate SQL.';\n    if(onDone) onDone(_cachedSQL);\n
+    \   return;\n  }\n  var jobName = (document.getElementById('job-name')||{value:'new_pipeline'}).value
+    || 'new_pipeline';\n  var tgtNode = nodes.find(function(n){ return n.type==='doris-upsert'||n.type==='doris-append';
     });\n  var targetTable = tgtNode ? ((tgtNode.data||{}).table||'').split('.').pop()
-    : jobName;\n  var payload = {\n    job_name: jobName,\n    nodes: nodes,\n    edges:
-    edges,\n    target_table: targetTable,\n    table_type: 'native',\n    startup_mode:
-    'latest-offset'\n  };\n  fetch('/api/etl/flink/preview-sql', {\n    method: 'POST',\n
-    \   headers: {'Content-Type': 'application/json'},\n    body: JSON.stringify(payload)\n
-    \ })\n  .then(function(r){ return r.json(); })\n  .then(function(data){\n    _cachedSQL
-    = data.sql || '-- (empty)';\n    // Also update column display if columns returned\n
-    \   if(data.columns && data.columns.length){\n      _cachedColumns = data.columns;\n
-    \     _cachedPKs     = data.primary_keys || [];\n    }\n    if(onDone) onDone(_cachedSQL);\n
-    \ })\n  .catch(function(err){\n    _cachedSQL = '-- Error fetching SQL from backend:
-    ' + err;\n    if(onDone) onDone(_cachedSQL);\n  });\n}\n\n// Column cache (populated
-    by _fetchSqlFromBackend)\nvar _cachedColumns = [];\nvar _cachedPKs     = [];\n\n//
-    ═══════════════════════════════════════════════════════════════\n// BOTTOM TABS\n//
-    ═══════════════════════════════════════════════════════════════\n// ── Activity
-    log (canvas bottom tab) ─────────────────────────\nvar _actLog = [];\nfunction
+    : jobName;\n  // Normalise edges to [[from, to]] pairs — _applyValidateJob stores
+    them as\n  // {from, to} objects; the backend expects list[list[str]].\n  var
+    edgeArrays = edges.map(function(e){\n    return Array.isArray(e) ? e : [e.from,
+    e.to];\n  });\n  var payload = {\n    job_name: jobName,\n    nodes: nodes,\n
+    \   edges: edgeArrays,\n    target_table: targetTable,\n    table_type: 'native',\n
+    \   startup_mode: 'latest-offset'\n  };\n  fetch('/api/etl/flink/preview-sql',
+    {\n    method: 'POST',\n    headers: {'Content-Type': 'application/json'},\n    body:
+    JSON.stringify(payload)\n  })\n  .then(function(r){ return r.json(); })\n  .then(function(data){\n
+    \   _cachedSQL = data.sql || '-- (empty)';\n    // Also update column display
+    if columns returned\n    if(data.columns && data.columns.length){\n      _cachedColumns
+    = data.columns;\n      _cachedPKs     = data.primary_keys || [];\n    }\n    if(onDone)
+    onDone(_cachedSQL);\n  })\n  .catch(function(err){\n    _cachedSQL = '-- Error
+    fetching SQL from backend: ' + err;\n    if(onDone) onDone(_cachedSQL);\n  });\n}\n\n//
+    Column cache (populated by _fetchSqlFromBackend)\nvar _cachedColumns = [];\nvar
+    _cachedPKs     = [];\n\n// ═══════════════════════════════════════════════════════════════\n//
+    BOTTOM TABS\n// ═══════════════════════════════════════════════════════════════\n//
+    ── Activity log (canvas bottom tab) ─────────────────────────\nvar _actLog = [];\nfunction
     _actEntry(icon, msg){\n  var ts = new Date().toLocaleTimeString();\n  _actLog.unshift({ts:ts,
     icon:icon, msg:msg});\n  if(_actLog.length > 200) _actLog.pop();\n  // update
     badge\n  var badge = document.getElementById('actlog-badge');\n  if(badge){ badge.style.display='inline';
@@ -1461,20 +1478,25 @@ data:
     \   if(statusEl) statusEl.textContent = 'Disconnected';\n  };\n\n  return es;\n}\n\n//
     ─── Preview Job selector ────────────────────────────────────────────────────\n//
     Loaded once when the preview page opens; cached so navigation doesn't re-fetch.\nvar
-    _previewJobsCache = null;\n\nfunction loadPreviewJobs(){\n  var sel = document.getElementById('prev-job-full');
-    if(!sel) return;\n  // If already populated (more than the placeholder) don't
-    re-fetch\n  if(sel.options.length > 1 && _previewJobsCache) return;\n\n  sel.innerHTML
-    = '<option value=\"\">Loading…</option>';\n  fetch('/api/etl/flink/jobs')\n    .then(function(r){
-    return r.json(); })\n    .then(function(jobs){\n      _previewJobsCache = jobs;\n
-    \     sel.innerHTML = '<option value=\"\">— current canvas —</option>';\n      jobs.forEach(function(j){\n
-    \       var src = j.src_type ? ' · '+j.src_type.toUpperCase()+':'+j.src_table
-    : '';\n        var el = document.createElement('option');\n        el.value =
-    j.id;\n        el.textContent = j.name + src;\n        // Pre-select if this matches
-    the currently active job\n        if(j.id === _activeApiJobId) el.selected = true;\n
-    \       sel.appendChild(el);\n      });\n      // Trigger block population for
-    whatever is now selected\n      onPreviewJobChange();\n    })\n    .catch(function(){\n
-    \     sel.innerHTML = '<option value=\"\">— current canvas —</option>';\n    });\n}\n\nfunction
-    onPreviewJobChange(){\n  var sel     = document.getElementById('prev-job-full');
+    _previewJobsCache = null;\n\nfunction loadPreviewJobs(forceRefresh){\n  var sel
+    = document.getElementById('prev-job-full'); if(!sel) return;\n  // Always re-fetch
+    (don't cache-skip) so the list stays current\n  sel.innerHTML = '<option value=\"\">Loading…</option>';\n
+    \ fetch('/api/etl/flink/jobs')\n    .then(function(r){ return r.json(); })\n    .then(function(jobs){\n
+    \     _previewJobsCache = jobs;\n      sel.innerHTML = '<option value=\"\">— current
+    canvas —</option>';\n      jobs.forEach(function(j){\n        var src = j.src_type
+    ? ' · '+j.src_type.toUpperCase()+':'+j.src_table : '';\n        var el = document.createElement('option');\n
+    \       el.value = j.id;\n        el.textContent = j.name + src;\n        // Pre-select
+    if this matches the currently active job\n        if(j.id === _activeApiJobId)
+    el.selected = true;\n        sel.appendChild(el);\n      });\n      // Trigger
+    block population for whatever is now selected\n      onPreviewJobChange();\n    })\n
+    \   .catch(function(){\n      sel.innerHTML = '<option value=\"\">— current canvas
+    —</option>';\n      // Fall back to jobs stored in localStorage so the dropdown
+    is never empty\n      var lsJobs = getSubmittedJobs();\n      lsJobs.forEach(function(j){\n
+    \       if(!j.name) return;\n        var el = document.createElement('option');\n
+    \       el.value = j.api_id || '';\n        el.textContent = j.name + (j.api_id
+    ? '' : ' (local)');\n        if(j.api_id && j.api_id === _activeApiJobId) el.selected
+    = true;\n        sel.appendChild(el);\n      });\n      onPreviewJobChange();\n
+    \   });\n}\n\nfunction onPreviewJobChange(){\n  var sel     = document.getElementById('prev-job-full');
     if(!sel) return;\n  var jobId   = parseInt(sel.value) || 0;\n  var metaEl  = document.getElementById('prev-job-meta');\n
     \ var blockSel= document.getElementById('prev-block-full');\n\n  if(!jobId){\n
     \   // \"— current canvas —\" selected: populate blocks from in-memory nodes\n
@@ -1543,7 +1565,12 @@ data:
     startupMode, savepointPath, onSuccess, onError, extraOpts);\n}\n\n// Auto-creates
     a FlinkJob record from the current canvas nodes, then starts it.\nfunction _autoCreateJobThenStart(startupMode,
     savepointPath, label, onSuccess, onError){\n  var jobName  = (document.getElementById('job-name')||{value:'new_pipeline'}).value
-    || 'new_pipeline';\n  var srcNode  = nodes.find(function(n){ return n.type==='cdc-oracle'||n.type==='catalog'||n.type==='files'||n.type==='testdata';
+    || 'new_pipeline';\n  // Block creation if the name would collide with an existing
+    job\n  if(_isJobNameTaken(jobName, null)){\n    toast('⚠ Job name \"'+jobName+'\"
+    is already in use — rename before starting');\n    var inp = document.getElementById('job-name');\n
+    \   if(inp){ inp.style.borderColor='var(--err)'; inp.focus(); }\n    if(onError)
+    onError('Duplicate job name');\n    return;\n  }\n  var srcNode  = nodes.find(function(n){
+    return n.type==='cdc-oracle'||n.type==='catalog'||n.type==='files'||n.type==='testdata';
     });\n  var tgtNode  = nodes.find(function(n){ return n.type==='doris-upsert'||n.type==='doris-append';
     });\n  if(!srcNode || !tgtNode){\n    toast('⚠ Canvas needs a source and a Doris
     target before starting');\n    if(onError) onError('No source or target on canvas');\n
@@ -2335,10 +2362,97 @@ data:
     deselect(); toast('Block deleted'); }\n  }\n  if(e.key==='Escape'){_connectFrom=null;
     _mousePos=null; document.getElementById('cv').classList.remove('connecting');
     renderEdges(); closeAllFlyouts();}\n});\n\n// ═══════════════════════════════════════════════════════════════\n//
-    HELPERS\n// ═══════════════════════════════════════════════════════════════\nfunction
-    saveDraft(){ toast('Draft saved'); }\nfunction toggleChk(el){ var b=el.querySelector('.chk-box');
-    if(b) b.classList.toggle('on'); }\nvar _toastT;\nfunction toast(msg){ var el=document.getElementById('toast');
-    el.textContent=msg; el.style.display='block'; clearTimeout(_toastT); _toastT=setTimeout(function(){el.style.display='none';},3200);
+    HELPERS\n// ═══════════════════════════════════════════════════════════════\n//
+    ═══════════════════════════════════════════════════════════════\n// VALIDATE —
+    job selector (page 9)\n// ═══════════════════════════════════════════════════════════════\nvar
+    _validateJobsCache = null;\n\nfunction loadValidateJobs(forceRefresh){\n  var
+    sel = document.getElementById('val-job-sel'); if(!sel) return;\n  sel.innerHTML
+    = '<option value=\"\">Loading…</option>';\n  fetch('/api/etl/flink/jobs')\n    .then(function(r){
+    return r.json(); })\n    .then(function(jobs){\n      _validateJobsCache = jobs;\n
+    \     sel.innerHTML = '<option value=\"\">— current canvas —</option>';\n      jobs.forEach(function(j){\n
+    \       var src = j.src_type ? ' · '+j.src_type.toUpperCase()+':'+j.src_table
+    : '';\n        var statusLabel = j.status ? ' ['+j.status+']' : '';\n        var
+    el = document.createElement('option');\n        el.value = j.id;\n        el.textContent
+    = j.name + src + statusLabel;\n        // Pre-select if this matches the currently
+    active job\n        if(j.id === _activeApiJobId) el.selected = true;\n        sel.appendChild(el);\n
+    \     });\n      onValidateJobChange();\n    })\n    .catch(function(){\n      sel.innerHTML
+    = '<option value=\"\">— current canvas —</option>';\n      // Fall back to localStorage
+    jobs so the dropdown is never empty\n      var lsJobs = getSubmittedJobs();\n
+    \     lsJobs.forEach(function(j){\n        if(!j.name) return;\n        var el
+    = document.createElement('option');\n        el.value = j.api_id || '';\n        el.textContent
+    = j.name + (j.api_id ? '' : ' (local)');\n        if(j.api_id && j.api_id ===
+    _activeApiJobId) el.selected = true;\n        sel.appendChild(el);\n      });\n
+    \     onValidateJobChange();\n    });\n}\n\nfunction onValidateJobChange(){\n
+    \ var sel    = document.getElementById('val-job-sel'); if(!sel) return;\n  var
+    jobId  = parseInt(sel.value) || 0;\n  var metaEl = document.getElementById('val-job-meta');\n\n
+    \ if(!jobId){\n    // \"— current canvas —\" selected\n    var nm = document.getElementById('job-name');
+    if(nm) nm;\n    if(metaEl) metaEl.textContent = nodes.length ? nodes.length+'
+    blocks on canvas' : 'Current canvas';\n    // Reset result area prompt\n    var
+    res = document.getElementById('val-results');\n    if(res) res.innerHTML = '<div
+    style=\"color:var(--mute);font-size:13px\">Click Validate to run checks.</div>';\n
+    \   return;\n  }\n\n  // Load the selected job into the active canvas context
+    so runValidate() uses it\n  var job = _validateJobsCache && _validateJobsCache.find(function(j){
+    return j.id===jobId; });\n  if(job){\n    _applyValidateJob(job);\n  } else {\n
+    \   fetch('/api/etl/flink/jobs/'+jobId)\n      .then(function(r){ return r.json();
+    })\n      .then(function(j){ _applyValidateJob(j); })\n      .catch(function(){
+    if(metaEl) metaEl.textContent = '⚠ Could not load job'; });\n  }\n}\n\nfunction
+    _applyValidateJob(job){\n  var metaEl = document.getElementById('val-job-meta');\n
+    \ var nmEl   = document.getElementById('val-job-nm');\n\n  // Show metadata\n
+    \ var srcLabel    = (job.src_type||'').toUpperCase() + ':' + (job.src_table||'');\n
+    \ var statusLabel = job.status ? ' · '+job.status : '';\n  if(metaEl) metaEl.textContent
+    = srcLabel + statusLabel;\n  if(nmEl)   nmEl.textContent   = job.name || '';\n\n
+    \ // Set active job id so validate / SQL generation targets this job\n  _activeApiJobId
+    = job.id;\n\n  // Restore canvas nodes from the job so runValidate() has the graph\n
+    \ var beNodes = job.canvas_nodes || [];\n  if(beNodes.length){\n    var decode
+    = {\n      filter:'condition', columns:'expr', map:'expr', quality:'rules',\n
+    \     customsql:'sql', pattern:'sql', dedup:'key', topn:'partBy',\n      'window-agg':'size',
+    'group-agg':'groupBy',\n      join:'cond', 'interval-join':'cond', 'window-join':'cond'\n
+    \   };\n    nodes = beNodes.map(function(n){\n      var parts = (n.label||'').split('\\n');\n
+    \     var line2 = (parts[1]||'').trim();\n      var nodeType = n.sub==='oracle'?'cdc-oracle':
+    n.sub==='doris'?'doris-upsert': n.sub||'filter';\n      var nodeData = { table:
+    line2, pk: (job.src_pks||['ORDER_ID'])[0]||'ORDER_ID' };\n      if(n.kind==='trf'
+    || (n.kind!=='src' && n.kind!=='tgt')){\n        var field = decode[n.sub] ||
+    'condition';\n        if(line2) nodeData[field] = line2;\n        nodeData.table
+    = '';\n      }\n      return { id:n.id, type:nodeType, x:n.x||100, y:n.y||100,\n
+    \              label:(n.label||parts[0]||n.id), data:nodeData };\n    });\n    edges
+    = (job.canvas_edges||[]).map(function(e){ return {from:e[0],to:e[1]}; });\n  }\n
+    \ document.getElementById('job-name').value = job.name || '';\n  jobState = job.status==='running'?'Running':
+    job.status==='paused'?'Paused':'Draft';\n  syncNames();\n\n  // Reset result area\n
+    \ var res = document.getElementById('val-results');\n  if(res) res.innerHTML =
+    '<div style=\"color:var(--mute);font-size:13px\">Job \"'+job.name+'\" loaded.
+    Click Validate to run checks.</div>';\n}\n\n// ═══════════════════════════════════════════════════════════════\n//
+    JOB NAME UNIQUENESS\n// ═══════════════════════════════════════════════════════════════\n//
+    Returns true if jobName is already used by a DIFFERENT job in localStorage\n//
+    or the backend cache.  currentApiJobId may be null for a brand-new canvas.\nfunction
+    _isJobNameTaken(jobName, currentApiJobId){\n  if(!jobName) return false;\n  var
+    lower = jobName.trim().toLowerCase();\n  // Check localStorage submitted jobs\n
+    \ var lsJobs = getSubmittedJobs();\n  for(var i=0;i<lsJobs.length;i++){\n    var
+    j = lsJobs[i];\n    if((j.name||'').toLowerCase() === lower){\n      // Allow
+    if this IS the current job (same api_id)\n      if(currentApiJobId && j.api_id
+    && j.api_id === currentApiJobId) continue;\n      return true;\n    }\n  }\n  //
+    Check backend cache (preview and validate both populate _previewJobsCache)\n  var
+    cache = _previewJobsCache || _validateJobsCache || [];\n  for(var k=0;k<cache.length;k++){\n
+    \   var cj = cache[k];\n    if((cj.name||'').toLowerCase() === lower){\n      if(currentApiJobId
+    && cj.id === currentApiJobId) continue;\n      return true;\n    }\n  }\n  return
+    false;\n}\n\n// Called on every keystroke in the job-name input\nfunction onJobNameInput(){\n
+    \ var inp = document.getElementById('job-name'); if(!inp) return;\n  var val =
+    inp.value.trim();\n  var warn = document.getElementById('job-name-warn');\n  if(!warn){\n
+    \   warn = document.createElement('span');\n    warn.id = 'job-name-warn';\n    warn.style.cssText
+    = 'font-size:11.5px;color:var(--err);margin-left:6px';\n    inp.parentNode.insertBefore(warn,
+    inp.nextSibling);\n  }\n  if(_isJobNameTaken(val, _activeApiJobId)){\n    inp.style.borderColor
+    = 'var(--err)';\n    warn.textContent = '⚠ Name already in use';\n  } else {\n
+    \   inp.style.borderColor = '';\n    warn.textContent = '';\n  }\n  syncNames();\n
+    \ saveState();\n}\n\n// ═══════════════════════════════════════════════════════════════\n//
+    SAVE DRAFT — saves canvas state to localStorage and validates name\n// ═══════════════════════════════════════════════════════════════\nfunction
+    saveDraft(){\n  var inp = document.getElementById('job-name');\n  var name = inp
+    ? inp.value.trim() : '';\n  if(!name){\n    toast('⚠ Enter a job name before saving');\n
+    \   if(inp) inp.focus();\n    return;\n  }\n  if(_isJobNameTaken(name, _activeApiJobId)){\n
+    \   toast('⚠ Job name \"'+name+'\" is already in use — choose a unique name');\n
+    \   if(inp){ inp.style.borderColor='var(--err)'; inp.focus(); }\n    return;\n
+    \ }\n  saveState();\n  toast('Draft saved — \"'+name+'\"');\n}\nfunction toggleChk(el){
+    var b=el.querySelector('.chk-box'); if(b) b.classList.toggle('on'); }\nvar _toastT;\nfunction
+    toast(msg){ var el=document.getElementById('toast'); el.textContent=msg; el.style.display='block';
+    clearTimeout(_toastT); _toastT=setTimeout(function(){el.style.display='none';},3200);
     }\nfunction openModal(id){ document.getElementById(id).classList.add('open');
     }\nfunction closeModal(id){ document.getElementById(id).classList.remove('open');
     }\n\n// ── Bottom panel drag-resize ──────────────────────────────────\n(function(){\n
