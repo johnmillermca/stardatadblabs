@@ -1487,30 +1487,35 @@ data:
 
         # Try the REST API /jobs/overview as a last-resort fallback to get the job ID
         # (the SQL Gateway sometimes can't serve result/0 for a streaming INSERT op)
-        await asyncio.sleep(POLL_INTERVAL)   # give Flink time to register the new job
-        try:
-            jobs = await list_jobs()
-            # Filter to jobs that started *after* we submitted this INSERT so we cannot
-            # accidentally pick an older job from a previous session that is still running.
-            # Allow a 10-second window before submit_time_ms to handle clock skew.
-            min_start = submit_time_ms - 10_000
-            candidates = [
-                j for j in jobs
-                if j.get("state") in ("RUNNING", "CREATED", "INITIALIZING")
-                and j.get("start-time", 0) >= min_start
-            ]
-            if candidates:
-                # Pick the most recently started among matching candidates
-                candidates.sort(key=lambda j: j.get("start-time", 0), reverse=True)
-                jid = candidates[0].get("jid", "unknown")
-                log.info("Flink job ID from REST fallback (start-time filter): %s op=%s", jid, op)
-                return op, jid
-            # If nothing passes the time filter, fall through to "unknown" rather than
-            # picking a stale job ID that would corrupt our state.
-        except Exception as exc:
-            log.warning("REST fallback for job ID failed: %s", exc)
+        # CDC connectors (Oracle, PG, Mongo) can take 5–8 s to initialise before the
+        # job appears in /jobs/overview — retry the REST fallback several times.
+        for _attempt in range(5):
+            await asyncio.sleep(3)   # 3 s per attempt → up to 15 s total
+            try:
+                jobs = await list_jobs()
+                # Filter to jobs that started *after* we submitted this INSERT so we cannot
+                # accidentally pick an older job from a previous session that is still running.
+                # Allow a 10-second window before submit_time_ms to handle clock skew.
+                min_start = submit_time_ms - 10_000
+                candidates = [
+                    j for j in jobs
+                    if j.get("state") in ("RUNNING", "CREATED", "INITIALIZING")
+                    and j.get("start-time", 0) >= min_start
+                ]
+                if candidates:
+                    # Pick the most recently started among matching candidates
+                    candidates.sort(key=lambda j: j.get("start-time", 0), reverse=True)
+                    jid = candidates[0].get("jid", "unknown")
+                    log.info(
+                        "Flink job ID from REST fallback attempt %d (start-time filter): %s op=%s",
+                        _attempt + 1, jid, op,
+                    )
+                    return op, jid
+                log.debug("REST fallback attempt %d: no matching jobs yet, retrying…", _attempt + 1)
+            except Exception as exc:
+                log.warning("REST fallback attempt %d failed: %s", _attempt + 1, exc)
 
-        log.warning("Could not extract job ID for op=%s — returning 'unknown'", op)
+        log.warning("Could not extract job ID for op=%s after 5 attempts — returning 'unknown'", op)
         return op, "unknown"
 
 
