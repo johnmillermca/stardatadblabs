@@ -259,6 +259,14 @@ async def create_ods_table_native(
         primary_keys = [columns[0]["name"]] if columns else ["id"]
 
     pk_set = {k.lower() for k in primary_keys}
+    # Doris UNIQUE KEY requires key columns to appear first in the column list.
+    # Reorder: key columns first (in PK order), then non-key columns.
+    pk_order = {k.lower(): i for i, k in enumerate(primary_keys)}
+    columns = sorted(
+        columns,
+        key=lambda c: (0, pk_order.get(c["name"].lower(), 999)) if c["name"].lower() in pk_set
+                      else (1, 0),
+    )
     col_lines: list[str] = []
     for c in columns:
         name = c["name"]
