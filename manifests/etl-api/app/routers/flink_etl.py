@@ -649,7 +649,10 @@ async def start_job(
         for _part in _agg.split(","):
             _m = _re.search(r'\bAS\s+(\w+)\s*$', _part.strip(), _re.IGNORECASE)
             if _m:
-                _t_cols.append({"name": _m.group(1), "type": "BIGINT", "nullable": True, "key": False})
+                # SUM() on DECIMAL → DECIMAL(38,6) in Flink; COUNT() → BIGINT
+                _is_sum = _re.match(r'\s*SUM\s*\(', _part.strip(), _re.IGNORECASE)
+                _agg_type = "DECIMAL(18,6)" if _is_sum else "BIGINT"
+                _t_cols.append({"name": _m.group(1), "type": _agg_type, "nullable": True, "key": False})
         target_cols = _t_cols
         target_pks  = [_grp]
     elif _cs_node:

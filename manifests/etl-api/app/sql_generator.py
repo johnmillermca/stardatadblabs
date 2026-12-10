@@ -454,12 +454,15 @@ def generate_canvas_sql(
             # Build narrow sink columns: group col + each agg output col
             # Doris key columns must not be STRING — use VARCHAR(255)
             _sink_cols: list[dict] = [{"name": _group_col, "type": "VARCHAR(255)"}]
+            import re as _re_agg
             for _agg_part in _agg_expr.split(","):
                 _agg_part = _agg_part.strip()
-                # Extract alias: "COUNT(*) AS order_count" → "order_count"
-                _alias_match = __import__("re").search(r'\bAS\s+(\w+)\s*$', _agg_part, __import__("re").IGNORECASE)
+                _alias_match = _re_agg.search(r'\bAS\s+(\w+)\s*$', _agg_part, _re_agg.IGNORECASE)
                 if _alias_match:
-                    _sink_cols.append({"name": _alias_match.group(1), "type": "BIGINT"})
+                    # SUM() on DECIMAL → DECIMAL(38,6); COUNT() → BIGINT
+                    _is_sum = _re_agg.match(r'\s*SUM\s*\(', _agg_part, _re_agg.IGNORECASE)
+                    _agg_type = "DECIMAL(38, 6)" if _is_sum else "BIGINT"
+                    _sink_cols.append({"name": _alias_match.group(1), "type": _agg_type})
             _sink_pks = [_group_col]
             lines.append(doris_sink_ddl(sink_id, target_table, _sink_cols, _sink_pks, True, table_type))
         elif _has_custom_sql_peek:
