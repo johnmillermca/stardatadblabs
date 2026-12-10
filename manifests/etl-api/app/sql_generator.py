@@ -449,31 +449,66 @@ def generate_canvas_sql(
     computed_cols: list[str] = []
     has_window = False
     has_dedup = False
+    has_group_agg = False
+    has_topn = False
+    has_custom_sql = False
     quality_rule: str = ""
+    # For group-agg
+    group_by_cols: str = ""
+    group_agg_expr: str = ""
+    # For top-n
+    topn_part_by: str = ""
+    topn_order_by: str = "PROCTIME() DESC"
+    topn_n: int = 10
+    # For window aggregate
+    window_size: str = "1 MINUTE"
+    # For custom SQL
+    custom_sql_expr: str = ""
 
     for tn in trf_nodes:
         sub = tn.get("sub", "")
+        data = tn.get("data") or {}
         label = tn.get("label", "")
         label_lines = label.split("\n")
         condition = label_lines[1].strip() if len(label_lines) > 1 else ""
 
-        if sub == "filter" and condition:
-            where_clauses.append(condition)
-        elif sub == "map" and condition:
-            computed_cols.append(f"{condition} AS computed_col")
+        if sub == "filter":
+            # Prefer data.condition, fall back to label line 2
+            cond = data.get("condition") or condition
+            if cond:
+                where_clauses.append(cond)
+        elif sub in ("map", "columns"):
+            # Prefer data.expr, fall back to label line 2
+            expr = data.get("expr") or condition
+            if expr:
+                computed_cols.append(expr)
         elif sub == "join":
             # Lookup join placeholder
-            lines.append(f"-- Lookup join: configure dimension table manually")
-            lines.append(f"-- CREATE TABLE dim_table (...) WITH ('connector'='jdbc', ...);")
+            lines.append("-- Lookup join: configure dimension table manually")
+            lines.append("-- CREATE TABLE dim_table (...) WITH ('connector'='jdbc', ...);")
             lines.append("")
         elif sub == "window":
             has_window = True
-            window_size = condition or "1 MINUTE"
-            lines.append(f"-- Window aggregate over {window_size}")
+            window_size = data.get("size") or condition or "1 MINUTE"
         elif sub == "dedup":
             has_dedup = True
         elif sub == "quality":
-            quality_rule = condition or "1=1"
+            quality_rule = data.get("rules") or condition or "1=1"
+        elif sub == "group-agg":
+            has_group_agg = True
+            group_by_cols = data.get("groupBy") or condition or (src_pks[0] if src_pks else "id")
+            group_agg_expr = data.get("agg") or "COUNT(*) AS cnt, SUM(`{}`".format(cols[0]["name"] if cols else "id") + "`) AS total_sum"
+        elif sub == "topn":
+            has_topn = True
+            topn_part_by = data.get("partBy") or condition or (src_pks[0] if src_pks else "id")
+            topn_order_by = data.get("orderBy") or "PROCTIME() DESC"
+            try:
+                topn_n = int(data.get("n") or 10)
+            except (ValueError, TypeError):
+                topn_n = 10
+        elif sub == "customsql":
+            has_custom_sql = True
+            custom_sql_expr = data.get("sql") or condition
 
     # Build final SELECT
     if computed_cols:
@@ -483,8 +518,35 @@ def generate_canvas_sql(
     if where_clauses:
         where_str = "\nWHERE " + "\n  AND ".join(where_clauses)
 
-    if has_dedup:
-        lines.append(f"-- Deduplication using ROW_NUMBER")
+    if has_custom_sql and custom_sql_expr:
+        # Custom SQL: replace {input} placeholder with the source table id
+        resolved = custom_sql_expr.replace("{input}", f"`{primary_src}`")
+        lines.append("-- Custom SQL transform")
+        lines.append(f"INSERT INTO `{sink_id}`")
+        lines.append(resolved.rstrip(";") + ";")
+    elif has_topn:
+        # Top-N: ROW_NUMBER() OVER (PARTITION BY ... ORDER BY ...) <= N
+        pk_backtick = f"`{src_pks[0]}`" if src_pks else "`id`"
+        lines.append(f"-- Top-N: top {topn_n} per partition of {topn_part_by}")
+        lines.append(f"INSERT INTO `{sink_id}`")
+        lines.append(f"SELECT {select_expr}")
+        lines.append(f"FROM (")
+        lines.append(f"  SELECT {select_expr},")
+        lines.append(f"    ROW_NUMBER() OVER (")
+        lines.append(f"      PARTITION BY `{topn_part_by}`")
+        lines.append(f"      ORDER BY {topn_order_by}")
+        lines.append(f"    ) AS _rn")
+        lines.append(f"  FROM `{primary_src}`{where_str}")
+        lines.append(f") WHERE _rn <= {topn_n};")
+    elif has_group_agg:
+        # Group aggregate: GROUP BY key columns
+        lines.append(f"-- Group aggregate by {group_by_cols}")
+        lines.append(f"INSERT INTO `{sink_id}`")
+        lines.append(f"SELECT `{group_by_cols}`, {group_agg_expr}")
+        lines.append(f"FROM `{primary_src}`{where_str}")
+        lines.append(f"GROUP BY `{group_by_cols}`;")
+    elif has_dedup:
+        lines.append("-- Deduplication using ROW_NUMBER")
         lines.append(f"INSERT INTO `{sink_id}`")
         lines.append(f"SELECT {select_expr}")
         lines.append(f"FROM (")
@@ -494,10 +556,17 @@ def generate_canvas_sql(
         lines.append(f") WHERE rn = 1;")
     elif has_window:
         pk_col = src_pks[0] if src_pks else "id"
+        # Parse window_size into an INTERVAL expression (e.g. "1 MINUTE" → INTERVAL '1' MINUTE)
+        parts = window_size.strip().split()
+        if len(parts) == 2 and parts[0].isdigit():
+            interval_expr = f"INTERVAL '{parts[0]}' {parts[1]}"
+        else:
+            interval_expr = f"INTERVAL '1' MINUTE"
+        lines.append(f"-- Tumbling window aggregate: {window_size}")
         lines.append(f"INSERT INTO `{sink_id}`")
-        lines.append(f"SELECT {pk_col}, COUNT(*) AS event_count, TUMBLE_END(proc_time, INTERVAL '1' MINUTE) AS window_end")
-        lines.append(f"FROM TABLE(TUMBLE(TABLE `{primary_src}`, DESCRIPTOR(proc_time), INTERVAL '1' MINUTE)){where_str}")
-        lines.append(f"GROUP BY {pk_col}, TUMBLE(proc_time, INTERVAL '1' MINUTE);")
+        lines.append(f"SELECT `{pk_col}`, COUNT(*) AS event_count, TUMBLE_END(proc_time, {interval_expr}) AS window_end")
+        lines.append(f"FROM TABLE(TUMBLE(TABLE `{primary_src}`, DESCRIPTOR(proc_time), {interval_expr})){where_str}")
+        lines.append(f"GROUP BY `{pk_col}`, TUMBLE(proc_time, {interval_expr});")
     else:
         lines.append(f"INSERT INTO `{sink_id}`")
         lines.append(f"SELECT {select_expr}")
