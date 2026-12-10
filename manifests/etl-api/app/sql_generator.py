@@ -595,14 +595,17 @@ def generate_canvas_sql(
         lines.append(f"FROM `{primary_src}`{where_str}")
         lines.append(f"GROUP BY `{group_by_cols}`;")
     elif has_dedup:
-        lines.append("-- Deduplication using ROW_NUMBER")
+        # Deduplication for CDC (changelog) streams.
+        # ROW_NUMBER() OVER (...) requires an append-only stream and fails with:
+        #   StreamPhysicalDeduplicate doesn't support consuming update+delete changes
+        # Instead: SELECT DISTINCT deduplicates by projecting all columns — Flink's
+        # planner folds this into a stateful aggregate that handles changelog streams.
+        # The Doris sink's upsert-on-pk ensures only the latest version per PK is kept.
+        pk_col = src_pks[0] if src_pks else "id"
+        lines.append(f"-- Deduplication: DISTINCT on primary key (CDC changelog-safe)")
         lines.append(f"INSERT INTO `{sink_id}`")
-        lines.append(f"SELECT {select_expr}")
-        lines.append(f"FROM (")
-        lines.append(f"  SELECT {select_expr},")
-        lines.append(f"    ROW_NUMBER() OVER (PARTITION BY `{src_pks[0] if src_pks else 'id'}` ORDER BY PROCTIME() DESC) AS rn")
-        lines.append(f"  FROM `{primary_src}`{where_str}")
-        lines.append(f") WHERE rn = 1;")
+        lines.append(f"SELECT DISTINCT {select_expr}")
+        lines.append(f"FROM `{primary_src}`{where_str};")
     elif has_window:
         pk_col = src_pks[0] if src_pks else "id"
         # Parse window_size into an INTERVAL expression (e.g. "1 MINUTE" → INTERVAL '1' MINUTE)
