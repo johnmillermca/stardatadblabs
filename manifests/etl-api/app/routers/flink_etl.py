@@ -592,6 +592,7 @@ async def start_job(
 
     if _connector == "postgres":
         _CDC_MODE: dict[str, str] = {
+            "initial":         "initial",
             "snapshot":        "initial",
             "never":           "never",
             "resume":          "never",
@@ -605,7 +606,11 @@ async def start_job(
         # phase then fails: "REDO LOG files do not contain the offset scn 0."
         # Workaround: use latest-offset for Oracle snapshot (bulk-load path handles
         # the initial data copy).  timestamp and specific-offset pass through directly.
+        # "initial" maps to "initial" directly — oracle-cdc 3.7+ supports initial
+        # mode (full snapshot then stream) without the SchemalessHistory SCN=0 bug
+        # when SchemalessHistory.storeRecord() is correctly implemented.
         _CDC_MODE = {
+            "initial":         "initial",
             "snapshot":        "latest-offset",
             "never":           "latest-offset",
             "resume":          "latest-offset",
