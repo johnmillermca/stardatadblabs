@@ -452,7 +452,8 @@ def generate_canvas_sql(
             _group_col = _ga_data.get("groupBy") or (_ga_label[1].strip() if len(_ga_label) > 1 else (src_pks[0] if src_pks else "id"))
             _agg_expr = _ga_data.get("agg") or "COUNT(*) AS cnt"
             # Build narrow sink columns: group col + each agg output col
-            _sink_cols: list[dict] = [{"name": _group_col, "type": "STRING"}]
+            # Doris key columns must not be STRING — use VARCHAR(255)
+            _sink_cols: list[dict] = [{"name": _group_col, "type": "VARCHAR(255)"}]
             for _agg_part in _agg_expr.split(","):
                 _agg_part = _agg_part.strip()
                 # Extract alias: "COUNT(*) AS order_count" → "order_count"

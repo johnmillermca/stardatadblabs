@@ -644,7 +644,8 @@ async def start_job(
         _lbl = (_ga_node.get("label") or "").split("\n")
         _grp = _d.get("groupBy") or (_lbl[1].strip() if len(_lbl) > 1 else (pks[0] if pks else "id"))
         _agg = _d.get("agg") or "COUNT(*) AS cnt"
-        _t_cols: list[dict] = [{"name": _grp, "type": "STRING", "nullable": False, "key": True}]
+        # Doris key columns must not be STRING — use VARCHAR(255)
+        _t_cols: list[dict] = [{"name": _grp, "type": "VARCHAR(255)", "nullable": False, "key": True}]
         for _part in _agg.split(","):
             _m = _re.search(r'\bAS\s+(\w+)\s*$', _part.strip(), _re.IGNORECASE)
             if _m:
@@ -679,9 +680,11 @@ async def start_job(
         if j.table_type == "iceberg":
             await dc.create_iceberg_table(j.target_table, target_cols, target_pks, namespace="ODS_CACHING")
             log.info("Iceberg target table ensured: ODS_CACHING.%s", j.target_table)
-        elif startup_mode == "snapshot":
+        elif startup_mode == "snapshot" or _ga_node or _cs_node:
+            # For transform nodes with a derived schema (group-agg, customsql) always
+            # drop+recreate so stale wide-schema tables never block the narrow insert.
             await dc.drop_and_recreate_table_native(j.target_table, target_cols, target_pks)
-            log.info("Target table dropped+recreated for full snapshot: ODS_CACHING.%s", j.target_table)
+            log.info("Target table drop+recreated: ODS_CACHING.%s (%d cols)", j.target_table, len(target_cols))
         else:
             await dc.create_ods_table_native(j.target_table, target_cols, target_pks)
             log.info("Native target table ensured: ODS_CACHING.%s", j.target_table)
