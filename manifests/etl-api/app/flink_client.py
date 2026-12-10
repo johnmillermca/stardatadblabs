@@ -123,7 +123,12 @@ async def execute_ddl(session_handle: str, statement: str) -> None:
         raise FlinkError(f"DDL failed with status {status}: {statement[:200]}")
 
 
-async def submit_insert(session_handle: str, statement: str, submit_time_ms: int | None = None) -> tuple[str, str]:
+async def submit_insert(
+    session_handle: str,
+    statement: str,
+    submit_time_ms: int | None = None,
+    seen_job_ids: set[str] | None = None,
+) -> tuple[str, str]:
     """
     Submit an INSERT INTO ... SELECT streaming job.
     Returns (operation_handle, flink_job_id).
@@ -135,6 +140,10 @@ async def submit_insert(session_handle: str, statement: str, submit_time_ms: int
     submit_time_ms: epoch-milliseconds recorded just before submission.  The REST
     fallback filters to jobs that started after this timestamp so it cannot
     accidentally pick an older job from a previous session.
+
+    seen_job_ids: set of job IDs already captured in this pipeline submission.
+    The REST fallback excludes these so a fast second INSERT cannot re-match
+    the first INSERT's job ID.
     """
     if submit_time_ms is None:
         submit_time_ms = int(time.time() * 1000)
@@ -188,25 +197,27 @@ async def submit_insert(session_handle: str, statement: str, submit_time_ms: int
     # (the SQL Gateway sometimes can't serve result/0 for a streaming INSERT op)
     # CDC connectors (Oracle, PG, Mongo) can take 5–8 s to initialise before the
     # job appears in /jobs/overview — retry the REST fallback several times.
+    _seen = seen_job_ids or set()
     for _attempt in range(5):
         await asyncio.sleep(3)   # 3 s per attempt → up to 15 s total
         try:
             jobs = await list_jobs()
-            # Filter to jobs that started *after* we submitted this INSERT so we cannot
-            # accidentally pick an older job from a previous session that is still running.
-            # Allow a 10-second window before submit_time_ms to handle clock skew.
+            # Filter to jobs that:
+            #   1. started *after* we submitted this INSERT (10s clock-skew window)
+            #   2. are NOT already captured by a previous INSERT in this same pipeline
             min_start = submit_time_ms - 10_000
             candidates = [
                 j for j in jobs
                 if j.get("state") in ("RUNNING", "CREATED", "INITIALIZING")
                 and j.get("start-time", 0) >= min_start
+                and j.get("jid", "") not in _seen
             ]
             if candidates:
                 # Pick the most recently started among matching candidates
                 candidates.sort(key=lambda j: j.get("start-time", 0), reverse=True)
                 jid = candidates[0].get("jid", "unknown")
                 log.info(
-                    "Flink job ID from REST fallback attempt %d (start-time filter): %s op=%s",
+                    "Flink job ID from REST fallback attempt %d (start-time+dedup filter): %s op=%s",
                     _attempt + 1, jid, op,
                 )
                 return op, jid
@@ -688,12 +699,17 @@ async def submit_sql_pipeline(
         # Record t_submit immediately before each INSERT so the REST fallback
         # only matches jobs that started after *this specific* submission —
         # avoids the previous INSERT's job being re-matched for the next one.
+        # Pass seen_job_ids so the REST fallback also excludes IDs already
+        # captured by earlier INSERTs in this same pipeline (dedup fix).
+        seen_job_ids: set[str] = set()
         for i, ins in enumerate(insert_stmts, 1):
             t_submit = int(time.time() * 1000)
             log.info("INSERT [%d/%d] submitting: %s", i, len(insert_stmts), ins[:200])
-            _, job_id = await submit_insert(sid, ins, submit_time_ms=t_submit)
+            _, job_id = await submit_insert(sid, ins, submit_time_ms=t_submit, seen_job_ids=seen_job_ids)
             log.info("INSERT [%d/%d] submitted: flink_job_id=%s", i, len(insert_stmts), job_id)
             job_ids.append(job_id)
+            if job_id and job_id != "unknown":
+                seen_job_ids.add(job_id)
     except Exception:
         await close_session(sid)
         raise
