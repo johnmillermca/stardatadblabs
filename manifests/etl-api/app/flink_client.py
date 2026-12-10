@@ -671,11 +671,12 @@ async def submit_sql_pipeline(
             log.info("Restoring from savepoint: %s", savepoint_path)
             await execute_ddl(sid, sp_stmt)
 
-        # Submit all INSERT jobs
-        # Record submission timestamp here so the REST fallback filters
-        # to jobs that started after this point.
-        t_submit = int(time.time() * 1000)
+        # Submit all INSERT jobs.
+        # Record t_submit immediately before each INSERT so the REST fallback
+        # only matches jobs that started after *this specific* submission —
+        # avoids the previous INSERT's job being re-matched for the next one.
         for i, ins in enumerate(insert_stmts, 1):
+            t_submit = int(time.time() * 1000)
             log.info("INSERT [%d/%d] submitting: %s", i, len(insert_stmts), ins[:200])
             _, job_id = await submit_insert(sid, ins, submit_time_ms=t_submit)
             log.info("INSERT [%d/%d] submitted: flink_job_id=%s", i, len(insert_stmts), job_id)

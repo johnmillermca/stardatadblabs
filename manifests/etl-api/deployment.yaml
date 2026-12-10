@@ -211,6 +211,9 @@ spec:
             - name: etl-api-schemas
               mountPath: /app/app/schemas.py
               subPath: schemas.py
+            - name: etl-api-flink-client
+              mountPath: /app/app/flink_client.py
+              subPath: flink_client.py
             - name: etl-api-github-client
               mountPath: /app/app/github_client.py
               subPath: github_client.py
@@ -246,6 +249,9 @@ spec:
         - name: sqlmesh-config
           configMap:
             name: sqlmesh-config
+        - name: etl-api-flink-client
+          configMap:
+            name: etl-api-flink-client
         - name: etl-api-flink-etl-router
           configMap:
             name: etl-api-flink-etl-router
