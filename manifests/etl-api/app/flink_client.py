@@ -197,30 +197,50 @@ async def submit_insert(
     # (the SQL Gateway sometimes can't serve result/0 for a streaming INSERT op)
     # CDC connectors (Oracle, PG, Mongo) can take 5–8 s to initialise before the
     # job appears in /jobs/overview — retry the REST fallback several times.
+    #
+    # Matching strategy (in priority order):
+    #   A) Job name contains the sink table name from the INSERT statement
+    #      (most precise — avoids matching a concurrent job on the same source)
+    #   B) start-time >= submit_time_ms (strict, no lookback) AND not already seen
     _seen = seen_job_ids or set()
+    # Extract sink table name from INSERT INTO `sink_xxx` or INSERT INTO sink_xxx
+    import re as _re
+    _sink_match = _re.search(r'INSERT\s+INTO\s+[`"]?(\w+)[`"]?', statement, _re.IGNORECASE)
+    _sink_name = _sink_match.group(1).lower() if _sink_match else ""
+
     for _attempt in range(5):
         await asyncio.sleep(3)   # 3 s per attempt → up to 15 s total
         try:
             jobs = await list_jobs()
-            # Filter to jobs that:
-            #   1. started *after* we submitted this INSERT (10s clock-skew window)
-            #   2. are NOT already captured by a previous INSERT in this same pipeline
-            min_start = submit_time_ms - 10_000
-            candidates = [
+            active = [
                 j for j in jobs
                 if j.get("state") in ("RUNNING", "CREATED", "INITIALIZING")
-                and j.get("start-time", 0) >= min_start
                 and j.get("jid", "") not in _seen
             ]
-            if candidates:
-                # Pick the most recently started among matching candidates
-                candidates.sort(key=lambda j: j.get("start-time", 0), reverse=True)
-                jid = candidates[0].get("jid", "unknown")
+
+            # Strategy A: match by sink table name in job name (most precise)
+            if _sink_name:
+                by_name = [j for j in active if _sink_name in j.get("name", "").lower()]
+                if by_name:
+                    by_name.sort(key=lambda j: j.get("start-time", 0), reverse=True)
+                    jid = by_name[0].get("jid", "unknown")
+                    log.info(
+                        "Flink job ID from REST fallback attempt %d (name match '%s'): %s op=%s",
+                        _attempt + 1, _sink_name, jid, op,
+                    )
+                    return op, jid
+
+            # Strategy B: start-time filter (strict — no lookback window)
+            by_time = [j for j in active if j.get("start-time", 0) >= submit_time_ms]
+            if by_time:
+                by_time.sort(key=lambda j: j.get("start-time", 0), reverse=True)
+                jid = by_time[0].get("jid", "unknown")
                 log.info(
-                    "Flink job ID from REST fallback attempt %d (start-time+dedup filter): %s op=%s",
+                    "Flink job ID from REST fallback attempt %d (start-time filter): %s op=%s",
                     _attempt + 1, jid, op,
                 )
                 return op, jid
+
             log.debug("REST fallback attempt %d: no matching jobs yet, retrying…", _attempt + 1)
         except Exception as exc:
             log.warning("REST fallback attempt %d failed: %s", _attempt + 1, exc)
@@ -657,6 +677,12 @@ async def submit_sql_pipeline(
 
     savepoint_path: when set, inject SET 'execution.savepoint.path' before INSERT
     statements so Flink restores state from that savepoint instead of starting fresh.
+
+    Job ID matching strategy (REST fallback):
+    1. start-time >= submit_time_ms (strict — no lookback buffer)
+    2. jid not already seen by a previous INSERT in this pipeline
+    3. job name contains the sink table name extracted from the INSERT statement
+    If (3) finds a match it is preferred; otherwise fall back to (1)+(2).
     """
     sid = await open_session(
         session_name=job_name,
