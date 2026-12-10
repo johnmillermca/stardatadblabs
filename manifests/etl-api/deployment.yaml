@@ -217,6 +217,9 @@ spec:
             - name: etl-api-github-client
               mountPath: /app/app/github_client.py
               subPath: github_client.py
+            - name: etl-api-doris-client
+              mountPath: /app/app/doris_client.py
+              subPath: doris_client.py
 
           readinessProbe:
             httpGet:
@@ -264,6 +267,9 @@ spec:
         - name: etl-api-github-client
           configMap:
             name: etl-api-github-client
+        - name: etl-api-doris-client
+          configMap:
+            name: etl-api-doris-client
 
 ---
 apiVersion: v1
