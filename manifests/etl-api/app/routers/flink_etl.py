@@ -627,19 +627,63 @@ async def start_job(
     # 2. Create (or drop+recreate) target table
     cols = json.loads(j.src_columns_json or "[]")
     pks = json.loads(j.src_pks_json or '["id"]')
-    log.info("Job %d [3/5] ensuring target table %s (type=%s, snapshot=%s)",
-             job_id, j.target_table, j.table_type, startup_mode == "snapshot")
+
+    # For transform nodes that project a different schema (group-agg, customsql),
+    # the Doris target table must match the query output columns — not source columns.
+    _canvas_nodes = json.loads(j.canvas_nodes_json or "[]")
+    _trf_nodes = [n for n in _canvas_nodes if n.get("kind") == "trf"]
+    _ga_node = next((n for n in _trf_nodes if n.get("sub") == "group-agg"), None)
+    _cs_node = next((n for n in _trf_nodes if n.get("sub") == "customsql"), None)
+
+    target_cols = cols   # default: source columns
+    target_pks  = pks
+
+    if _ga_node:
+        import re as _re
+        _d = _ga_node.get("data") or {}
+        _lbl = (_ga_node.get("label") or "").split("\n")
+        _grp = _d.get("groupBy") or (_lbl[1].strip() if len(_lbl) > 1 else (pks[0] if pks else "id"))
+        _agg = _d.get("agg") or "COUNT(*) AS cnt"
+        _t_cols: list[dict] = [{"name": _grp, "type": "STRING", "nullable": False, "key": True}]
+        for _part in _agg.split(","):
+            _m = _re.search(r'\bAS\s+(\w+)\s*$', _part.strip(), _re.IGNORECASE)
+            if _m:
+                _t_cols.append({"name": _m.group(1), "type": "BIGINT", "nullable": True, "key": False})
+        target_cols = _t_cols
+        target_pks  = [_grp]
+    elif _cs_node:
+        import re as _re
+        _cs_sql = (_cs_node.get("data") or {}).get("sql") or ""
+        _sel = _re.search(r'SELECT\s+(.*?)\s+FROM\b', _cs_sql, _re.IGNORECASE | _re.DOTALL)
+        if _sel:
+            _t_cols = []
+            for _expr in _sel.group(1).split(","):
+                _expr = _expr.strip()
+                _alias = _re.search(r'\bAS\s+(\w+)\s*$', _expr, _re.IGNORECASE)
+                _cname = _alias.group(1) if _alias else _re.sub(r'[^a-zA-Z0-9_]', '', _expr.split(".")[-1])
+                if _cname:
+                    _src_c = next((c for c in cols if c["name"].upper() == _cname.upper()), None)
+                    _t_cols.append({
+                        "name": _cname,
+                        "type": _src_c["type"] if _src_c else "STRING",
+                        "nullable": not (_src_c or {}).get("key", False),
+                        "key": bool((_src_c or {}).get("key", False)),
+                    })
+            if _t_cols:
+                target_cols = _t_cols
+                target_pks  = [c["name"] for c in _t_cols if c.get("key")] or pks
+
+    log.info("Job %d [3/5] ensuring target table %s (type=%s, snapshot=%s, cols=%d)",
+             job_id, j.target_table, j.table_type, startup_mode == "snapshot", len(target_cols))
     try:
         if j.table_type == "iceberg":
-            await dc.create_iceberg_table(j.target_table, cols, pks, namespace="ODS_CACHING")
+            await dc.create_iceberg_table(j.target_table, target_cols, target_pks, namespace="ODS_CACHING")
             log.info("Iceberg target table ensured: ODS_CACHING.%s", j.target_table)
         elif startup_mode == "snapshot":
-            # Full-snapshot mode: drop + recreate so the fresh copy is never mixed
-            # with rows from a previous pipeline run.
-            await dc.drop_and_recreate_table_native(j.target_table, cols, pks)
+            await dc.drop_and_recreate_table_native(j.target_table, target_cols, target_pks)
             log.info("Target table dropped+recreated for full snapshot: ODS_CACHING.%s", j.target_table)
         else:
-            await dc.create_ods_table_native(j.target_table, cols, pks)
+            await dc.create_ods_table_native(j.target_table, target_cols, target_pks)
             log.info("Native target table ensured: ODS_CACHING.%s", j.target_table)
     except Exception as exc:
         log.warning("Target table creation: %s", exc)
@@ -1028,24 +1072,57 @@ _DBTYPE_TO_SRC: dict[str, str] = {
 }
 
 
+def _extract_canvas_where(canvas_nodes_json: str) -> str:
+    """
+    Walk the canvas nodes for a job and collect all filter node conditions
+    into a single SQL WHERE clause string (conditions joined with AND).
+
+    Filter nodes have kind="trf" and sub="filter".  The condition lives in
+    label line 2 (label = "node_id\\ncondition") and/or in a "data.condition"
+    field when the node was created from the UI form.
+
+    Returns "" (empty string) when there are no filter nodes.
+    """
+    try:
+        nodes = json.loads(canvas_nodes_json or "[]")
+    except Exception:
+        return ""
+
+    parts: list[str] = []
+    for n in nodes:
+        is_filter = (
+            (n.get("kind") == "trf" and n.get("sub") == "filter")
+            or n.get("type") == "filter"
+        )
+        if not is_filter:
+            continue
+        # Try data.condition first (UI form value), then label line 2
+        cond = (n.get("data") or {}).get("condition", "")
+        if not cond:
+            label_parts = (n.get("label") or "").split("\n", 1)
+            cond = label_parts[1].strip() if len(label_parts) > 1 else ""
+        if cond:
+            parts.append(cond)
+
+    return " AND ".join(parts)
+
+
 async def _preview_event_stream(
     source: str,
     table: str,
     limit: int,
-    poll_secs: float,
-    max_polls: int,
+    where_clause: str = "",
 ) -> AsyncGenerator[str, None]:
     """
-    Yields SSE-formatted events:
-      data: {"cols": [...], "rows": [[...], ...]}   — first event: schema + first batch
-      data: {"rows": [[...], ...]}                  — subsequent events: new rows only
-      data: {"done": true}                          — stream finished
+    Yields SSE-formatted events — single-shot sample fetch:
+      data: {"cols": [...]}                         — column schema
+      data: {"rows": [[...], ...], "meta": [...]}   — sample rows (one batch)
+      data: {"done": true, "total_seen": N}         — finished
       data: {"error": "..."}                        — query error
 
-    Strategy: query the source table through Doris external catalog with ORDER BY
-    the first column DESC so we get the most-recent rows.  We re-query every
-    poll_secs seconds and emit only NEW rows (rows not seen in previous batches)
-    so the UI shows a live-updating stream.
+    Runs ONE query and returns immediately — no polling loop.
+    where_clause is injected as a SQL WHERE predicate so filter-node
+    conditions (e.g. TOTAL_AMOUNT > 50) are applied to the preview.
     """
     from app.routers.introspect import SOURCES as _SOURCES
 
@@ -1074,58 +1151,39 @@ async def _preview_event_stream(
     # Send schema event immediately so the UI can render headers
     yield f"data: {json.dumps({'cols': col_names})}\n\n"
 
-    seen_pks: set = set()
-    polls = 0
+    try:
+        where_sql = f" WHERE {where_clause}" if where_clause else ""
+        stmt = (
+            f"SELECT * FROM `{catalog}`.`{schema}`.`{table}`"
+            f"{where_sql}"
+            f" ORDER BY `{pk_col}` DESC"
+        )
+        result    = await dc.query("information_schema", stmt, limit=limit)
+        rows      = result["rows"]
+        meta_cols = [m["name"] for m in result["meta"]]
 
-    while polls < max_polls:
-        try:
-            stmt = (
-                f"SELECT * FROM `{catalog}`.`{schema}`.`{table}` "
-                f"ORDER BY `{pk_col}` DESC"
-            )
-            result = await dc.query("information_schema", stmt, limit=limit)
-            rows      = result["rows"]
-            meta_cols = [m["name"] for m in result["meta"]]
+        safe_rows = []
+        for row in rows:
+            safe = []
+            for v in row:
+                if hasattr(v, "isoformat"):
+                    safe.append(v.isoformat())
+                elif v is None:
+                    safe.append(None)
+                else:
+                    safe.append(str(v) if not isinstance(v, (int, float, bool)) else v)
+            safe_rows.append(safe)
 
-            # Find pk index in result columns (may differ from col_defs order)
-            try:
-                pk_idx = meta_cols.index(pk_col)
-            except ValueError:
-                pk_idx = 0
+        if safe_rows:
+            yield f"data: {json.dumps({'rows': safe_rows, 'meta': meta_cols})}\n\n"
 
-            new_rows = []
-            for row in rows:
-                pk_val = row[pk_idx] if pk_idx < len(row) else None
-                key    = str(pk_val)
-                if key not in seen_pks:
-                    seen_pks.add(key)
-                    # Serialise values: dates/datetimes → ISO string
-                    safe = []
-                    for v in row:
-                        if hasattr(v, "isoformat"):
-                            safe.append(v.isoformat())
-                        elif v is None:
-                            safe.append(None)
-                        else:
-                            safe.append(str(v) if not isinstance(v, (int, float, bool)) else v)
-                    new_rows.append(safe)
+    except Exception as exc:
+        log.warning("preview stream error source=%s table=%s: %s", source, table, exc)
+        yield f"data: {json.dumps({'error': str(exc)})}\n\n"
+        return
 
-            if new_rows:
-                # Send cols on first batch that has rows, in case schema event
-                # arrived before client attached its listener
-                payload: dict = {"rows": new_rows, "meta": meta_cols}
-                yield f"data: {json.dumps(payload)}\n\n"
-
-        except Exception as exc:
-            log.warning("preview stream error source=%s table=%s: %s", source, table, exc)
-            yield f"data: {json.dumps({'error': str(exc)})}\n\n"
-            return
-
-        polls += 1
-        if polls < max_polls:
-            await asyncio.sleep(poll_secs)
-
-    yield f"data: {json.dumps({'done': True, 'total_seen': len(seen_pks)})}\n\n"
+    total = len(rows) if "rows" in locals() else 0
+    yield f"data: {json.dumps({'done': True, 'total_seen': total})}\n\n"
 
 
 @router.get("/preview")
@@ -1134,26 +1192,29 @@ async def preview_source(
     table:  str  = Query("",   description="Table name e.g. ORDERS (or pass job_id)"),
     job_id: int  = Query(0,    description="Job ID — auto-resolves source+table from job record"),
     limit:  int  = Query(50,   description="Max rows per poll (1–200)", ge=1, le=200),
-    window: str  = Query("30s",description="Stream window: 30s | 60s | 100rows"),
+    window: str  = Query("30s",description="Sample size: 30s→50 rows | 60s→100 rows | 100rows→100 rows"),
     session: AsyncSession = Depends(get_session),
 ) -> StreamingResponse:
     """
-    Stream live rows from Oracle, MongoDB, or PostgreSQL via Doris external catalog.
-    Returns Server-Sent Events.
+    Return a sample of rows from Oracle, MongoDB, or PostgreSQL via Doris external catalog.
+    Canvas filter node conditions are applied as a WHERE clause so the preview
+    reflects what the pipeline actually produces.
+    Returns Server-Sent Events (single-shot — one fetch, no polling).
 
     Three ways to call:
       1. Explicit:  ?source=oracle&table=ORDERS&window=30s
-      2. By job ID: ?job_id=12&window=30s   (resolves source+table from the job record)
+      2. By job ID: ?job_id=12&window=30s   (resolves source+table+filter from job record)
       3. Mixed:     ?job_id=12&source=oracle (source overrides the job's src_type)
 
     SSE events:
       {"cols": ["ORDER_ID", ...]}               — column schema (first event)
-      {"rows": [[...], ...], "meta": [...]}      — batch of new rows
-      {"done": true, "total_seen": N}            — stream ended
+      {"rows": [[...], ...], "meta": [...]}      — sample rows
+      {"done": true, "total_seen": N}            — finished
       {"error": "..."}                           — query failed
     """
     resolved_source = source
     resolved_table  = table
+    where_clause    = ""
 
     # Resolve from job record when job_id is supplied or params are missing
     if job_id or not (source and table):
@@ -1161,18 +1222,19 @@ async def preview_source(
         if job_id:
             j = await session.get(FlinkJob, job_id)
         if j is None and not (source and table):
-            # No job_id and missing params — cannot proceed
             async def _err():
                 yield f"data: {json.dumps({'error': 'Provide source+table or job_id'})}\n\n"
             return StreamingResponse(_err(), media_type="text/event-stream",
                                      headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
         if j is not None:
             if not resolved_source:
-                resolved_source = j.src_type          # e.g. "oracle"
+                resolved_source = j.src_type
             if not resolved_table:
-                resolved_table  = j.src_table          # e.g. "ORDERS"
+                resolved_table  = j.src_table
+            # Extract filter conditions from the job's canvas nodes
+            where_clause = _extract_canvas_where(j.canvas_nodes_json or "[]")
 
-    # Normalise UI label → API source key (handles "Oracle" / "oracle" / "MongoDB" etc.)
+    # Normalise UI label → API source key
     src_key = _DBTYPE_TO_SRC.get(resolved_source, resolved_source.lower())
 
     if not src_key or not resolved_table:
@@ -1181,18 +1243,21 @@ async def preview_source(
         return StreamingResponse(_err2(), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
-    # Parse window into poll config
-    if window == "60s":
-        poll_secs, max_polls, row_limit = 5.0, 12, limit
-    elif window == "100rows":
-        poll_secs, max_polls, row_limit = 2.0,  1, 100
-    else:  # default: 30s
-        poll_secs, max_polls, row_limit = 5.0,  6, limit
+    # Map window → row limit for the single-shot fetch
+    if window == "100rows":
+        row_limit = 100
+    elif window == "60s":
+        row_limit = 100
+    else:  # "30s" default
+        row_limit = min(limit, 50)
 
-    log.info("preview: src=%s table=%s window=%s job_id=%s", src_key, resolved_table, window, job_id or "—")
+    log.info(
+        "preview: src=%s table=%s window=%s limit=%d where=%r job_id=%s",
+        src_key, resolved_table, window, row_limit, where_clause, job_id or "—",
+    )
 
     return StreamingResponse(
-        _preview_event_stream(src_key, resolved_table, row_limit, poll_secs, max_polls),
+        _preview_event_stream(src_key, resolved_table, row_limit, where_clause),
         media_type="text/event-stream",
         headers={
             "Cache-Control":    "no-cache",
