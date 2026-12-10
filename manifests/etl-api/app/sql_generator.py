@@ -207,6 +207,7 @@ def postgres_cdc_source_ddl(
   'table-name'             = '{table_name}',
   'slot.name'              = '{slot_name}',
   'scan.startup.mode'      = '{startup_mode}',
+  'scan.incremental.snapshot.enabled' = 'true',
   'decoding.plugin.name'   = 'pgoutput'{extra_block}
 );"""
 
@@ -430,10 +431,58 @@ def generate_canvas_sql(
     primary_src = src_ids[0]
     cols = src_columns
 
-    # 2. Sink DDL
+    # 2. Sink DDL — schema depends on transform type.
+    # For group-agg: sink only needs (group_col, agg_col1, ...) not all source columns.
+    # For custom SQL: sink schema is derived from the SELECT column list in the SQL.
+    # For all others: sink mirrors source columns.
     sink_id = f"sink_{target_table}"
     if tgt_nodes:
-        lines.append(doris_sink_ddl(sink_id, target_table, cols, src_pks, True, table_type))
+        # Peek at transform nodes to determine sink schema
+        _has_group_agg_peek = any(n.get("sub") == "group-agg" for n in trf_nodes)
+        _has_custom_sql_peek = any(n.get("sub") == "customsql" for n in trf_nodes)
+        if _has_group_agg_peek:
+            # Derive sink columns from group-agg config
+            _ga_node = next(n for n in trf_nodes if n.get("sub") == "group-agg")
+            _ga_data = _ga_node.get("data") or {}
+            _ga_label = (_ga_node.get("label") or "").split("\n")
+            _group_col = _ga_data.get("groupBy") or (_ga_label[1].strip() if len(_ga_label) > 1 else (src_pks[0] if src_pks else "id"))
+            _agg_expr = _ga_data.get("agg") or "COUNT(*) AS cnt"
+            # Build narrow sink columns: group col + each agg output col
+            _sink_cols: list[dict] = [{"name": _group_col, "type": "STRING"}]
+            for _agg_part in _agg_expr.split(","):
+                _agg_part = _agg_part.strip()
+                # Extract alias: "COUNT(*) AS order_count" → "order_count"
+                _alias_match = __import__("re").search(r'\bAS\s+(\w+)\s*$', _agg_part, __import__("re").IGNORECASE)
+                if _alias_match:
+                    _sink_cols.append({"name": _alias_match.group(1), "type": "BIGINT"})
+            _sink_pks = [_group_col]
+            lines.append(doris_sink_ddl(sink_id, target_table, _sink_cols, _sink_pks, True, table_type))
+        elif _has_custom_sql_peek:
+            # Derive sink columns from the custom SQL SELECT list
+            _cs_node = next(n for n in trf_nodes if n.get("sub") == "customsql")
+            _cs_data = _cs_node.get("data") or {}
+            _cs_sql = _cs_data.get("sql") or ""
+            # Parse SELECT col_list FROM to extract output column names
+            import re as _re
+            _sel_match = _re.search(r'SELECT\s+(.*?)\s+FROM\b', _cs_sql, _re.IGNORECASE | _re.DOTALL)
+            if _sel_match:
+                _cs_cols: list[dict] = []
+                for _col_expr in _sel_match.group(1).split(","):
+                    _col_expr = _col_expr.strip()
+                    # "UPPER(STATUS) AS STATUS_UPPER" → STATUS_UPPER; "ORDER_ID" → ORDER_ID
+                    _alias = _re.search(r'\bAS\s+(\w+)\s*$', _col_expr, _re.IGNORECASE)
+                    _col_name = _alias.group(1) if _alias else _re.sub(r'[^a-zA-Z0-9_]', '', _col_expr.split(".")[-1])
+                    if _col_name:
+                        # Infer type from source columns if available
+                        _src_match = next((c for c in src_columns if c["name"].upper() == _col_name.upper()), None)
+                        _col_type = _src_match["type"] if _src_match else "STRING"
+                        _cs_cols.append({"name": _col_name, "type": _col_type})
+                _cs_pks = [c["name"] for c in _cs_cols if c["name"].upper() in {p.upper() for p in src_pks}] or (src_pks if src_pks else ["id"])
+                lines.append(doris_sink_ddl(sink_id, target_table, _cs_cols or cols, _cs_pks, True, table_type))
+            else:
+                lines.append(doris_sink_ddl(sink_id, target_table, cols, src_pks, True, table_type))
+        else:
+            lines.append(doris_sink_ddl(sink_id, target_table, cols, src_pks, True, table_type))
         lines.append("")
 
     # Rejects sink DDL
