@@ -2049,7 +2049,7 @@ function runValidate(){
       + 'Generated Flink SQL'
       + '<button class="btn" style="font-size:11px;padding:2px 9px" onclick="(function(){var el=document.getElementById(\'val-sql-block\');el.style.display=el.style.display===\'none\'?\'\':\'none\'})()">Toggle</button>'
       + '</div>'
-      + '<pre id="val-sql-block" class="sql" style="font-size:11.5px;max-height:360px;overflow-y:auto;white-space:pre;background:#f4f5f7;border:1px solid var(--line);border-radius:6px;padding:12px">'
+      + '<pre id="val-sql-block" class="sql" style="font-size:11.5px;max-height:360px;overflow-y:auto">'
       + sql.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
       + '</pre></div>';
     document.getElementById('val-results').innerHTML=html;
