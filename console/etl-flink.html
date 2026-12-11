@@ -251,12 +251,10 @@ table.t th{color:var(--mute);font-weight:600;background:#fafbfc}
   <button class="nav-link" data-p="preview" onclick="showPage('preview')"><span class="nav-num">10</span>Preview</button>
 
   <div class="nav-group">Run the job</div>
-  <button class="nav-link" data-p="start" onclick="showPage('start')"><span class="nav-num">11</span>Start (first time)</button>
+  <button class="nav-link" data-p="start" onclick="showPage('start')"><span class="nav-num">11</span>Start</button>
   <button class="nav-link" data-p="stop" onclick="showPage('stop')"><span class="nav-num">12</span>Stop</button>
-  <button class="nav-link" data-p="restart" onclick="showPage('restart')"><span class="nav-num">13</span>Resume or restart</button>
-  <button class="nav-link" data-p="upgrade" onclick="showPage('upgrade')"><span class="nav-num">14</span>Deploy a changed job</button>
-  <button class="nav-link" data-p="monitor" onclick="showPage('monitor')"><span class="nav-num">15</span>Run &amp; monitor</button>
-  <button class="nav-link" data-p="settings" onclick="showPage('settings')"><span class="nav-num">16</span>Settings</button>
+  <button class="nav-link" data-p="monitor" onclick="showPage('monitor')"><span class="nav-num">13</span>Run &amp; monitor</button>
+  <button class="nav-link" data-p="settings" onclick="showPage('settings')"><span class="nav-num">14</span>Settings</button>
 
   <div class="nav-group">History</div>
   <button class="nav-link" data-p="history" onclick="showPage('history')"><span class="nav-num">18</span>History</button>
@@ -469,8 +467,8 @@ table.t th{color:var(--mute);font-weight:600;background:#fafbfc}
 <!-- ═══ PAGE 11: SUBMIT ═══ -->
 <!-- ═══ PAGE 12: START ═══ -->
 <div class="spage" id="p-start">
-  <h1>Start (first time)</h1>
-  <p class="lead">Choose where each CDC source starts reading. This can be overridden every time you start.</p>
+  <h1>Start</h1>
+  <p class="lead">Choose how to start this job — resume from saved state or start fresh from a source position.</p>
   <div class="win" style="max-width:580px">
     <div class="wbar">
       <span class="nm" id="start-nm">Start orders_pipeline</span>
@@ -480,25 +478,55 @@ table.t th{color:var(--mute);font-weight:600;background:#fafbfc}
       <span onclick="showPage('monitor')" style="cursor:pointer;color:var(--mute);font-size:18px;line-height:1">✕</span>
     </div>
     <div style="padding:16px;display:flex;flex-direction:column;gap:12px">
+
+      <!-- ── Resume options (shown when a savepoint/checkpoint exists) ── -->
       <div class="f">
-        <label>Sources start</label>
+        <label>Resume</label>
         <div class="rc-wrap" id="start-rc">
           <div class="rc-opt on" onclick="selectRc('start-rc',this)">
             <div class="rc-dot"></div>
-            <div><b>Full snapshot, then changes</b><span>Reads all existing rows first, then streams new changes. Default.</span></div>
+            <div><b>Resume from last pause (recommended)</b><span id="start-sp-time">Savepoint available · all state and read positions restored.</span></div>
           </div>
           <div class="rc-opt" onclick="selectRc('start-rc',this)">
             <div class="rc-dot"></div>
-            <div><b>Changes only, from now</b><span>Skips existing rows. Only changes from this moment on.</span></div>
+            <div>
+              <b>Resume from an older savepoint</b><span>Pick from the savepoint list.</span>
+              <div class="rc-reveal">
+                <table class="t" id="start-sp-table" style="margin-top:8px;font-size:12px">
+                  <tr><th>Savepoint</th><th>Type</th><th></th></tr>
+                  <tr><td id="start-sp-row-0">—</td><td>pause</td><td><button class="btn" style="font-size:11px;padding:3px 8px" onclick="selectSavepoint(0)">Use</button></td></tr>
+                  <tr><td id="start-sp-row-1">—</td><td>daily</td><td><button class="btn" style="font-size:11px;padding:3px 8px" onclick="selectSavepoint(1)">Use</button></td></tr>
+                </table>
+              </div>
+            </div>
           </div>
           <div class="rc-opt" onclick="selectRc('start-rc',this)">
+            <div class="rc-dot"></div>
+            <div><b>Resume from last checkpoint</b><span>Use when no savepoint is available. Some data may be reprocessed.</span></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ── Fresh start options ── -->
+      <div class="f" style="border-top:1px solid var(--line2);padding-top:12px">
+        <label>Start fresh — choose where sources begin</label>
+        <div class="rc-wrap" id="start-fresh-rc">
+          <div class="rc-opt on" onclick="selectRc('start-fresh-rc',this)">
+            <div class="rc-dot"></div>
+            <div><b>Full snapshot, then changes</b><span>Reads all existing rows first, then streams new changes. Default.</span></div>
+          </div>
+          <div class="rc-opt" onclick="selectRc('start-fresh-rc',this)">
+            <div class="rc-dot"></div>
+            <div><b>Changes only, from now</b><span>Skips existing rows. Only changes from this moment on.</span></div>
+          </div>
+          <div class="rc-opt" onclick="selectRc('start-fresh-rc',this)">
             <div class="rc-dot"></div>
             <div>
               <b>Changes from a point in time</b><span>Source log must still reach back to that time.</span>
               <div class="rc-reveal"><input class="inp" type="datetime-local" id="start-ts" value="2026-11-29T09:30" style="margin-top:6px"></div>
             </div>
           </div>
-          <div class="rc-opt" onclick="selectRc('start-rc',this)">
+          <div class="rc-opt" onclick="selectRc('start-fresh-rc',this)">
             <div class="rc-dot"></div>
             <div>
               <b>Changes from a log position</b><span>Binlog / GTID / LSN / SCN.</span>
@@ -507,6 +535,7 @@ table.t th{color:var(--mute);font-weight:600;background:#fafbfc}
           </div>
         </div>
       </div>
+
       <details class="adv">
         <summary>More options</summary>
         <div class="f" style="margin-top:8px">
@@ -568,103 +597,7 @@ table.t th{color:var(--mute);font-weight:600;background:#fafbfc}
   </div>
 </div>
 
-<!-- ═══ PAGE 14: RESUME / RESTART ═══ -->
-<div class="spage" id="p-restart">
-  <h1>Resume or restart</h1>
-  <p class="lead">Continue with saved state, or start the job over from scratch.</p>
-  <div class="win" style="max-width:580px">
-    <div class="wbar">
-      <span class="nm" id="restart-nm">Start orders_pipeline</span>
-      <span class="etl-badge">Flink ETL</span>
-      <span class="chip paused" id="restart-chip">Paused</span>
-      <span class="sp"></span>
-      <span onclick="showPage('monitor')" style="cursor:pointer;color:var(--mute);font-size:18px;line-height:1">✕</span>
-    </div>
-    <div style="padding:16px;display:flex;flex-direction:column;gap:12px">
-      <div class="rc-wrap" id="restart-rc">
-        <div class="rc-opt on" onclick="selectRc('restart-rc',this)">
-          <div class="rc-dot"></div>
-          <div><b>Resume from last pause (recommended)</b><span id="restart-sp-time">Savepoint 29 Nov 14:40 · all state and read positions restored.</span></div>
-        </div>
-        <div class="rc-opt" onclick="selectRc('restart-rc',this)">
-          <div class="rc-dot"></div>
-          <div>
-            <b>Resume from an older savepoint</b><span>Pick from the savepoint list.</span>
-            <div class="rc-reveal">
-                  <table class="t" id="restart-sp-table" style="margin-top:8px;font-size:12px">
-                    <tr><th>Savepoint</th><th>Type</th><th></th></tr>
-                    <tr><td id="restart-sp-row-0">—</td><td>pause</td><td><button class="btn" style="font-size:11px;padding:3px 8px" onclick="selectSavepoint(0)">Use</button></td></tr>
-                    <tr><td id="restart-sp-row-1">—</td><td>daily</td><td><button class="btn" style="font-size:11px;padding:3px 8px" onclick="selectSavepoint(1)">Use</button></td></tr>
-                  </table>
-                </div>
-          </div>
-        </div>
-        <div class="rc-opt" onclick="selectRc('restart-rc',this)">
-          <div class="rc-dot"></div>
-          <div><b>Resume from last checkpoint</b><span>Use when no savepoint is available. Some data may be reprocessed.</span></div>
-        </div>
-        <div class="rc-opt" onclick="selectRc('restart-rc',this)">
-          <div class="rc-dot"></div>
-          <div>
-            <b>Start fresh (no state)</b><span>All windows and joins restart empty. Choose where sources start.</span>
-            <div class="rc-reveal" style="margin-top:6px">
-              <select class="sel"><option>Full snapshot, then changes</option><option>Changes only, from now</option><option>Changes from a point in time</option></select>
-            </div>
-          </div>
-        </div>
-      </div>
-      <details class="adv">
-        <summary>More options</summary>
-        <div class="chk" style="margin-top:8px" onclick="toggleChk(this)"><span class="chk-box"></span>Allow dropping state that no longer fits (after schema changes)</div>
-      </details>
-      <div style="display:flex;justify-content:flex-end;gap:8px;border-top:1px solid var(--line2);padding-top:10px">
-        <button class="btn" onclick="showPage('monitor')">Cancel</button>
-        <button class="btn pri" onclick="doResume()">Start</button>
-      </div>
-    </div>
-  </div>
-</div>
-
-<!-- ═══ PAGE 15: DEPLOY CHANGED JOB ═══ -->
-<div class="spage" id="p-upgrade">
-  <h1>Deploy a changed job</h1>
-  <p class="lead">When a new version is approved, choose how to handle saved state.</p>
-  <div class="win" style="max-width:580px">
-    <div class="wbar">
-      <span class="nm" id="upgrade-nm">Deploy version 8 of orders_pipeline</span>
-      <span class="sp"></span>
-      <span onclick="showPage('monitor')" style="cursor:pointer;color:var(--mute);font-size:18px;line-height:1">✕</span>
-    </div>
-    <div style="padding:16px;display:flex;flex-direction:column;gap:12px">
-      <div class="warn-box" id="upgrade-warn">
-        <strong>Change detected:</strong> aggregation key changed on <code>agg_orders_1m</code> (customer_id, status → customer_id). Saved state for this block cannot be reused.
-      </div>
-      <div class="rc-wrap" id="upgrade-rc">
-        <div class="rc-opt on" onclick="selectRc('upgrade-rc',this)">
-          <div class="rc-dot"></div>
-          <div><b>Keep other state, start this block empty</b><span>Restore from savepoint, drop only state that no longer fits. All other blocks keep their state.</span></div>
-        </div>
-        <div class="rc-opt" onclick="selectRc('upgrade-rc',this)">
-          <div class="rc-dot"></div>
-          <div><b>Start fresh from the latest data</b><span>All windows start empty. No reprocessing of history.</span></div>
-        </div>
-        <div class="rc-opt" onclick="selectRc('upgrade-rc',this)">
-          <div class="rc-dot"></div>
-          <div>
-            <b>Reprocess from a point in time</b><span>Start fresh and replay source changes from a chosen time.</span>
-            <div class="rc-reveal"><input class="inp" type="datetime-local" value="2026-11-29T00:00" style="margin-top:6px"></div>
-          </div>
-        </div>
-      </div>
-      <div style="display:flex;justify-content:flex-end;gap:8px;border-top:1px solid var(--line2);padding-top:10px">
-        <button class="btn" onclick="showPage('monitor')">Cancel</button>
-        <button class="btn pri" onclick="doDeploy()">Deploy</button>
-      </div>
-    </div>
-  </div>
-</div>
-
-<!-- ═══ PAGE 16: RUN & MONITOR ═══ -->
+<!-- ═══ PAGE 13: RUN & MONITOR ═══ -->
 <div class="spage" id="p-monitor">
   <h1>Run &amp; monitor</h1>
   <p class="lead">Live health of the running job. Blocks are coloured by load — the busiest is usually the bottleneck. Click a block for details.</p>
@@ -1031,14 +964,14 @@ function _updateStoredJob(name, fields){
 var CANVAS_PAGES = ['overview','sources','transforms','joins','windows','quality','target','more'];
 var PAGE_IDS = {
   canvas:'p-canvas', validate:'p-validate', preview:'p-preview',
-  start:'p-start', stop:'p-stop', restart:'p-restart', upgrade:'p-upgrade',
+  start:'p-start', stop:'p-stop',
   monitor:'p-monitor', settings:'p-settings', history:'p-history'
 };
 var NAV_MAP = {
   canvas:'canvas', 'canvas-src':'canvas', 'canvas-trf':'canvas', 'canvas-join':'canvas',
   'canvas-win':'canvas', 'canvas-qual':'canvas', 'canvas-tgt':'canvas', 'canvas-more':'canvas',
   validate:'validate', preview:'preview', start:'start', stop:'stop',
-  restart:'restart', upgrade:'upgrade', monitor:'monitor', settings:'settings', history:'history'
+  monitor:'monitor', settings:'settings', history:'history'
 };
 var currentPage = 'canvas';
 function showPage(p, sub) {
