@@ -3414,16 +3414,17 @@ data:
         return SourceConnectionOut.model_validate(conn)
 
 
-    @router.delete("/{conn_id}", status_code=204, response_class=Response)
+    @router.delete("/{conn_id}", status_code=204, response_model=None)
     async def delete_connection(
         conn_id: int,
         session: AsyncSession = Depends(get_session),
-    ) -> None:
+    ) -> Response:
         """Delete a connection. Jobs referencing it will have connection_id set to NULL."""
         conn = await _get_or_404(session, conn_id)
         await session.delete(conn)
         await session.commit()
         log.info("Deleted connection id=%d", conn_id)
+        return Response(status_code=204)
 
 
     # ── Test connectivity ─────────────────────────────────────────────────────────
