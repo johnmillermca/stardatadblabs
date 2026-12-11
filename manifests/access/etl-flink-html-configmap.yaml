@@ -684,8 +684,16 @@ data:
           <button class="btn" onclick="buildAllJobsTable()" title="Refresh job list">↻ Refresh</button>
           <button class="btn pri" onclick="showPage('canvas')">+ New job</button>
         </div>
-        <div style="padding:8px 12px;border-bottom:1px solid var(--line2);display:flex;align-items:center;gap:8px">
+        <div style="padding:8px 12px;border-bottom:1px solid var(--line2);display:flex;align-items:center;gap:8px;flex-wrap:wrap">
           <input id="jobs-search" class="inp" placeholder="Search by job name…" style="max-width:280px;font-size:13px" oninput="_jobsSearchInput()">
+          <select id="jobs-status-filter" class="sel" style="width:140px;font-size:13px" onchange="_jobsSearchInput()">
+            <option value="">All statuses</option>
+            <option value="Running">Running</option>
+            <option value="Failed">Failed</option>
+            <option value="Stopped">Stopped</option>
+            <option value="Paused">Paused</option>
+            <option value="Draft">Draft</option>
+          </select>
           <span id="jobs-count-label" style="font-size:12px;color:var(--mute);white-space:nowrap"></span>
         </div>
         <div id="all-jobs-table" style="padding:0">
@@ -2953,25 +2961,31 @@ data:
       var el = document.getElementById('all-jobs-table');
       if(!el) return;
     
-      var query = ((document.getElementById('jobs-search')||{}).value||'').trim().toLowerCase();
-      var filtered = query
-        ? _allJobsMerged.filter(function(j){ return j.name.toLowerCase().indexOf(query) !== -1; })
-        : _allJobsMerged;
+      var query  = ((document.getElementById('jobs-search')||{}).value||'').trim().toLowerCase();
+      var status = ((document.getElementById('jobs-status-filter')||{}).value||'');
+    
+      var filtered = _allJobsMerged.filter(function(j){
+        var nameOk   = !query  || j.name.toLowerCase().indexOf(query) !== -1;
+        var statusOk = !status || j.state === status;
+        return nameOk && statusOk;
+      });
     
       var totalPages = Math.max(1, Math.ceil(filtered.length / _JOBS_PAGE_SIZE));
       if(_jobsPage >= totalPages) _jobsPage = totalPages - 1;
     
       var lbl = document.getElementById('jobs-count-label');
       if(lbl){
-        if(query){
-          lbl.textContent = filtered.length + ' of ' + _allJobsMerged.length + ' job' + (_allJobsMerged.length===1?'':'s');
-        } else {
-          lbl.textContent = _allJobsMerged.length + ' job' + (_allJobsMerged.length===1?'':'s');
-        }
+        var isFiltered = query || status;
+        lbl.textContent = isFiltered
+          ? filtered.length + ' of ' + _allJobsMerged.length + ' job' + (_allJobsMerged.length===1?'':'s')
+          : _allJobsMerged.length + ' job' + (_allJobsMerged.length===1?'':'s');
       }
     
       if(!filtered.length){
-        el.innerHTML = '<div style="padding:20px 16px;color:var(--mute);font-size:13px">No jobs match "<em>'+query+'</em>".</div>';
+        var noMsg = status && query ? 'No "'+status+'" jobs matching "'+query+'".'
+                  : status          ? 'No jobs with status "'+status+'".'
+                  :                   'No jobs match "'+query+'".';
+        el.innerHTML = '<div style="padding:20px 16px;color:var(--mute);font-size:13px">'+noMsg+'</div>';
         return;
       }
     
