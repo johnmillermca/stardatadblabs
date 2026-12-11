@@ -3886,7 +3886,7 @@ function loadJobFromApi(jobId){
       resetMonLoad();
       syncNames();
       showPage('canvas');
-      redraw();
+      renderCanvas();
       toast('Loaded: '+j.name+' (id='+j.id+')');
     })
     .catch(function(err){
