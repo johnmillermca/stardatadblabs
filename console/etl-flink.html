@@ -937,13 +937,13 @@ table.t th{color:var(--mute);font-weight:600;background:#fafbfc}
       <div class="f">
         <label>Host</label>
         <div style="display:flex;gap:6px">
-          <input class="inp" id="cm-host" placeholder="oracle-xe.prod.svc.cluster.local" style="flex:1">
-          <input class="inp" id="cm-port" placeholder="1521" style="width:80px">
+          <input class="inp" id="cm-host" placeholder="e.g. master2.local or 192.168.1.62" style="flex:1">
+          <input class="inp" id="cm-port" placeholder="port" style="width:80px">
         </div>
       </div>
       <div class="f">
         <label>Username</label>
-        <input class="inp" id="cm-user" placeholder="C##DBZUSER">
+        <input class="inp" id="cm-user" placeholder="database username">
       </div>
       <div class="f">
         <label>Password</label>
@@ -982,12 +982,12 @@ table.t th{color:var(--mute);font-weight:600;background:#fafbfc}
     <!-- MongoDB-specific -->
     <div id="cm-mongo-fields" style="display:none">
       <div class="f">
-        <label>Hosts <span style="color:var(--mute);font-weight:400">(host:port or comma-separated)</span></label>
-        <input class="inp" id="cm-mongo-hosts" placeholder="mongodb.prod.svc.cluster.local:27017">
+        <label>Hosts <span style="color:var(--mute);font-weight:400">(host:port, e.g. master2.local:30017)</span></label>
+        <input class="inp" id="cm-mongo-hosts" placeholder="e.g. master2.local:30017">
       </div>
       <div class="f">
         <label>Username</label>
-        <input class="inp" id="cm-mongo-user" placeholder="root">
+        <input class="inp" id="cm-mongo-user" placeholder="database username">
       </div>
       <div class="f">
         <label>Password</label>
@@ -4317,6 +4317,13 @@ function closeModal(id){ document.getElementById(id).classList.remove('open'); }
 // ═══════════════════════════════════════════════════════════════
 var _allConns = [];   // [{id,name,db_type,...}] — in-memory cache
 var _editConnId = null; // null = create mode, int = edit mode
+var _connDefaults = {}; // pre-fetched from /api/etl/connections/defaults
+
+// Fetch defaults once at startup
+fetch('/api/etl/connections/defaults')
+  .then(function(r){ return r.json(); })
+  .then(function(d){ _connDefaults = d; })
+  .catch(function(){});
 
 /** Map db_type (API) → UI label */
 function _dbTypeLabel(t){ return t==='oracle'?'Oracle': t==='postgres'?'PostgreSQL': t==='mongodb'?'MongoDB': t; }
@@ -4404,15 +4411,43 @@ function openConnModal(connId){
       if(dbtSel) dbtSel.value = c.db_type;
     }
   } else {
+    // New connection — pre-fill with cluster defaults for oracle
     var dbtSel = document.getElementById('cm-dbtype');
     if(dbtSel) dbtSel.value = 'oracle';
+    _applyConnDefaults('oracle');
   }
   connModalDbType();
   openModal('conn-modal');
 }
+
+/** Fill form fields with cluster defaults for the given db type */
+function _applyConnDefaults(dbt){
+  var d = _connDefaults[dbt] || {};
+  if(dbt==='oracle'||dbt==='postgres'){
+    _setVal('cm-host', d.host||'');
+    _setVal('cm-port', d.port||'');
+    _setVal('cm-user', d.username||'');
+  }
+  if(dbt==='oracle'){
+    _setVal('cm-cdb',    d.oracle_cdb||'');
+    _setVal('cm-pdb',    d.oracle_pdb||'');
+    _setVal('cm-schema', d.oracle_schema||'');
+  }
+  if(dbt==='postgres'){
+    _setVal('cm-pg-database', d.pg_database||'');
+    _setVal('cm-pg-schema',   d.pg_schema||'');
+  }
+  if(dbt==='mongodb'){
+    _setVal('cm-mongo-hosts',    d.mongo_hosts||'');
+    _setVal('cm-mongo-user',     d.username||'');
+    _setVal('cm-mongo-database', d.mongo_database||'');
+    _setVal('cm-mongo-rs',       d.mongo_replica_set||'');
+  }
+}
 function _setVal(id, val){ var el=document.getElementById(id); if(el) el.value=val||''; }
 
-/** Show/hide the right fields when db type changes */
+/** Show/hide the right fields when db type changes.
+ *  On new connections, also re-applies cluster defaults for the selected type. */
 function connModalDbType(){
   var dbt = document.getElementById('cm-dbtype');
   if(!dbt) return;
@@ -4421,9 +4456,8 @@ function connModalDbType(){
   document.getElementById('cm-oracle-fields').style.display = (t==='oracle')  ? '' : 'none';
   document.getElementById('cm-pg-fields').style.display     = (t==='postgres')? '' : 'none';
   document.getElementById('cm-mongo-fields').style.display  = (t==='mongodb') ? '' : 'none';
-  // Update port placeholder
-  var portEl = document.getElementById('cm-port');
-  if(portEl) portEl.placeholder = t==='postgres'?'5432': t==='mongodb'?'27017': '1521';
+  // On new connections, pre-fill with cluster defaults for the new type
+  if(!_editConnId) _applyConnDefaults(t);
 }
 
 /** Build request body from modal fields */

@@ -74,6 +74,43 @@ async def _get_or_404(session: AsyncSession, conn_id: int) -> SourceConnection:
     return conn
 
 
+# ── Defaults ─────────────────────────────────────────────────────────────────
+
+@router.get("/defaults")
+async def get_connection_defaults() -> dict:
+    """
+    Return the external (NodePort) connection parameters for each database type.
+    These are the real hostnames/IPs users will recognise — not K8s internal DNS.
+    Used by the UI to pre-fill the Add Connection form.
+    """
+    import os
+    # NodePort addresses — what users type when connecting from outside the cluster.
+    # Flink runs inside the cluster so it can reach these via NodePort too.
+    return {
+        "oracle": {
+            "host":          os.getenv("ORACLE_EXT_HOST", "master2.local"),
+            "port":          os.getenv("ORACLE_EXT_PORT", "30521"),
+            "username":      os.getenv("ORACLE_USER",    "C##DBZUSER"),
+            "oracle_cdb":    os.getenv("ORACLE_CDB",     "XE"),
+            "oracle_pdb":    os.getenv("ORACLE_PDB",     "XEPDB1"),
+            "oracle_schema": "",
+        },
+        "postgres": {
+            "host":        os.getenv("PG_EXT_HOST",    "master.local"),
+            "port":        os.getenv("PG_EXT_PORT",    "30532"),
+            "username":    os.getenv("PG_USER",        "postgres"),
+            "pg_database": os.getenv("PG_DATABASE",   "cache_testing"),
+            "pg_schema":   "public",
+        },
+        "mongodb": {
+            "mongo_hosts":       os.getenv("MONGODB_EXT_HOST", "master2.local") + ":" + os.getenv("MONGODB_EXT_PORT", "30017"),
+            "username":          os.getenv("MONGODB_USER", "root"),
+            "mongo_database":    "",
+            "mongo_replica_set": "rs0",
+        },
+    }
+
+
 # ── CRUD ──────────────────────────────────────────────────────────────────────
 
 @router.post("", response_model=SourceConnectionOut, status_code=201)

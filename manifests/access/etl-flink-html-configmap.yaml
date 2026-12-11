@@ -617,13 +617,13 @@ data:
     \     </select>\n    </div>\n\n    <!-- Oracle / Postgres fields -->\n    <div
     id=\"cm-rdbms-fields\">\n      <div class=\"f\">\n        <label>Host</label>\n
     \       <div style=\"display:flex;gap:6px\">\n          <input class=\"inp\" id=\"cm-host\"
-    placeholder=\"oracle-xe.prod.svc.cluster.local\" style=\"flex:1\">\n          <input
-    class=\"inp\" id=\"cm-port\" placeholder=\"1521\" style=\"width:80px\">\n        </div>\n
+    placeholder=\"e.g. master2.local or 192.168.1.62\" style=\"flex:1\">\n          <input
+    class=\"inp\" id=\"cm-port\" placeholder=\"port\" style=\"width:80px\">\n        </div>\n
     \     </div>\n      <div class=\"f\">\n        <label>Username</label>\n        <input
-    class=\"inp\" id=\"cm-user\" placeholder=\"C##DBZUSER\">\n      </div>\n      <div
-    class=\"f\">\n        <label>Password</label>\n        <input class=\"inp\" id=\"cm-pass\"
-    type=\"password\" placeholder=\"••••••••\">\n      </div>\n    </div>\n\n    <!--
-    Oracle-specific -->\n    <div id=\"cm-oracle-fields\">\n      <div class=\"f\">\n
+    class=\"inp\" id=\"cm-user\" placeholder=\"database username\">\n      </div>\n
+    \     <div class=\"f\">\n        <label>Password</label>\n        <input class=\"inp\"
+    id=\"cm-pass\" type=\"password\" placeholder=\"••••••••\">\n      </div>\n    </div>\n\n
+    \   <!-- Oracle-specific -->\n    <div id=\"cm-oracle-fields\">\n      <div class=\"f\">\n
     \       <label>CDB service name <span style=\"color:var(--mute);font-weight:400\">(for
     LogMiner)</span></label>\n        <div style=\"display:flex;gap:6px\">\n          <input
     class=\"inp\" id=\"cm-cdb\" placeholder=\"XE\" style=\"flex:1\">\n          <input
@@ -637,11 +637,11 @@ data:
     \     </div>\n      <div class=\"f\">\n        <label>Schema</label>\n        <input
     class=\"inp\" id=\"cm-pg-schema\" placeholder=\"public\">\n      </div>\n    </div>\n\n
     \   <!-- MongoDB-specific -->\n    <div id=\"cm-mongo-fields\" style=\"display:none\">\n
-    \     <div class=\"f\">\n        <label>Hosts <span style=\"color:var(--mute);font-weight:400\">(host:port
-    or comma-separated)</span></label>\n        <input class=\"inp\" id=\"cm-mongo-hosts\"
-    placeholder=\"mongodb.prod.svc.cluster.local:27017\">\n      </div>\n      <div
-    class=\"f\">\n        <label>Username</label>\n        <input class=\"inp\" id=\"cm-mongo-user\"
-    placeholder=\"root\">\n      </div>\n      <div class=\"f\">\n        <label>Password</label>\n
+    \     <div class=\"f\">\n        <label>Hosts <span style=\"color:var(--mute);font-weight:400\">(host:port,
+    e.g. master2.local:30017)</span></label>\n        <input class=\"inp\" id=\"cm-mongo-hosts\"
+    placeholder=\"e.g. master2.local:30017\">\n      </div>\n      <div class=\"f\">\n
+    \       <label>Username</label>\n        <input class=\"inp\" id=\"cm-mongo-user\"
+    placeholder=\"database username\">\n      </div>\n      <div class=\"f\">\n        <label>Password</label>\n
     \       <input class=\"inp\" id=\"cm-mongo-pass\" type=\"password\" placeholder=\"••••••••\">\n
     \     </div>\n      <div class=\"f\">\n        <label>Database</label>\n        <input
     class=\"inp\" id=\"cm-mongo-database\" placeholder=\"cache_testing\">\n      </div>\n
@@ -2569,10 +2569,13 @@ data:
     }\n\n// ═══════════════════════════════════════════════════════════════\n// SOURCE
     CONNECTIONS\n// ═══════════════════════════════════════════════════════════════\nvar
     _allConns = [];   // [{id,name,db_type,...}] — in-memory cache\nvar _editConnId
-    = null; // null = create mode, int = edit mode\n\n/** Map db_type (API) → UI label
-    */\nfunction _dbTypeLabel(t){ return t==='oracle'?'Oracle': t==='postgres'?'PostgreSQL':
-    t==='mongodb'?'MongoDB': t; }\n/** Map UI label → db_type (API) */\nfunction _dbTypeKey(label){
-    return label==='Oracle'?'oracle': label==='PostgreSQL'?'postgres': label==='MongoDB'?'mongodb':
+    = null; // null = create mode, int = edit mode\nvar _connDefaults = {}; // pre-fetched
+    from /api/etl/connections/defaults\n\n// Fetch defaults once at startup\nfetch('/api/etl/connections/defaults')\n
+    \ .then(function(r){ return r.json(); })\n  .then(function(d){ _connDefaults =
+    d; })\n  .catch(function(){});\n\n/** Map db_type (API) → UI label */\nfunction
+    _dbTypeLabel(t){ return t==='oracle'?'Oracle': t==='postgres'?'PostgreSQL': t==='mongodb'?'MongoDB':
+    t; }\n/** Map UI label → db_type (API) */\nfunction _dbTypeKey(label){ return
+    label==='Oracle'?'oracle': label==='PostgreSQL'?'postgres': label==='MongoDB'?'mongodb':
     label.toLowerCase(); }\n\n/** Fetch connections from API and refresh CONNS map
     used by buildCdcForm */\nfunction loadConnections(cb){\n  fetch('/api/etl/connections')\n
     \   .then(function(r){ return r.json(); })\n    .then(function(list){\n      _allConns
@@ -2618,21 +2621,32 @@ data:
     \   c.mongo_hosts||'');\n      _setVal('cm-mongo-user',     c.username||'');\n
     \     _setVal('cm-mongo-database', c.mongo_database||'');\n      _setVal('cm-mongo-rs',
     \      c.mongo_replica_set||'');\n      var dbtSel = document.getElementById('cm-dbtype');\n
-    \     if(dbtSel) dbtSel.value = c.db_type;\n    }\n  } else {\n    var dbtSel
-    = document.getElementById('cm-dbtype');\n    if(dbtSel) dbtSel.value = 'oracle';\n
-    \ }\n  connModalDbType();\n  openModal('conn-modal');\n}\nfunction _setVal(id,
+    \     if(dbtSel) dbtSel.value = c.db_type;\n    }\n  } else {\n    // New connection
+    — pre-fill with cluster defaults for oracle\n    var dbtSel = document.getElementById('cm-dbtype');\n
+    \   if(dbtSel) dbtSel.value = 'oracle';\n    _applyConnDefaults('oracle');\n  }\n
+    \ connModalDbType();\n  openModal('conn-modal');\n}\n\n/** Fill form fields with
+    cluster defaults for the given db type */\nfunction _applyConnDefaults(dbt){\n
+    \ var d = _connDefaults[dbt] || {};\n  if(dbt==='oracle'||dbt==='postgres'){\n
+    \   _setVal('cm-host', d.host||'');\n    _setVal('cm-port', d.port||'');\n    _setVal('cm-user',
+    d.username||'');\n  }\n  if(dbt==='oracle'){\n    _setVal('cm-cdb',    d.oracle_cdb||'');\n
+    \   _setVal('cm-pdb',    d.oracle_pdb||'');\n    _setVal('cm-schema', d.oracle_schema||'');\n
+    \ }\n  if(dbt==='postgres'){\n    _setVal('cm-pg-database', d.pg_database||'');\n
+    \   _setVal('cm-pg-schema',   d.pg_schema||'');\n  }\n  if(dbt==='mongodb'){\n
+    \   _setVal('cm-mongo-hosts',    d.mongo_hosts||'');\n    _setVal('cm-mongo-user',
+    \    d.username||'');\n    _setVal('cm-mongo-database', d.mongo_database||'');\n
+    \   _setVal('cm-mongo-rs',       d.mongo_replica_set||'');\n  }\n}\nfunction _setVal(id,
     val){ var el=document.getElementById(id); if(el) el.value=val||''; }\n\n/** Show/hide
-    the right fields when db type changes */\nfunction connModalDbType(){\n  var dbt
-    = document.getElementById('cm-dbtype');\n  if(!dbt) return;\n  var t = dbt.value;\n
+    the right fields when db type changes.\n *  On new connections, also re-applies
+    cluster defaults for the selected type. */\nfunction connModalDbType(){\n  var
+    dbt = document.getElementById('cm-dbtype');\n  if(!dbt) return;\n  var t = dbt.value;\n
     \ document.getElementById('cm-rdbms-fields').style.display  = (t==='oracle'||t==='postgres')
     ? '' : 'none';\n  document.getElementById('cm-oracle-fields').style.display =
     (t==='oracle')  ? '' : 'none';\n  document.getElementById('cm-pg-fields').style.display
     \    = (t==='postgres')? '' : 'none';\n  document.getElementById('cm-mongo-fields').style.display
-    \ = (t==='mongodb') ? '' : 'none';\n  // Update port placeholder\n  var portEl
-    = document.getElementById('cm-port');\n  if(portEl) portEl.placeholder = t==='postgres'?'5432':
-    t==='mongodb'?'27017': '1521';\n}\n\n/** Build request body from modal fields
-    */\nfunction _connModalBody(){\n  var dbt = document.getElementById('cm-dbtype').value;\n
-    \ var body = {\n    name:    document.getElementById('cm-name').value.trim(),\n
+    \ = (t==='mongodb') ? '' : 'none';\n  // On new connections, pre-fill with cluster
+    defaults for the new type\n  if(!_editConnId) _applyConnDefaults(t);\n}\n\n/**
+    Build request body from modal fields */\nfunction _connModalBody(){\n  var dbt
+    = document.getElementById('cm-dbtype').value;\n  var body = {\n    name:    document.getElementById('cm-name').value.trim(),\n
     \   db_type: dbt\n  };\n  if(dbt==='oracle'||dbt==='postgres'){\n    body.host
     \    = document.getElementById('cm-host').value.trim();\n    body.port     = document.getElementById('cm-port').value.trim();\n
     \   body.username = document.getElementById('cm-user').value.trim();\n    var
