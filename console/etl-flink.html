@@ -1682,9 +1682,9 @@ function renderSideForm(id){
   if(nameInp) nameInp.oninput=function(){n.id=this.value||id; renderCanvas();};
 
   // ── Initialise CDC node data from current select values on first render ──
-  if(n.type==='cdc-oracle' && dtbl){
-    if(!n.data.table) n.data.table=dtbl.value;
-    updateCdcCols(n);
+  if(n.type==='cdc-oracle'){
+    // Load tables from API (or fallback) for the currently selected connection
+    updateCdcTables(n);
   }
 }
 
@@ -1763,12 +1763,41 @@ function updateCdcConns(n){
 }
 function updateCdcTables(n){
   var dbt=document.getElementById('f-dbtype');
+  var connSel=document.getElementById('f-conn');
   var tblSel=document.getElementById('f-table');
-  if(!dbt||!tblSel) return;
+  if(!tblSel) return;
   var dbtype=dbt?dbt.value:(n.data.dbtype||'Oracle');
-  var opts=(TABLES[dbtype]||[]).map(function(t){return '<option>'+t+'</option>';}).join('');
-  tblSel.innerHTML=opts; n.data.table=tblSel.value;
-  updateCdcCols(n);
+  var connName=connSel?connSel.value:'';
+  // Find the saved connection record by name so we can call /tables on it
+  var connRec=_allConns.find(function(c){return c.name===connName;});
+  if(connRec){
+    tblSel.innerHTML='<option disabled selected>Loading tables…</option>';
+    fetch('/api/etl/connections/'+connRec.id+'/tables')
+      .then(function(r){
+        if(!r.ok) throw new Error('tables fetch failed: '+r.status);
+        return r.json();
+      })
+      .then(function(list){
+        // list = [{name, source, schema}]
+        var tables=list.map(function(t){ return t.schema+'.'+t.name; });
+        var saved=n.data.table||'';
+        var opts=tables.map(function(t){return '<option'+(t===saved?' selected':'')+'>'+t+'</option>';}).join('');
+        tblSel.innerHTML=opts||'<option disabled>No tables found</option>';
+        if(!n.data.table && tables.length) n.data.table=tables[0];
+        updateCdcCols(n);
+      })
+      .catch(function(){
+        // Fall back to hardcoded list if API not reachable
+        var opts=(TABLES[dbtype]||[]).map(function(t){return '<option'+(t===n.data.table?' selected':'')+'>'+t+'</option>';}).join('');
+        tblSel.innerHTML=opts; n.data.table=tblSel.value;
+        updateCdcCols(n);
+      });
+  } else {
+    // No saved connection — fall back to hardcoded static list
+    var opts=(TABLES[dbtype]||[]).map(function(t){return '<option'+(t===n.data.table?' selected':'')+'>'+t+'</option>';}).join('');
+    tblSel.innerHTML=opts; n.data.table=tblSel.value;
+    updateCdcCols(n);
+  }
 }
 function updateCdcCols(n){
   var tblSel=document.getElementById('f-table');
@@ -4454,7 +4483,10 @@ function saveConnModal(){
     .finally(function(){ btn.disabled=false; btn.textContent='Save'; });
 }
 
-/** Test connection from modal (saves first if new, then hits /test) */
+/** Test connection from modal.
+ *  Existing connection: save non-password fields first, then /test.
+ *  New connection: POST to create, then /test (record is kept; Save won't duplicate).
+ */
 function testConnModal(){
   var body = _connModalBody();
   if(!body.name){ toast('⚠ Fill in a name first'); return; }
@@ -4463,41 +4495,52 @@ function testConnModal(){
   btn.disabled=true; btn.textContent='Testing…';
   resEl.style.display='none';
 
-  // If editing an existing connection, test directly; otherwise create first then test+delete
   if(_editConnId){
-    // Update first so the test uses latest values
+    // Save any non-password field changes first (password is preserved server-side
+    // when the client sends empty string — the backend skips blank passwords).
+    // Then run the test against the stored (updated) record.
     fetch('/api/etl/connections/'+_editConnId, {
       method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)
-    }).then(function(){ return fetch('/api/etl/connections/'+_editConnId+'/test', {method:'POST'}); })
-      .then(function(r){ return r.json(); })
-      .then(function(d){ _showTestResult(resEl, d); })
+    }).then(function(r){
+      if(!r.ok) return r.json().then(function(e){ throw new Error(e.detail||'Save failed before test'); });
+      return fetch('/api/etl/connections/'+_editConnId+'/test', {method:'POST'});
+    }).then(function(r){
+      if(!r.ok) return r.json().then(function(e){ throw new Error(e.detail||'Test failed'); });
+      return r.json();
+    }).then(function(d){ _showTestResult(resEl, d); })
       .catch(function(e){ _showTestResult(resEl, {success:false, error:e.message}); })
       .finally(function(){ btn.disabled=false; btn.textContent='Test connection'; });
   } else {
-    // Create a temp connection, test it, then delete it (or keep if user clicks Save)
+    // New connection: create first, then test. Record is kept — clicking Save
+    // will PUT (update) instead of creating a duplicate.
     fetch('/api/etl/connections', {
       method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)
     }).then(function(r){
-      if(!r.ok) return r.json().then(function(e){ throw new Error(e.detail||'Could not create for test'); });
+      if(!r.ok) return r.json().then(function(e){ throw new Error(e.detail||'Could not save for test'); });
       return r.json();
     }).then(function(created){
-      _editConnId = created.id;  // switch to edit mode so Save doesn't duplicate
+      _editConnId = created.id;
       document.getElementById('conn-modal-title').textContent='Edit connection';
       return fetch('/api/etl/connections/'+created.id+'/test', {method:'POST'});
-    }).then(function(r){ return r.json(); })
-      .then(function(d){ _showTestResult(resEl, d); loadConnections(); })
+    }).then(function(r){
+      if(!r.ok) return r.json().then(function(e){ throw new Error(e.detail||'Test failed'); });
+      return r.json();
+    }).then(function(d){ _showTestResult(resEl, d); loadConnections(); })
       .catch(function(e){ _showTestResult(resEl, {success:false, error:e.message}); })
       .finally(function(){ btn.disabled=false; btn.textContent='Test connection'; });
   }
 }
 function _showTestResult(el, d){
   el.style.display='block';
-  if(d.success){
+  // /test endpoint returns {status:"connected", catalog, schema, table_count} on success
+  var ok = d.status==='connected' || d.success===true;
+  if(ok){
     el.style.background='#d1fae5'; el.style.color='#065f46';
-    el.textContent='✓ Connection successful' + (d.data ? ' — '+JSON.stringify(d.data) : '');
+    var extra = d.table_count!=null ? ' — '+d.table_count+' table(s) visible in '+d.schema : '';
+    el.textContent='✓ Connection successful'+extra;
   } else {
     el.style.background='#fee2e2'; el.style.color='#991b1b';
-    el.textContent='✗ '+(d.error||'Connection failed');
+    el.textContent='✗ '+(d.detail||d.error||'Connection failed');
   }
 }
 
@@ -4505,11 +4548,16 @@ function _showTestResult(el, d){
 function testConnById(connId, btn){
   btn.disabled=true; btn.textContent='Testing…';
   fetch('/api/etl/connections/'+connId+'/test', {method:'POST'})
-    .then(function(r){ return r.json(); })
-    .then(function(d){
-      toast(d.success ? '✓ Connection OK' : '✗ '+(d.error||'Failed'));
+    .then(function(r){
+      if(!r.ok) return r.json().then(function(e){ throw new Error(e.detail||'Failed'); });
+      return r.json();
     })
-    .catch(function(){ toast('✗ Test failed — could not reach API'); })
+    .then(function(d){
+      // /test returns {status:"connected", ...} on success
+      var ok = d.status==='connected' || d.success===true;
+      toast(ok ? '✓ Connected — '+d.table_count+' table(s) visible' : '✗ '+(d.error||'Failed'));
+    })
+    .catch(function(e){ toast('✗ '+e.message); })
     .finally(function(){ btn.disabled=false; btn.textContent='Test'; });
 }
 

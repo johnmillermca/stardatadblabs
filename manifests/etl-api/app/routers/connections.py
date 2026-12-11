@@ -139,9 +139,13 @@ async def update_connection(
     body: SourceConnectionUpdate,
     session: AsyncSession = Depends(get_session),
 ) -> SourceConnectionOut:
-    """Update any fields of an existing connection. Only supplied fields are changed."""
+    """Update any fields of an existing connection. Only supplied fields are changed.
+    Password is only overwritten when explicitly provided and non-empty."""
     conn = await _get_or_404(session, conn_id)
     for field, value in body.model_dump(exclude_unset=True).items():
+        # Never blank-out the stored password — skip if the client sent an empty string
+        if field == "password" and not value:
+            continue
         setattr(conn, field, value)
     await session.commit()
     await session.refresh(conn)

@@ -1015,10 +1015,10 @@ data:
     \ // ── Name edit ──────────────────────────────────────────────────\n  var nameInp=el.querySelector('#f-node-name');\n
     \ if(nameInp) nameInp.oninput=function(){n.id=this.value||id; renderCanvas();};\n\n
     \ // ── Initialise CDC node data from current select values on first render ──\n
-    \ if(n.type==='cdc-oracle' && dtbl){\n    if(!n.data.table) n.data.table=dtbl.value;\n
-    \   updateCdcCols(n);\n  }\n}\n\nfunction buildForm(n){\n  var d=n.data||{};\n
-    \ switch(n.type){\n    case 'cdc-oracle': return buildCdcForm(n);\n    case 'catalog':
-    return f('Catalog','<select class=\"sel\" id=\"f-cat\"><option>polaris_iceberg</option><option>paimon</option><option>jdbc</option></select>')+f('Schema','<input
+    \ if(n.type==='cdc-oracle'){\n    // Load tables from API (or fallback) for the
+    currently selected connection\n    updateCdcTables(n);\n  }\n}\n\nfunction buildForm(n){\n
+    \ var d=n.data||{};\n  switch(n.type){\n    case 'cdc-oracle': return buildCdcForm(n);\n
+    \   case 'catalog': return f('Catalog','<select class=\"sel\" id=\"f-cat\"><option>polaris_iceberg</option><option>paimon</option><option>jdbc</option></select>')+f('Schema','<input
     class=\"inp\" value=\"cache_testing\">')+f('Table','<input class=\"inp\" value=\"\">');\n
     \   case 'files': return f('Path','<input class=\"inp\" value=\"s3://xdatatoiceberg1/landing/\">')+f('Format','<select
     class=\"sel\"><option>CSV</option><option>JSON</option><option>Parquet</option><option>Avro</option></select>')+f('Watch
@@ -1167,31 +1167,47 @@ data:
     \ var dbtype=dbt.value; n.data.dbtype=dbtype;\n  var opts=(CONNS[dbtype]||[]).map(function(c){return
     '<option>'+c+'</option>';}).join('');\n  connSel.innerHTML=opts; n.data.conn=connSel.value;\n
     \ updateCdcTables(n);\n}\nfunction updateCdcTables(n){\n  var dbt=document.getElementById('f-dbtype');\n
-    \ var tblSel=document.getElementById('f-table');\n  if(!dbt||!tblSel) return;\n
-    \ var dbtype=dbt?dbt.value:(n.data.dbtype||'Oracle');\n  var opts=(TABLES[dbtype]||[]).map(function(t){return
-    '<option>'+t+'</option>';}).join('');\n  tblSel.innerHTML=opts; n.data.table=tblSel.value;\n
-    \ updateCdcCols(n);\n}\nfunction updateCdcCols(n){\n  var tblSel=document.getElementById('f-table');\n
-    \ var colsTa=document.getElementById('f-cols');\n  var pkInp=document.getElementById('f-pk');\n
-    \ if(!tblSel) return;\n  var tbl=tblSel.value; n.data.table=tbl;\n  var key=tbl.split('.').pop().toUpperCase();\n
-    \ var cols=COLS[key]||COLS.ORDERS;\n  if(colsTa) colsTa.value=cols.join('\\n');\n
-    \ if(pkInp) {pkInp.value=PKS[key]||'ID'; n.data.pk=pkInp.value;}\n  // Note: do
-    NOT call renderCanvas() here — it would cause infinite recursion:\n  // renderCanvas
-    → renderSideForm → updateCdcCols → renderCanvas → ...\n  // The node label updates
-    via renderCanvas() in dtbl.onchange (user-driven only).\n}\nfunction buildFilterForm(n){\n
-    \ var d=n.data||{};\n  // Always read the condition from the node label (ground
-    truth) first.\n  // label = \"NodeName\\nCONDITION\" — the second line is always
-    the SQL expression.\n  // d.condition may be stale/empty if the node was restored
-    from localStorage\n  // before the API-fetch decode ran, so the label is the authoritative
-    source.\n  var labelParts = (n.label||'').split('\\n');\n  var condFromLabel =
-    labelParts.length > 1 ? labelParts[1].trim() : '';\n  var cond = condFromLabel
-    || d.condition || '';\n  // Keep data.condition in sync so the oninput handler
-    has the right baseline\n  if(condFromLabel && !d.condition) d.condition = condFromLabel;\n
-    \ return f('Name','<input class=\"inp\" id=\"f-node-name\" value=\"'+n.id+'\">')+\n
-    \ f('Keep rows where','<textarea class=\"textarea\" id=\"f-filter-cond\" placeholder=\"e.g.
-    TOTAL_AMOUNT > 50 AND STATUS != \\'CANCELLED\\'\">'+cond+'</textarea>')+\n  '<div
-    style=\"text-align:right;margin-top:-4px;margin-bottom:8px\"><button class=\"btn\"
-    style=\"font-size:11.5px\" onclick=\"insertFilterExample()\">Insert example ▾</button></div>'+\n
-    \ '<div class=\"chk\" id=\"f-rejects-chk\" onclick=\"toggleChkAndShow(this,\\'f-rejects-detail\\')\">'+'<span
+    \ var connSel=document.getElementById('f-conn');\n  var tblSel=document.getElementById('f-table');\n
+    \ if(!tblSel) return;\n  var dbtype=dbt?dbt.value:(n.data.dbtype||'Oracle');\n
+    \ var connName=connSel?connSel.value:'';\n  // Find the saved connection record
+    by name so we can call /tables on it\n  var connRec=_allConns.find(function(c){return
+    c.name===connName;});\n  if(connRec){\n    tblSel.innerHTML='<option disabled
+    selected>Loading tables…</option>';\n    fetch('/api/etl/connections/'+connRec.id+'/tables')\n
+    \     .then(function(r){\n        if(!r.ok) throw new Error('tables fetch failed:
+    '+r.status);\n        return r.json();\n      })\n      .then(function(list){\n
+    \       // list = [{name, source, schema}]\n        var tables=list.map(function(t){
+    return t.schema+'.'+t.name; });\n        var saved=n.data.table||'';\n        var
+    opts=tables.map(function(t){return '<option'+(t===saved?' selected':'')+'>'+t+'</option>';}).join('');\n
+    \       tblSel.innerHTML=opts||'<option disabled>No tables found</option>';\n
+    \       if(!n.data.table && tables.length) n.data.table=tables[0];\n        updateCdcCols(n);\n
+    \     })\n      .catch(function(){\n        // Fall back to hardcoded list if
+    API not reachable\n        var opts=(TABLES[dbtype]||[]).map(function(t){return
+    '<option'+(t===n.data.table?' selected':'')+'>'+t+'</option>';}).join('');\n        tblSel.innerHTML=opts;
+    n.data.table=tblSel.value;\n        updateCdcCols(n);\n      });\n  } else {\n
+    \   // No saved connection — fall back to hardcoded static list\n    var opts=(TABLES[dbtype]||[]).map(function(t){return
+    '<option'+(t===n.data.table?' selected':'')+'>'+t+'</option>';}).join('');\n    tblSel.innerHTML=opts;
+    n.data.table=tblSel.value;\n    updateCdcCols(n);\n  }\n}\nfunction updateCdcCols(n){\n
+    \ var tblSel=document.getElementById('f-table');\n  var colsTa=document.getElementById('f-cols');\n
+    \ var pkInp=document.getElementById('f-pk');\n  if(!tblSel) return;\n  var tbl=tblSel.value;
+    n.data.table=tbl;\n  var key=tbl.split('.').pop().toUpperCase();\n  var cols=COLS[key]||COLS.ORDERS;\n
+    \ if(colsTa) colsTa.value=cols.join('\\n');\n  if(pkInp) {pkInp.value=PKS[key]||'ID';
+    n.data.pk=pkInp.value;}\n  // Note: do NOT call renderCanvas() here — it would
+    cause infinite recursion:\n  // renderCanvas → renderSideForm → updateCdcCols
+    → renderCanvas → ...\n  // The node label updates via renderCanvas() in dtbl.onchange
+    (user-driven only).\n}\nfunction buildFilterForm(n){\n  var d=n.data||{};\n  //
+    Always read the condition from the node label (ground truth) first.\n  // label
+    = \"NodeName\\nCONDITION\" — the second line is always the SQL expression.\n  //
+    d.condition may be stale/empty if the node was restored from localStorage\n  //
+    before the API-fetch decode ran, so the label is the authoritative source.\n  var
+    labelParts = (n.label||'').split('\\n');\n  var condFromLabel = labelParts.length
+    > 1 ? labelParts[1].trim() : '';\n  var cond = condFromLabel || d.condition ||
+    '';\n  // Keep data.condition in sync so the oninput handler has the right baseline\n
+    \ if(condFromLabel && !d.condition) d.condition = condFromLabel;\n  return f('Name','<input
+    class=\"inp\" id=\"f-node-name\" value=\"'+n.id+'\">')+\n  f('Keep rows where','<textarea
+    class=\"textarea\" id=\"f-filter-cond\" placeholder=\"e.g. TOTAL_AMOUNT > 50 AND
+    STATUS != \\'CANCELLED\\'\">'+cond+'</textarea>')+\n  '<div style=\"text-align:right;margin-top:-4px;margin-bottom:8px\"><button
+    class=\"btn\" style=\"font-size:11.5px\" onclick=\"insertFilterExample()\">Insert
+    example ▾</button></div>'+\n  '<div class=\"chk\" id=\"f-rejects-chk\" onclick=\"toggleChkAndShow(this,\\'f-rejects-detail\\')\">'+'<span
     class=\"chk-box'+(d.rejects?' on':'')+'\" ></span>Send other rows to a rejects
     table</div>'+\n  '<div id=\"f-rejects-detail\" style=\"'+(d.rejects?'':'display:none;')+'margin-top:6px\">'+f('Reason','<input
     class=\"inp\" id=\"f-reject-reason\" value=\"'+(d.reason||'failed filter')+'\"
@@ -2643,47 +2659,57 @@ data:
     \"'+(body.name)+'\" saved ✓');\n      loadConnections(); // refresh CONNS map\n
     \     loadConnectionsPage();\n    })\n    .catch(function(e){ toast('⚠ '+e.message);
     })\n    .finally(function(){ btn.disabled=false; btn.textContent='Save'; });\n}\n\n/**
-    Test connection from modal (saves first if new, then hits /test) */\nfunction
-    testConnModal(){\n  var body = _connModalBody();\n  if(!body.name){ toast('⚠ Fill
-    in a name first'); return; }\n  var resEl = document.getElementById('cm-test-result');\n
+    Test connection from modal.\n *  Existing connection: save non-password fields
+    first, then /test.\n *  New connection: POST to create, then /test (record is
+    kept; Save won't duplicate).\n */\nfunction testConnModal(){\n  var body = _connModalBody();\n
+    \ if(!body.name){ toast('⚠ Fill in a name first'); return; }\n  var resEl = document.getElementById('cm-test-result');\n
     \ var btn   = document.getElementById('cm-test-btn');\n  btn.disabled=true; btn.textContent='Testing…';\n
-    \ resEl.style.display='none';\n\n  // If editing an existing connection, test
-    directly; otherwise create first then test+delete\n  if(_editConnId){\n    //
-    Update first so the test uses latest values\n    fetch('/api/etl/connections/'+_editConnId,
+    \ resEl.style.display='none';\n\n  if(_editConnId){\n    // Save any non-password
+    field changes first (password is preserved server-side\n    // when the client
+    sends empty string — the backend skips blank passwords).\n    // Then run the
+    test against the stored (updated) record.\n    fetch('/api/etl/connections/'+_editConnId,
     {\n      method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)\n
-    \   }).then(function(){ return fetch('/api/etl/connections/'+_editConnId+'/test',
-    {method:'POST'}); })\n      .then(function(r){ return r.json(); })\n      .then(function(d){
+    \   }).then(function(r){\n      if(!r.ok) return r.json().then(function(e){ throw
+    new Error(e.detail||'Save failed before test'); });\n      return fetch('/api/etl/connections/'+_editConnId+'/test',
+    {method:'POST'});\n    }).then(function(r){\n      if(!r.ok) return r.json().then(function(e){
+    throw new Error(e.detail||'Test failed'); });\n      return r.json();\n    }).then(function(d){
     _showTestResult(resEl, d); })\n      .catch(function(e){ _showTestResult(resEl,
     {success:false, error:e.message}); })\n      .finally(function(){ btn.disabled=false;
-    btn.textContent='Test connection'; });\n  } else {\n    // Create a temp connection,
-    test it, then delete it (or keep if user clicks Save)\n    fetch('/api/etl/connections',
-    {\n      method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)\n
-    \   }).then(function(r){\n      if(!r.ok) return r.json().then(function(e){ throw
-    new Error(e.detail||'Could not create for test'); });\n      return r.json();\n
-    \   }).then(function(created){\n      _editConnId = created.id;  // switch to
-    edit mode so Save doesn't duplicate\n      document.getElementById('conn-modal-title').textContent='Edit
+    btn.textContent='Test connection'; });\n  } else {\n    // New connection: create
+    first, then test. Record is kept — clicking Save\n    // will PUT (update) instead
+    of creating a duplicate.\n    fetch('/api/etl/connections', {\n      method:'POST',
+    headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)\n    }).then(function(r){\n
+    \     if(!r.ok) return r.json().then(function(e){ throw new Error(e.detail||'Could
+    not save for test'); });\n      return r.json();\n    }).then(function(created){\n
+    \     _editConnId = created.id;\n      document.getElementById('conn-modal-title').textContent='Edit
     connection';\n      return fetch('/api/etl/connections/'+created.id+'/test', {method:'POST'});\n
-    \   }).then(function(r){ return r.json(); })\n      .then(function(d){ _showTestResult(resEl,
-    d); loadConnections(); })\n      .catch(function(e){ _showTestResult(resEl, {success:false,
-    error:e.message}); })\n      .finally(function(){ btn.disabled=false; btn.textContent='Test
-    connection'; });\n  }\n}\nfunction _showTestResult(el, d){\n  el.style.display='block';\n
-    \ if(d.success){\n    el.style.background='#d1fae5'; el.style.color='#065f46';\n
-    \   el.textContent='✓ Connection successful' + (d.data ? ' — '+JSON.stringify(d.data)
-    : '');\n  } else {\n    el.style.background='#fee2e2'; el.style.color='#991b1b';\n
-    \   el.textContent='✗ '+(d.error||'Connection failed');\n  }\n}\n\n/** Test an
-    existing connection from the connections list */\nfunction testConnById(connId,
-    btn){\n  btn.disabled=true; btn.textContent='Testing…';\n  fetch('/api/etl/connections/'+connId+'/test',
-    {method:'POST'})\n    .then(function(r){ return r.json(); })\n    .then(function(d){\n
-    \     toast(d.success ? '✓ Connection OK' : '✗ '+(d.error||'Failed'));\n    })\n
-    \   .catch(function(){ toast('✗ Test failed — could not reach API'); })\n    .finally(function(){
-    btn.disabled=false; btn.textContent='Test'; });\n}\n\n/** Delete a connection
-    with confirmation */\nfunction deleteConn(connId, name){\n  if(!confirm('Delete
-    connection \"'+name+'\"? Jobs using it will have no connection assigned.')) return;\n
-    \ fetch('/api/etl/connections/'+connId, {method:'DELETE'})\n    .then(function(r){\n
-    \     if(r.status===204||r.ok){ toast('Connection \"'+name+'\" deleted'); loadConnections();
-    loadConnectionsPage(); }\n      else toast('⚠ Delete failed');\n    })\n    .catch(function(){
-    toast('⚠ Delete failed — could not reach API'); });\n}\n\nfunction esc(s){ return
-    String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\"/g,'&quot;');
+    \   }).then(function(r){\n      if(!r.ok) return r.json().then(function(e){ throw
+    new Error(e.detail||'Test failed'); });\n      return r.json();\n    }).then(function(d){
+    _showTestResult(resEl, d); loadConnections(); })\n      .catch(function(e){ _showTestResult(resEl,
+    {success:false, error:e.message}); })\n      .finally(function(){ btn.disabled=false;
+    btn.textContent='Test connection'; });\n  }\n}\nfunction _showTestResult(el, d){\n
+    \ el.style.display='block';\n  // /test endpoint returns {status:\"connected\",
+    catalog, schema, table_count} on success\n  var ok = d.status==='connected' ||
+    d.success===true;\n  if(ok){\n    el.style.background='#d1fae5'; el.style.color='#065f46';\n
+    \   var extra = d.table_count!=null ? ' — '+d.table_count+' table(s) visible in
+    '+d.schema : '';\n    el.textContent='✓ Connection successful'+extra;\n  } else
+    {\n    el.style.background='#fee2e2'; el.style.color='#991b1b';\n    el.textContent='✗
+    '+(d.detail||d.error||'Connection failed');\n  }\n}\n\n/** Test an existing connection
+    from the connections list */\nfunction testConnById(connId, btn){\n  btn.disabled=true;
+    btn.textContent='Testing…';\n  fetch('/api/etl/connections/'+connId+'/test', {method:'POST'})\n
+    \   .then(function(r){\n      if(!r.ok) return r.json().then(function(e){ throw
+    new Error(e.detail||'Failed'); });\n      return r.json();\n    })\n    .then(function(d){\n
+    \     // /test returns {status:\"connected\", ...} on success\n      var ok =
+    d.status==='connected' || d.success===true;\n      toast(ok ? '✓ Connected — '+d.table_count+'
+    table(s) visible' : '✗ '+(d.error||'Failed'));\n    })\n    .catch(function(e){
+    toast('✗ '+e.message); })\n    .finally(function(){ btn.disabled=false; btn.textContent='Test';
+    });\n}\n\n/** Delete a connection with confirmation */\nfunction deleteConn(connId,
+    name){\n  if(!confirm('Delete connection \"'+name+'\"? Jobs using it will have
+    no connection assigned.')) return;\n  fetch('/api/etl/connections/'+connId, {method:'DELETE'})\n
+    \   .then(function(r){\n      if(r.status===204||r.ok){ toast('Connection \"'+name+'\"
+    deleted'); loadConnections(); loadConnectionsPage(); }\n      else toast('⚠ Delete
+    failed');\n    })\n    .catch(function(){ toast('⚠ Delete failed — could not reach
+    API'); });\n}\n\nfunction esc(s){ return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\"/g,'&quot;');
     }\n\n// Load connections at startup so CONNS is populated when CDC form opens\nloadConnections();\n\n//
     ── Bottom panel drag-resize ──────────────────────────────────\n(function(){\n
     \ var handle = document.getElementById('bot-resize');\n  var panel  = document.getElementById('bottom-panel');\n
