@@ -23,7 +23,22 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import doris_client as dc, flink_client as fc
 from app.database import get_session
 from app.models import CdcPipeline
-from app.routers.introspect import SOURCES
+# Catalog/schema mapping for the three built-in CDC source types.
+# These match the pre-provisioned Doris external catalogs in the cluster.
+SOURCES: dict[str, dict] = {
+    "oracle": {
+        "catalog": "oracle_cache_testing",
+        "schema":  "CACHE_TESTING",
+    },
+    "mongodb": {
+        "catalog": "mongodb",
+        "schema":  "cache_testing",
+    },
+    "postgres": {
+        "catalog": "pg_cache_testing",
+        "schema":  "public",
+    },
+}
 from app.schemas import CdcPipelineCreate, CdcPipelineOut, CdcStatusOut
 from app.sql_generator import generate_cdc_sql
 

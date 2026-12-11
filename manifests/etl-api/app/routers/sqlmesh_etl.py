@@ -28,7 +28,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import doris_client as dc
 from app.database import get_session
 from app.models import AuditResult, RunHistory, SqlmeshModel
-from app.routers.introspect import SOURCES
+# Catalog/schema mapping for the three built-in source types (matches pre-provisioned Doris catalogs).
+SOURCES: dict[str, dict] = {
+    "oracle":   {"catalog": "oracle_cache_testing", "schema": "CACHE_TESTING"},
+    "mongodb":  {"catalog": "mongodb",              "schema": "cache_testing"},
+    "postgres": {"catalog": "pg_cache_testing",     "schema": "public"},
+}
 from app.schemas import (
     ApplyRequest,
     AuditResultOut,

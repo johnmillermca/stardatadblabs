@@ -28,7 +28,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import doris_client as dc, flink_client as fc
 from app.database import get_session
 from app.models import FlinkJob, SourceConnection
-from app.routers.introspect import SOURCES
+# Catalog/schema mapping for the three built-in source types (matches pre-provisioned Doris catalogs).
+SOURCES: dict[str, dict] = {
+    "oracle":   {"catalog": "oracle_cache_testing", "schema": "CACHE_TESTING"},
+    "mongodb":  {"catalog": "mongodb",              "schema": "cache_testing"},
+    "postgres": {"catalog": "pg_cache_testing",     "schema": "public"},
+}
 from app.schemas import FlinkJobCreate, FlinkJobOut, FlinkJobStart, FlinkJobStop, FlinkJobUpdate
 from app.sql_generator import generate_canvas_sql
 
@@ -1221,9 +1226,7 @@ async def _preview_event_stream(
     where_clause is injected as a SQL WHERE predicate so filter-node
     conditions (e.g. TOTAL_AMOUNT > 50) are applied to the preview.
     """
-    from app.routers.introspect import SOURCES as _SOURCES
-
-    src_meta = _SOURCES.get(source)
+    src_meta = SOURCES.get(source)
     if not src_meta:
         yield f"data: {json.dumps({'error': f'Unknown source: {source}'})}\n\n"
         return
