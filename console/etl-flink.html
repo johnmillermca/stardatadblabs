@@ -220,7 +220,7 @@ table.t th{color:var(--mute);font-weight:600;background:#fafbfc}
 .jtable td{padding:8px 12px;border-bottom:1px solid var(--line2);font-size:13px}
 .jtable tr:last-child td{border-bottom:none}
 /* Actions column: never shrink below the width needed for all 3 buttons */
-.jtable .col-actions{min-width:230px;width:230px;text-align:right;white-space:nowrap}
+.jtable .col-actions{min-width:270px;width:270px;text-align:right;white-space:nowrap}
 .badge{padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700}
 .badge-g{background:var(--ok-bg);color:var(--ok)}
 .badge-o{background:var(--warn-bg);color:var(--warn)}
@@ -874,6 +874,21 @@ table.t th{color:var(--mute);font-weight:600;background:#fafbfc}
     <div class="modal-foot">
       <button class="btn" onclick="closeModal('settings-modal')">Cancel</button>
       <button class="btn pri" onclick="saveSettingsModal()">Done</button>
+    </div>
+  </div>
+</div>
+
+<!-- ══════════════ DELETE JOB MODAL ══════════════ -->
+<div class="modal-bg" id="delete-job-modal" onclick="if(event.target===this)closeModal('delete-job-modal')">
+  <div class="modal">
+    <h3>Delete job?</h3>
+    <p style="font-size:13px;color:var(--mute)">
+      This will permanently remove <strong id="delete-job-name">this job</strong> from the system.<br>
+      The Flink job will be cancelled and all saved <strong>savepoints and checkpoints</strong> will be deleted. This cannot be undone.
+    </p>
+    <div class="modal-foot">
+      <button class="btn" onclick="closeModal('delete-job-modal')">Cancel</button>
+      <button class="btn danger" id="delete-job-confirm-btn" onclick="confirmDeleteJob()">Delete job</button>
     </div>
   </div>
 </div>
@@ -2946,6 +2961,13 @@ function _renderJobsPage(){
       loadBtn = '<button class="btn" style="font-size:11.5px;padding:3px 9px;opacity:.4;cursor:not-allowed" disabled title="No canvas data">✎ Edit</button>';
     }
 
+    var deleteBtn = '';
+    if(j.api_id){
+      var jNameEsc2 = (j.name||'').replace(/'/g,"\\'");
+      deleteBtn = '<button class="btn danger" style="font-size:11.5px;padding:3px 9px;margin-left:4px" '
+        +'title="Delete job" onclick="openDeleteModal('+j.api_id+',\''+jNameEsc2+'\')">🗑</button>';
+    }
+
     var nc = j.nodeCount || 0;
     var ec = j.edgeCount || 0;
     var topology = (nc || ec) ? nc+' blocks · '+ec+' connections' : '<span style="color:var(--faint)">—</span>';
@@ -2954,7 +2976,7 @@ function _renderJobsPage(){
       +'<td><span class="badge '+stateClass+'">'+j.state+'</span></td>'
       +'<td style="color:var(--mute)">'+topology+'</td>'
       +'<td style="color:var(--mute);font-size:12px;white-space:nowrap">'+j.createdAt+'</td>'
-      +'<td class="col-actions">'+monBtn+startBtn+loadBtn+'</td>'
+      +'<td class="col-actions">'+monBtn+startBtn+loadBtn+deleteBtn+'</td>'
       +'</tr>';
   }).join('');
 
@@ -3002,6 +3024,46 @@ function _renderJobsPage(){
 function _jobsGoPage(p){
   _jobsPage = p;
   _renderJobsPage();
+}
+
+// ── Delete job modal ─────────────────────────────────────────
+var _deleteJobId = null;
+
+function openDeleteModal(apiId, jobName){
+  _deleteJobId = apiId;
+  var nm = document.getElementById('delete-job-name');
+  if(nm) nm.textContent = '"' + jobName + '"';
+  var btn = document.getElementById('delete-job-confirm-btn');
+  if(btn){ btn.disabled = false; btn.textContent = 'Delete job'; }
+  openModal('delete-job-modal');
+}
+
+function confirmDeleteJob(){
+  if(!_deleteJobId) return;
+  var btn = document.getElementById('delete-job-confirm-btn');
+  if(btn){ btn.disabled = true; btn.textContent = 'Deleting…'; }
+
+  fetch('/api/etl/flink/jobs/' + _deleteJobId, { method: 'DELETE' })
+    .then(function(r){ return r.json(); })
+    .then(function(d){
+      closeModal('delete-job-modal');
+      if(d.success){
+        var purged = (d.purged_paths || []).length;
+        toast('Job deleted' + (purged ? ' · ' + purged + ' savepoint/checkpoint path(s) removed' : ''));
+        // Remove from merged list immediately so the table updates without a full refresh
+        _allJobsMerged = _allJobsMerged.filter(function(j){ return j.api_id !== _deleteJobId; });
+        _deleteJobId = null;
+        _renderJobsPage();
+      } else {
+        toast('⚠ Delete failed');
+        if(btn){ btn.disabled = false; btn.textContent = 'Delete job'; }
+      }
+    })
+    .catch(function(err){
+      closeModal('delete-job-modal');
+      toast('⚠ Delete error: ' + err);
+      _deleteJobId = null;
+    });
 }
 
 // monitorApiJob(apiId) — load a job from the API into the active monitor panel

@@ -15,6 +15,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
+import shutil
 from datetime import datetime
 from typing import AsyncGenerator
 
@@ -1054,14 +1056,65 @@ async def delete_job(
     session: AsyncSession = Depends(get_session),
 ) -> dict:
     j = await _get_or_404(session, job_id)
+
+    # 1. Cancel Flink job if still running
     if j.status == "running" and j.flink_job_id:
         try:
             await fc.cancel_job(j.flink_job_id)
         except Exception:
             pass
+
+    # 2. Remove savepoint directory (local filesystem)
+    savepoint_base = os.getenv("FLINK_SAVEPOINTS_DIR", "/opt/flink/savepoints")
+    # j.savepoint_path is the full path to a specific savepoint file/dir,
+    # e.g. /opt/flink/savepoints/savepoint-abc123-...
+    # We delete that specific savepoint, plus any savepoints named after the job.
+    purged: list[str] = []
+    if j.savepoint_path:
+        sp = j.savepoint_path
+        # The path may point to the savepoint dir itself or a metadata file inside it;
+        # walk up one level to remove the whole savepoint directory.
+        sp_dir = sp if os.path.isdir(sp) else os.path.dirname(sp)
+        if sp_dir and os.path.exists(sp_dir) and sp_dir.startswith(savepoint_base):
+            try:
+                shutil.rmtree(sp_dir)
+                purged.append(sp_dir)
+                log.info("Deleted savepoint dir: %s", sp_dir)
+            except Exception as exc:
+                log.warning("Could not delete savepoint %s: %s", sp_dir, exc)
+
+    # Also scan the savepoints base dir for any directory whose name contains
+    # the Flink job ID (covers savepoints written by earlier runs).
+    if j.flink_job_id and os.path.isdir(savepoint_base):
+        flink_id_prefix = j.flink_job_id[:8]  # first 8 chars of the Flink UUID
+        for entry in os.listdir(savepoint_base):
+            full = os.path.join(savepoint_base, entry)
+            if flink_id_prefix in entry and os.path.isdir(full) and full not in purged:
+                try:
+                    shutil.rmtree(full)
+                    purged.append(full)
+                    log.info("Deleted stale savepoint dir: %s", full)
+                except Exception as exc:
+                    log.warning("Could not delete savepoint %s: %s", full, exc)
+
+    # 3. Remove checkpoint directory (local filesystem, if checkpoints are stored locally)
+    # Checkpoint base is typically /opt/flink/checkpoints/<flink_job_id>
+    checkpoint_base = os.getenv("FLINK_CHECKPOINTS_DIR", "/opt/flink/checkpoints")
+    if j.flink_job_id and os.path.isdir(checkpoint_base):
+        cp_dir = os.path.join(checkpoint_base, j.flink_job_id)
+        if os.path.exists(cp_dir):
+            try:
+                shutil.rmtree(cp_dir)
+                purged.append(cp_dir)
+                log.info("Deleted checkpoint dir: %s", cp_dir)
+            except Exception as exc:
+                log.warning("Could not delete checkpoint dir %s: %s", cp_dir, exc)
+
+    # 4. Delete the DB record
     await session.delete(j)
     await session.commit()
-    return {"success": True, "deleted_id": job_id}
+    log.info("Deleted job %d (%s), purged paths: %s", job_id, j.name, purged or "none")
+    return {"success": True, "deleted_id": job_id, "purged_paths": purged}
 
 
 # ─────────────────────────────────────────────────────────────
