@@ -267,6 +267,19 @@ async def create_ods_table_native(
         key=lambda c: (0, pk_order.get(c["name"].lower(), 999)) if c["name"].lower() in pk_set
                       else (1, 0),
     )
+    # StarData Doris FE auto-injects `created_at` DATETIME as the second key
+    # column in every UNIQUE KEY table (stardata.io/patch: snap_id-auto-inject).
+    # If a source table also has a user column named `created_at` or `updated_at`,
+    # it collides with the auto-injected column. Rename the user columns to avoid
+    # the conflict; Flink stream-load writes by column name so we also update the
+    # Flink sink DDL via the same name in sql_generator.
+    _STARDATA_RESERVED = {"created_at", "updated_at", "snap_id"}
+    columns = [
+        {**c, "name": f"src_{c['name']}" if c["name"].lower() in _STARDATA_RESERVED
+                      and c["name"].lower() not in pk_set
+                      else c["name"]}
+        for c in columns
+    ]
     col_lines: list[str] = []
     for c in columns:
         name = c["name"]
