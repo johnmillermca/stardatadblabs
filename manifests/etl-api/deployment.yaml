@@ -183,6 +183,7 @@ spec:
                 configMapKeyRef:
                   name: etl-api-github-config
                   key: reviewer_users
+                  optional: true
             # Comma-separated GitHub team slugs to request as PR reviewers.
             # e.g. "platform-etl-admins"
             - name: GITHUB_ETL_REVIEWER_TEAMS
@@ -190,6 +191,7 @@ spec:
                 configMapKeyRef:
                   name: etl-api-github-config
                   key: reviewer_teams
+                  optional: true
 
             # ── Log level ──────────────────────────────────────────────────
             - name: LOG_LEVEL
