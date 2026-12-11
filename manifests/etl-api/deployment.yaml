@@ -45,7 +45,7 @@ spec:
                       - worker4.local
       containers:
         - name: etl-api
-          image: 192.168.1.50:30500/stardata/etl-api:20261211-180828
+          image: 192.168.1.50:30500/stardata/etl-api:20261211-182701
           imagePullPolicy: Always
           ports:
             - containerPort: 8000
@@ -222,6 +222,15 @@ spec:
             - name: etl-api-doris-client
               mountPath: /app/app/doris_client.py
               subPath: doris_client.py
+            - name: etl-api-models
+              mountPath: /app/app/models.py
+              subPath: models.py
+            - name: etl-api-main
+              mountPath: /app/app/main.py
+              subPath: main.py
+            - name: etl-api-connections-router
+              mountPath: /app/app/routers/connections.py
+              subPath: connections.py
 
           readinessProbe:
             httpGet:
@@ -272,6 +281,15 @@ spec:
         - name: etl-api-doris-client
           configMap:
             name: etl-api-doris-client
+        - name: etl-api-models
+          configMap:
+            name: etl-api-models
+        - name: etl-api-main
+          configMap:
+            name: etl-api-main
+        - name: etl-api-connections-router
+          configMap:
+            name: etl-api-connections-router
 
 ---
 apiVersion: v1
