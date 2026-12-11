@@ -125,14 +125,21 @@ async def list_tables_internal(db: str) -> list[str]:
 
 
 async def show_tables_in_catalog(catalog: str, schema: str) -> list[str]:
-    """List tables in an external catalog schema via SHOW TABLES FROM."""
-    stmt = f"SHOW TABLES FROM `{catalog}`.`{schema}`"
-    try:
-        res = await query("information_schema", stmt, limit=5000)
-        return [row[0] for row in res["rows"]]
-    except Exception as exc:
-        log.warning("show_tables_in_catalog %s.%s failed: %s", catalog, schema, exc)
-        return []
+    """
+    List tables in an external catalog schema.
+    Tries SHOW TABLES FROM (works for JDBC/Iceberg catalogs) first;
+    falls back to SHOW TABLES IN (required by trino-connector catalogs such as MongoDB).
+    """
+    for stmt in (
+        f"SHOW TABLES FROM `{catalog}`.`{schema}`",
+        f"SHOW TABLES IN `{catalog}`.`{schema}`",
+    ):
+        try:
+            res = await query("information_schema", stmt, limit=5000)
+            return [row[0] for row in res["rows"]]
+        except Exception as exc:
+            log.warning("show_tables_in_catalog %s.%s stmt=%r failed: %s", catalog, schema, stmt, exc)
+    return []
 
 
 async def describe_table(catalog: str, schema: str, table: str) -> list[dict]:

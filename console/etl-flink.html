@@ -1020,17 +1020,8 @@ table.t th{color:var(--mute);font-weight:600;background:#fafbfc}
 // ═══════════════════════════════════════════════════════════════
 // DATA
 // ═══════════════════════════════════════════════════════════════
-var COLS = {
-  ORDERS:    ['ORDER_ID BIGINT','CUSTOMER_ID INT','STATUS VARCHAR','TOTAL_AMOUNT DECIMAL(18,2)','DISCOUNT_AMOUNT DECIMAL(18,2)','TAX_AMOUNT DECIMAL(18,2)','SHIPPING_CITY VARCHAR','SHIPPING_COUNTRY VARCHAR','PAYMENT_METHOD VARCHAR','ORDER_DATE TIMESTAMP(3)','SHIPPED_DATE TIMESTAMP(3)','DELIVERED_DATE TIMESTAMP(3)','UPDATED_AT TIMESTAMP(3)'],
-  CUSTOMERS: ['CUSTOMER_ID INT','FIRST_NAME VARCHAR','LAST_NAME VARCHAR','EMAIL VARCHAR','PHONE VARCHAR','CITY VARCHAR','COUNTRY VARCHAR','CREATED_AT TIMESTAMP(3)'],
-  PRODUCTS:  ['PRODUCT_ID INT','NAME VARCHAR','CATEGORY VARCHAR','PRICE DECIMAL(10,2)','STOCK_QTY INT','UPDATED_AT TIMESTAMP(3)'],
-  PAYMENTS:  ['PAYMENT_ID INT','ORDER_ID BIGINT','METHOD VARCHAR','AMOUNT DECIMAL(18,2)','STATUS VARCHAR','PAID_AT TIMESTAMP(3)']
-};
-var PKS = {ORDERS:'ORDER_ID', CUSTOMERS:'CUSTOMER_ID', PRODUCTS:'PRODUCT_ID', PAYMENTS:'PAYMENT_ID'};
 var CONNS = {Oracle:[], PostgreSQL:[], MongoDB:[]};  // populated from /api/etl/connections on load
-var TABLES = {Oracle:['CACHE_TESTING.ORDERS','CACHE_TESTING.CUSTOMERS','CACHE_TESTING.PRODUCTS','CACHE_TESTING.PAYMENTS'],
-              PostgreSQL:['CACHE_TESTING.ORDERS','CACHE_TESTING.CUSTOMERS','CACHE_TESTING.PRODUCTS','CACHE_TESTING.PAYMENTS'],
-              MongoDB:['cache_testing.orders','cache_testing.customers','cache_testing.products']};
+var TABLES = {};  // no longer hardcoded — tables are loaded live from /api/etl/connections/{id}/tables
 var NODE_COLORS = {
   'cdc-oracle':   '#0f7b6c', catalog:'#0f7b6c', files:'#0f7b6c', testdata:'#0f7b6c',
   columns:'#8a93a3', filter:'#8a93a3', dedup:'#8a93a3', topn:'#8a93a3', running:'#8a93a3',
@@ -1766,52 +1757,69 @@ function updateCdcTables(n){
   var connSel=document.getElementById('f-conn');
   var tblSel=document.getElementById('f-table');
   if(!tblSel) return;
-  var dbtype=dbt?dbt.value:(n.data.dbtype||'Oracle');
   var connName=connSel?connSel.value:'';
   // Find the saved connection record by name so we can call /tables on it
   var connRec=_allConns.find(function(c){return c.name===connName;});
-  if(connRec){
-    tblSel.innerHTML='<option disabled selected>Loading tables…</option>';
-    fetch('/api/etl/connections/'+connRec.id+'/tables')
-      .then(function(r){
-        if(!r.ok) throw new Error('tables fetch failed: '+r.status);
-        return r.json();
-      })
-      .then(function(list){
-        // list = [{name, source, schema}]
-        var tables=list.map(function(t){ return t.schema+'.'+t.name; });
-        var saved=n.data.table||'';
-        var opts=tables.map(function(t){return '<option'+(t===saved?' selected':'')+'>'+t+'</option>';}).join('');
-        tblSel.innerHTML=opts||'<option disabled>No tables found</option>';
-        if(!n.data.table && tables.length) n.data.table=tables[0];
-        updateCdcCols(n);
-      })
-      .catch(function(){
-        // Fall back to hardcoded list if API not reachable
-        var opts=(TABLES[dbtype]||[]).map(function(t){return '<option'+(t===n.data.table?' selected':'')+'>'+t+'</option>';}).join('');
-        tblSel.innerHTML=opts; n.data.table=tblSel.value;
-        updateCdcCols(n);
-      });
-  } else {
-    // No saved connection — fall back to hardcoded static list
-    var opts=(TABLES[dbtype]||[]).map(function(t){return '<option'+(t===n.data.table?' selected':'')+'>'+t+'</option>';}).join('');
-    tblSel.innerHTML=opts; n.data.table=tblSel.value;
-    updateCdcCols(n);
+  if(!connRec){
+    tblSel.innerHTML='<option disabled>Select a connection first</option>';
+    return;
   }
+  tblSel.innerHTML='<option disabled selected>Loading tables…</option>';
+  fetch('/api/etl/connections/'+connRec.id+'/tables')
+    .then(function(r){
+      if(!r.ok) throw new Error('tables fetch failed: '+r.status);
+      return r.json();
+    })
+    .then(function(list){
+      // list = [{name, source, schema}]
+      var tables=list.map(function(t){ return t.schema+'.'+t.name; });
+      var saved=n.data.table||'';
+      var opts=tables.map(function(t){return '<option'+(t===saved?' selected':'')+'>'+t+'</option>';}).join('');
+      tblSel.innerHTML=opts||'<option disabled>No tables found</option>';
+      if(!n.data.table && tables.length) n.data.table=tables[0];
+      updateCdcCols(n);
+    })
+    .catch(function(err){
+      tblSel.innerHTML='<option disabled>Failed to load tables</option>';
+      actLog('error','Tables load failed: '+err);
+    });
 }
 function updateCdcCols(n){
+  var connSel=document.getElementById('f-conn');
   var tblSel=document.getElementById('f-table');
   var colsTa=document.getElementById('f-cols');
   var pkInp=document.getElementById('f-pk');
   if(!tblSel) return;
   var tbl=tblSel.value; n.data.table=tbl;
-  var key=tbl.split('.').pop().toUpperCase();
-  var cols=COLS[key]||COLS.ORDERS;
-  if(colsTa) colsTa.value=cols.join('\n');
-  if(pkInp) {pkInp.value=PKS[key]||'ID'; n.data.pk=pkInp.value;}
-  // Note: do NOT call renderCanvas() here — it would cause infinite recursion:
-  // renderCanvas → renderSideForm → updateCdcCols → renderCanvas → ...
-  // The node label updates via renderCanvas() in dtbl.onchange (user-driven only).
+  if(!tbl || tbl===n.data._lastColsTbl) return;  // nothing changed, skip fetch
+  var connName=connSel?connSel.value:'';
+  var connRec=_allConns.find(function(c){return c.name===connName;});
+  if(!connRec){
+    if(colsTa) colsTa.value='';
+    if(pkInp) {pkInp.value=''; n.data.pk='';}
+    return;
+  }
+  // Parse schema.TABLE from the selected value
+  var parts=tbl.split('.');
+  var tableName=parts[parts.length-1];
+  if(colsTa) colsTa.value='Loading columns…';
+  fetch('/api/etl/connections/'+connRec.id+'/columns?table='+encodeURIComponent(tableName))
+    .then(function(r){
+      if(!r.ok) throw new Error('columns fetch failed: '+r.status);
+      return r.json();
+    })
+    .then(function(cols){
+      // cols = [{name, type, nullable, key, comment}]
+      if(colsTa) colsTa.value=cols.map(function(c){ return c.name+' '+c.type; }).join('\n');
+      var pk=cols.find(function(c){ return c.key; });
+      if(pkInp){ pkInp.value=pk?pk.name:''; n.data.pk=pkInp.value; }
+      n.data._lastColsTbl=tbl;
+      // Note: do NOT call renderCanvas() here — it would cause infinite recursion
+    })
+    .catch(function(err){
+      if(colsTa) colsTa.value='Failed to load columns';
+      actLog('error','Columns load failed: '+err);
+    });
 }
 function buildFilterForm(n){
   var d=n.data||{};

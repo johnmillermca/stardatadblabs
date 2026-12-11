@@ -68,7 +68,9 @@ def _conn_to_meta(conn: SourceConnection) -> dict:
 
 
 async def _get_or_404(session: AsyncSession, conn_id: int) -> SourceConnection:
-    conn = await session.get(SourceConnection, conn_id)
+    # populate_existing=True forces a fresh SELECT even if the identity map
+    # already has this object cached (needed when doris_catalog was set after startup).
+    conn = await session.get(SourceConnection, conn_id, options=[], populate_existing=True)
     if conn is None:
         raise HTTPException(404, f"Connection {conn_id} not found")
     return conn
@@ -88,7 +90,7 @@ async def get_connection_defaults() -> dict:
     # Flink runs inside the cluster so it can reach these via NodePort too.
     return {
         "oracle": {
-            "host":          os.getenv("ORACLE_EXT_HOST", "master2.local"),
+            "host":          os.getenv("ORACLE_EXT_HOST", "192.168.1.62"),
             "port":          os.getenv("ORACLE_EXT_PORT", "30521"),
             "username":      os.getenv("ORACLE_USER",    "C##DBZUSER"),
             "oracle_cdb":    os.getenv("ORACLE_CDB",     "XE"),
@@ -96,14 +98,14 @@ async def get_connection_defaults() -> dict:
             "oracle_schema": "",
         },
         "postgres": {
-            "host":        os.getenv("PG_EXT_HOST",    "master.local"),
+            "host":        os.getenv("PG_EXT_HOST",    "192.168.1.50"),
             "port":        os.getenv("PG_EXT_PORT",    "30532"),
             "username":    os.getenv("PG_USER",        "postgres"),
             "pg_database": os.getenv("PG_DATABASE",   "cache_testing"),
             "pg_schema":   "public",
         },
         "mongodb": {
-            "mongo_hosts":       os.getenv("MONGODB_EXT_HOST", "master2.local") + ":" + os.getenv("MONGODB_EXT_PORT", "30017"),
+            "mongo_hosts":       os.getenv("MONGODB_EXT_HOST", "192.168.1.62") + ":" + os.getenv("MONGODB_EXT_PORT", "30017"),
             "username":          os.getenv("MONGODB_USER", "root"),
             "mongo_database":    "",
             "mongo_replica_set": "rs0",
@@ -242,7 +244,7 @@ def _build_catalog_ddl(conn: SourceConnection, catalog_name: str) -> str:
             f"  'driver_class' = 'org.postgresql.Driver'\n"
             f");"
         )
-    else:  # mongodb
+    else:  # mongodb — Doris uses a trino-connector catalog, same as the pre-provisioned 'mongodb' catalog
         hosts = conn.mongo_hosts or "localhost:27017"
         user  = conn.username or ""
         pw    = conn.password or ""
@@ -253,12 +255,10 @@ def _build_catalog_ddl(conn: SourceConnection, catalog_name: str) -> str:
         mongo_url = f"mongodb://{user}:{pw}@{hosts}/{db}?authSource={auth}{rs_param}"
         return (
             f"CREATE CATALOG IF NOT EXISTS `{catalog_name}` PROPERTIES (\n"
-            f"  'type'  = 'mongodb',\n"
-            f"  'hosts' = '{hosts}',\n"
-            f"  'username' = '{user}',\n"
-            f"  'password' = '{pw}',\n"
-            f"  'database' = '{db}',\n"
-            f"  'auth_source' = '{auth}'\n"
+            f"  'type'                          = 'trino-connector',\n"
+            f"  'trino.connector.name'          = 'mongodb',\n"
+            f"  'trino.mongodb.connection-url'  = '{mongo_url}',\n"
+            f"  'trino.mongodb.schema-collection' = '_schema'\n"
             f");"
         )
 
@@ -269,19 +269,19 @@ async def test_connection(
     session: AsyncSession = Depends(get_session),
 ) -> dict:
     """
-    Test connectivity by creating a temporary Doris catalog using the connection's
-    actual credentials, running a lightweight SHOW DATABASES query through it,
-    then immediately dropping the catalog.  This validates the real host/port/
-    username/password — wrong credentials will produce a Doris JDBC error.
+    Test connectivity through the connection's registered Doris catalog.
+
+    Fast path — when doris_catalog is already set on the record, the catalog
+    is pre-provisioned in the cluster (internal K8s DNS).  We probe it with a
+    SHOW TABLES query instead of creating a throw-away catalog, which avoids
+    the external-hostname resolution problem entirely.
+
+    Slow path — when doris_catalog is null, we build a temporary catalog from
+    the saved credentials, run SHOW DATABASES, then drop it.  The host is
+    resolved to an IP via etl-api's DNS before being embedded in the JDBC URL
+    so that Doris FE (which cannot resolve .local names) can reach it.
     """
     conn = await _get_or_404(session, conn_id)
-    if not conn.password:
-        raise HTTPException(422, "No password stored for this connection — edit it and enter the password, then test again.")
-
-    import re as _re
-    # Temporary catalog name: t<id>_<slug> — must start with a letter (Doris rule)
-    slug = _re.sub(r"[^a-zA-Z0-9_]", "_", conn.name).lower()
-    tmp_cat = f"t{conn.id}_{slug}_tmp"
 
     schema = (
         conn.oracle_schema  if conn.db_type == "oracle"   else
@@ -289,26 +289,56 @@ async def test_connection(
         conn.mongo_database or "admin"
     ) or "information_schema"
 
-    # Doris FE cannot resolve .local hostnames from inside the cluster —
-    # resolve the hostname to IP here (etl-api can reach the LAN) so the
-    # JDBC URL contains a routable IP address that Doris can connect to.
+    # ── Fast path: reuse an already-registered Doris catalog ─────────────────
+    if conn.doris_catalog:
+        catalog = conn.doris_catalog
+        log.info("Testing connection id=%d via pre-registered catalog %s", conn_id, catalog)
+        try:
+            # Use show_tables_in_catalog which handles both JDBC and trino-connector catalogs
+            tables = await dc.show_tables_in_catalog(catalog, schema)
+            if tables is None:
+                raise Exception("catalog probe returned no result")
+            return {
+                "status": "connected",
+                "catalog": catalog,
+                "host": conn.host or conn.mongo_hosts,
+                "schema": schema,
+                "table_count": len(tables),
+                "tables": tables,
+            }
+        except Exception as exc:
+            log.warning("Connection test (fast path) failed for id=%d: %s", conn_id, exc)
+            raise HTTPException(502, f"Connection test failed: {exc}") from exc
+
+    # ── Slow path: build a temporary catalog from saved credentials ──────────
+    if not conn.password:
+        raise HTTPException(
+            422,
+            "No password stored for this connection — edit it and enter the password, then test again.",
+        )
+
+    import re as _re
+    slug = _re.sub(r"[^a-zA-Z0-9_]", "_", conn.name).lower()
+    tmp_cat = f"t{conn.id}_{slug}_tmp"
+
+    # Resolve hostname to IP — Doris FE cannot resolve .local names
     import socket as _socket
     _orig_host = conn.host or (conn.mongo_hosts or "").split(":")[0]
     _resolved_host: str | None = None
-    if _orig_host and not _orig_host.replace(".","").isdigit():
+    if _orig_host and not _orig_host.replace(".", "").isdigit():
         try:
             _resolved_host = _socket.gethostbyname(_orig_host)
             log.info("Resolved %s → %s for catalog test", _orig_host, _resolved_host)
         except _socket.gaierror as _se:
             log.warning("Cannot resolve %s: %s — will try anyway", _orig_host, _se)
 
-    # Shallow-clone the connection with the resolved IP substituted in
+    # Shallow-clone with resolved IP substituted in
     class _C: pass
     _tc = _C()
-    for _a in ["db_type","host","port","username","password",
-               "oracle_cdb","oracle_pdb","oracle_schema",
-               "pg_database","pg_schema",
-               "mongo_hosts","mongo_database","mongo_replica_set","mongo_auth_source"]:
+    for _a in ["db_type", "host", "port", "username", "password",
+               "oracle_cdb", "oracle_pdb", "oracle_schema",
+               "pg_database", "pg_schema",
+               "mongo_hosts", "mongo_database", "mongo_replica_set", "mongo_auth_source"]:
         setattr(_tc, _a, getattr(conn, _a, None))
     if _resolved_host:
         if conn.db_type in ("oracle", "postgres"):
@@ -322,36 +352,35 @@ async def test_connection(
              conn_id, tmp_cat, _resolved_host or _orig_host)
 
     try:
-        # 1. Create the temporary catalog (connects immediately on creation)
         await dc.execute("information_schema", f"DROP CATALOG IF EXISTS `{tmp_cat}`")
         await dc.execute("information_schema", create_ddl)
 
-        # 2. Run a lightweight query — SHOW DATABASES proves auth succeeded
         result = await dc.query("information_schema",
                                 f"SHOW DATABASES FROM `{tmp_cat}`", limit=100)
         databases = [r[0] for r in result["rows"]]
         table_count = 0
+        tables: list[str] = []
 
-        # 3. Try to count tables in the target schema (best-effort)
         try:
             tbl_result = await dc.query("information_schema",
                                         f"SHOW TABLES FROM `{tmp_cat}`.`{schema}`", limit=500)
             table_count = len(tbl_result["rows"])
+            tables = [r[0] for r in tbl_result["rows"]]
         except Exception:
-            pass  # schema may not exist yet — connection still valid
+            pass
 
         return {
             "status": "connected",
             "host": conn.host or conn.mongo_hosts,
             "schema": schema,
             "table_count": table_count,
+            "tables": tables,
             "databases_visible": len(databases),
         }
     except Exception as exc:
-        log.warning("Connection test failed for id=%d: %s", conn_id, exc)
+        log.warning("Connection test (slow path) failed for id=%d: %s", conn_id, exc)
         raise HTTPException(502, f"Connection test failed: {exc}") from exc
     finally:
-        # Always drop the temporary catalog
         try:
             await dc.execute("information_schema", f"DROP CATALOG IF EXISTS `{tmp_cat}`")
             log.info("Dropped tmp catalog %s", tmp_cat)

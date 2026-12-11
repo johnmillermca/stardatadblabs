@@ -1,138 +1,106 @@
 """
 Schema introspection router.
-Queries Doris external catalogs to list tables and columns from real sources.
 
-Catalog mappings:
-  oracle   → oracle_cache_testing . CACHE_TESTING
-  mongodb  → mongodb              . cache_testing
-  postgres → pg_cache_testing     . public
+The /introspect/sources endpoint returns a live connectivity status for each
+saved source connection (dynamic — reads from the SourceConnection table).
+
+NOTE: The old /introspect/tables and /introspect/columns endpoints used a
+hardcoded SOURCES dict (oracle_cache_testing catalog, CACHE_TESTING schema)
+and silently bypassed the user-configured source connections.  They have been
+replaced by the connection-scoped endpoints on the connections router:
+
+  GET /api/etl/connections/{id}/tables   — list tables via the saved connection
+  GET /api/etl/connections/{id}/columns  — list columns via the saved connection
+
+The canvas and all other callers must use those endpoints instead.
 """
 from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import doris_client as dc
-from app.schemas import ColumnInfoOut, SourceInfo, TableInfo
+from app.database import get_session
+from app.models import SourceConnection
+from app.schemas import SourceInfo
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/etl/introspect", tags=["introspect"])
 
-# ── Source catalog mapping ────────────────────────────────────────────────────
-SOURCES: dict[str, dict] = {
-    "oracle": {
-        "name": "Oracle (PDB XEPDB1)",
-        "catalog": "oracle_cache_testing",
-        "schema": "CACHE_TESTING",
-        "kind": "JDBC · LogMiner CDC",
-    },
-    "mongodb": {
-        "name": "MongoDB (rs0)",
-        "catalog": "mongodb",
-        "schema": "cache_testing",
-        "kind": "Trino-connector · Change Streams",
-    },
-    "postgres": {
-        "name": "PostgreSQL 17",
-        "catalog": "pg_cache_testing",
-        "schema": "public",
-        "kind": "JDBC · pgoutput WAL",
-    },
-}
-
 
 @router.get("/sources", response_model=list[SourceInfo])
-async def list_sources() -> list[SourceInfo]:
-    """List all configured source databases with live connectivity status."""
-    result: list[SourceInfo] = []
-    for src_id, meta in SOURCES.items():
-        # Probe: try SHOW TABLES FROM catalog.schema (at most 1 row)
+async def list_sources(
+    session: AsyncSession = Depends(get_session),
+) -> list[SourceInfo]:
+    """
+    Return live connectivity status for every saved source connection.
+    Probes each connection's registered Doris catalog with a lightweight
+    SHOW TABLES query.  Status is 'connected' or 'unreachable'.
+    """
+    result = await session.execute(
+        select(SourceConnection).order_by(SourceConnection.id)
+    )
+    conns = result.scalars().all()
+
+    out: list[SourceInfo] = []
+    for conn in conns:
+        # Derive the catalog name the same way connections.py does
+        import re
+        slug = re.sub(r"[^a-zA-Z0-9_]", "_", conn.name).lower()
+        catalog = conn.doris_catalog or f"conn_{slug}"
+
+        if conn.db_type == "oracle":
+            schema = conn.oracle_schema or "CACHE_TESTING"
+            kind   = "JDBC · LogMiner CDC"
+        elif conn.db_type == "postgres":
+            schema = conn.pg_schema or "public"
+            kind   = "JDBC · pgoutput WAL"
+        else:
+            schema = conn.mongo_database or "cache_testing"
+            kind   = "MongoDB · Change Streams"
+
         try:
-            tables = await dc.show_tables_in_catalog(meta["catalog"], meta["schema"])
+            tables = await dc.show_tables_in_catalog(catalog, schema)
             status = "connected" if tables is not None else "unknown"
         except Exception as exc:
-            log.warning("Source probe failed for %s: %s", src_id, exc)
+            log.warning("Source probe failed for connection %d (%s): %s", conn.id, conn.name, exc)
             status = "unreachable"
-        result.append(
+
+        out.append(
             SourceInfo(
-                id=src_id,
-                name=meta["name"],
-                catalog=meta["catalog"],
-                schema=meta["schema"],
-                kind=meta["kind"],
+                id=str(conn.id),
+                name=conn.name,
+                catalog=catalog,
+                schema=schema,
+                kind=kind,
                 status=status,
             )
         )
-    return result
+    return out
 
 
-# Fallback table lists when catalog is unreachable
-_FALLBACK_TABLES: dict[str, list[str]] = {
-    "oracle": [
-        "CUSTOMERS", "ORDERS", "PRODUCTS", "ORDER_ITEMS", "PAYMENTS",
-        "INVENTORY", "EMPLOYEES", "DEPARTMENTS", "SHIPMENTS", "RETURNS",
-    ],
-    "mongodb": [
-        "customers", "orders", "products", "sessions", "events",
-        "carts", "reviews", "notifications", "audit_log", "settings",
-    ],
-    "postgres": [
-        "customers", "orders", "products", "order_items", "payments",
-        "inventory", "employees", "shipments", "audit_log", "config",
-    ],
-}
+@router.get("/tables")
+async def list_tables_deprecated() -> None:
+    raise HTTPException(
+        410,
+        detail=(
+            "This endpoint has been removed. "
+            "Use GET /api/etl/connections/{id}/tables instead — "
+            "it uses the credentials from your saved source connection."
+        ),
+    )
 
 
-@router.get("/tables", response_model=list[TableInfo])
-async def list_tables(source: str) -> list[TableInfo]:
-    """
-    List tables available in the given source's cache_testing schema.
-    source: oracle | mongodb | postgres
-    Falls back to a static list when the Doris catalog is unreachable.
-    """
-    if source not in SOURCES:
-        raise HTTPException(400, f"Unknown source '{source}'. Use: {list(SOURCES)}")
-    meta = SOURCES[source]
-    try:
-        tables = await dc.show_tables_in_catalog(meta["catalog"], meta["schema"])
-        if not tables:
-            # Empty result — use fallback so the wizard has something to show
-            tables = _FALLBACK_TABLES.get(source, [])
-            log.info("list_tables: empty catalog result for %s, using fallback (%d tables)", source, len(tables))
-    except Exception as exc:
-        log.warning("list_tables failed for %s (%s), using fallback: %s", source, meta["catalog"], exc)
-        tables = _FALLBACK_TABLES.get(source, [])
-
-    return [
-        TableInfo(name=t, source=source, schema=meta["schema"])
-        for t in tables
-    ]
-
-
-@router.get("/columns", response_model=list[ColumnInfoOut])
-async def list_columns(source: str, table: str) -> list[ColumnInfoOut]:
-    """
-    List columns for a specific table in the source.
-    source: oracle | mongodb | postgres
-    table: table name (e.g. ORDERS, customers)
-    """
-    if source not in SOURCES:
-        raise HTTPException(400, f"Unknown source '{source}'")
-    meta = SOURCES[source]
-    try:
-        cols = await dc.describe_table(meta["catalog"], meta["schema"], table)
-    except Exception as exc:
-        log.error("list_columns failed for %s.%s: %s", source, table, exc)
-        raise HTTPException(502, f"Failed to describe {source}.{table}: {exc}") from exc
-
-    return [
-        ColumnInfoOut(
-            name=c["name"],
-            type=c.get("type", "STRING"),
-            nullable=c.get("nullable", True),
-            key=c.get("key", False),
-            comment=c.get("comment", ""),
-        )
-        for c in cols
-    ]
+@router.get("/columns")
+async def list_columns_deprecated() -> None:
+    raise HTTPException(
+        410,
+        detail=(
+            "This endpoint has been removed. "
+            "Use GET /api/etl/connections/{id}/columns?table=TABLE instead — "
+            "it uses the credentials from your saved source connection."
+        ),
+    )
