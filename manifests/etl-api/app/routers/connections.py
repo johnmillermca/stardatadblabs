@@ -279,9 +279,9 @@ async def test_connection(
         raise HTTPException(422, "No password stored for this connection — edit it and enter the password, then test again.")
 
     import re as _re
-    # Temporary catalog name: test_<slug>_<id> so it never collides with production catalogs
+    # Temporary catalog name: t<id>_<slug> — must start with a letter (Doris rule)
     slug = _re.sub(r"[^a-zA-Z0-9_]", "_", conn.name).lower()
-    tmp_cat = f"_test_{slug}_{conn.id}"
+    tmp_cat = f"t{conn.id}_{slug}_tmp"
 
     schema = (
         conn.oracle_schema  if conn.db_type == "oracle"   else
