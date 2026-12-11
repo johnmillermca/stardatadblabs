@@ -18,7 +18,6 @@ COPY console/index.html       /usr/share/nginx/html/index.html
 
 # These pages do not have a console/ counterpart; kept here.
 COPY docker/webconsole/console.html   /usr/share/nginx/html/console.html
-COPY docker/webconsole/stargraph.html /usr/share/nginx/html/stargraph.html
 COPY docker/webconsole/stardata.html  /usr/share/nginx/html/stardata.html
 
 EXPOSE 80
