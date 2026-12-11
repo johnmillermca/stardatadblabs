@@ -289,8 +289,37 @@ async def test_connection(
         conn.mongo_database or "admin"
     ) or "information_schema"
 
-    create_ddl = _build_catalog_ddl(conn, tmp_cat)
-    log.info("Testing connection id=%d via tmp catalog %s", conn_id, tmp_cat)
+    # Doris FE cannot resolve .local hostnames from inside the cluster —
+    # resolve the hostname to IP here (etl-api can reach the LAN) so the
+    # JDBC URL contains a routable IP address that Doris can connect to.
+    import socket as _socket
+    _orig_host = conn.host or (conn.mongo_hosts or "").split(":")[0]
+    _resolved_host: str | None = None
+    if _orig_host and not _orig_host.replace(".","").isdigit():
+        try:
+            _resolved_host = _socket.gethostbyname(_orig_host)
+            log.info("Resolved %s → %s for catalog test", _orig_host, _resolved_host)
+        except _socket.gaierror as _se:
+            log.warning("Cannot resolve %s: %s — will try anyway", _orig_host, _se)
+
+    # Shallow-clone the connection with the resolved IP substituted in
+    class _C: pass
+    _tc = _C()
+    for _a in ["db_type","host","port","username","password",
+               "oracle_cdb","oracle_pdb","oracle_schema",
+               "pg_database","pg_schema",
+               "mongo_hosts","mongo_database","mongo_replica_set","mongo_auth_source"]:
+        setattr(_tc, _a, getattr(conn, _a, None))
+    if _resolved_host:
+        if conn.db_type in ("oracle", "postgres"):
+            _tc.host = _resolved_host
+        elif conn.db_type == "mongodb" and conn.mongo_hosts:
+            _orig_port = conn.mongo_hosts.split(":")[-1] if ":" in conn.mongo_hosts else "27017"
+            _tc.mongo_hosts = f"{_resolved_host}:{_orig_port}"
+
+    create_ddl = _build_catalog_ddl(_tc, tmp_cat)
+    log.info("Testing connection id=%d via tmp catalog %s (host=%s)",
+             conn_id, tmp_cat, _resolved_host or _orig_host)
 
     try:
         # 1. Create the temporary catalog (connects immediately on creation)
