@@ -677,6 +677,10 @@ table.t th{color:var(--mute);font-weight:600;background:#fafbfc}
       <button class="btn" onclick="buildAllJobsTable()" title="Refresh job list">↻ Refresh</button>
       <button class="btn pri" onclick="showPage('canvas')">+ New job</button>
     </div>
+    <div style="padding:8px 12px;border-bottom:1px solid var(--line2);display:flex;align-items:center;gap:8px">
+      <input id="jobs-search" class="inp" placeholder="Search by job name…" style="max-width:280px;font-size:13px" oninput="_jobsSearchInput()">
+      <span id="jobs-count-label" style="font-size:12px;color:var(--mute);white-space:nowrap"></span>
+    </div>
     <div id="all-jobs-table" style="padding:0">
       <!-- filled by buildAllJobsTable() -->
     </div>
@@ -2868,6 +2872,16 @@ function buildAllJobsTable(){
     });
 }
 
+// ── All Jobs table: pagination + search state ────────────────────────────────
+var _allJobsMerged = [];   // full sorted list (rebuilt on every fetch)
+var _jobsPage      = 0;   // current 0-based page index
+var _JOBS_PAGE_SIZE = 10;
+
+function _jobsSearchInput(){
+  _jobsPage = 0;   // reset to page 1 on new search
+  _renderJobsPage();
+}
+
 function _renderAllJobsTable(el, apiJobs){
   var lsJobs = getSubmittedJobs();
 
@@ -2915,13 +2929,49 @@ function _renderAllJobsTable(el, apiJobs){
 
   if(!merged.length){
     el.innerHTML = '<div style="padding:20px 16px;color:var(--mute);font-size:13px">No jobs yet. Build a pipeline on the canvas and click Start job.</div>';
+    var lbl = document.getElementById('jobs-count-label');
+    if(lbl) lbl.textContent = '';
     return;
   }
 
   var stateOrder = {'Running':0,'Paused':1,'Failed':2,'In review':3,'Approved':4,'Stopped':5,'Draft':6};
   merged.sort(function(a,b){ return (stateOrder[a.state]||9)-(stateOrder[b.state]||9); });
 
-  var rows = merged.map(function(j){
+  _allJobsMerged = merged;
+  _jobsPage = 0;
+  _renderJobsPage();
+}
+
+function _renderJobsPage(){
+  var el = document.getElementById('all-jobs-table');
+  if(!el) return;
+
+  var query = ((document.getElementById('jobs-search')||{}).value||'').trim().toLowerCase();
+  var filtered = query
+    ? _allJobsMerged.filter(function(j){ return j.name.toLowerCase().indexOf(query) !== -1; })
+    : _allJobsMerged;
+
+  var totalPages = Math.max(1, Math.ceil(filtered.length / _JOBS_PAGE_SIZE));
+  if(_jobsPage >= totalPages) _jobsPage = totalPages - 1;
+
+  var lbl = document.getElementById('jobs-count-label');
+  if(lbl){
+    if(query){
+      lbl.textContent = filtered.length + ' of ' + _allJobsMerged.length + ' job' + (_allJobsMerged.length===1?'':'s');
+    } else {
+      lbl.textContent = _allJobsMerged.length + ' job' + (_allJobsMerged.length===1?'':'s');
+    }
+  }
+
+  if(!filtered.length){
+    el.innerHTML = '<div style="padding:20px 16px;color:var(--mute);font-size:13px">No jobs match "<em>'+query+'</em>".</div>';
+    return;
+  }
+
+  var start = _jobsPage * _JOBS_PAGE_SIZE;
+  var pageJobs = filtered.slice(start, start + _JOBS_PAGE_SIZE);
+
+  var rows = pageJobs.map(function(j){
     var stateClass = {Running:'badge-g',Paused:'badge-gr',Failed:'badge-r','In review':'badge-b',Approved:'badge-b',Stopped:'badge-gr',Draft:'badge-gr'}[j.state]||'badge-gr';
 
     // Monitor button: for running/error jobs
@@ -2939,7 +2989,7 @@ function _renderAllJobsTable(el, apiJobs){
         +'onclick="openStartModal('+j.api_id+',\''+jNameEsc+'\')">▶</button>';
     }
 
-    // Edit button — compact icon label so all 3 buttons fit in one line
+    // Edit button
     var loadBtn;
     if(j.lsIdx >= 0){
       loadBtn = '<button class="btn" style="font-size:11.5px;padding:3px 9px" title="Load &amp; edit" onclick="loadJobMonitor('+j.lsIdx+')">✎ Edit</button>';
@@ -2961,6 +3011,34 @@ function _renderAllJobsTable(el, apiJobs){
       +'</tr>';
   }).join('');
 
+  // Build pagination controls
+  var pgHtml = '';
+  if(totalPages > 1){
+    var btns = '';
+    // Prev
+    btns += '<button class="btn" style="font-size:12px;padding:3px 10px" '
+      +((_jobsPage===0)?'disabled ':' ')
+      +'onclick="_jobsGoPage('+(_jobsPage-1)+')">‹ Prev</button>';
+    // Page numbers — show up to 7 around the current page
+    var lo = Math.max(0, _jobsPage-3), hi = Math.min(totalPages-1, lo+6);
+    lo = Math.max(0, hi-6);
+    for(var pi=lo; pi<=hi; pi++){
+      var active = pi===_jobsPage;
+      btns += '<button class="btn" style="font-size:12px;padding:3px 9px;min-width:30px;'
+        +(active?'background:var(--acc);border-color:var(--acc);color:#fff;font-weight:700':'')
+        +'" onclick="_jobsGoPage('+pi+')">'+(pi+1)+'</button>';
+    }
+    // Next
+    btns += '<button class="btn" style="font-size:12px;padding:3px 10px" '
+      +((_jobsPage===totalPages-1)?'disabled ':' ')
+      +'onclick="_jobsGoPage('+(_jobsPage+1)+')">Next ›</button>';
+
+    pgHtml = '<div style="display:flex;align-items:center;gap:5px;padding:8px 12px;border-top:1px solid var(--line2);justify-content:flex-end;flex-wrap:wrap">'
+      +'<span style="font-size:12px;color:var(--mute);margin-right:6px">Page '+(_jobsPage+1)+' of '+totalPages+'</span>'
+      +btns
+      +'</div>';
+  }
+
   el.innerHTML = '<div class="jtable"><table>'
     +'<thead><tr>'
     +'<th style="min-width:140px">Job name</th>'
@@ -2970,7 +3048,13 @@ function _renderAllJobsTable(el, apiJobs){
     +'<th class="col-actions"></th>'
     +'</tr></thead>'
     +'<tbody>'+rows+'</tbody>'
-    +'</table></div>';
+    +'</table></div>'
+    + pgHtml;
+}
+
+function _jobsGoPage(p){
+  _jobsPage = p;
+  _renderJobsPage();
 }
 
 // monitorApiJob(apiId) — load a job from the API into the active monitor panel
