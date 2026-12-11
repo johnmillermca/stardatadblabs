@@ -35,7 +35,7 @@ declare -A IMAGE_CONTEXT=(
   [lakehouse-ui]="docker/lakehouse-ui"
   [tableflow]="docker/tableflow"
   [duckdb]="docker/duckdb"
-  [webconsole]="docker/webconsole"
+  [webconsole]="."
   [stardata-fe]="stardata"
 )
 
@@ -53,6 +53,7 @@ declare -A IMAGE_TAG=(
 # =============================================================================
 declare -A IMAGE_DOCKERFILE=(
   [stardata-fe]="Dockerfile.fe"
+  [webconsole]="docker/webconsole/Dockerfile"
 )
 
 build_image() {
