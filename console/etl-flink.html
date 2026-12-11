@@ -243,7 +243,7 @@ table.t th{color:var(--mute);font-weight:600;background:#fafbfc}
   <button class="nav-link" data-p="canvas-join" onclick="showPage('canvas','joins')"><span class="nav-num">4</span>Join &amp; lookup</button>
   <button class="nav-link" data-p="canvas-win" onclick="showPage('canvas','windows')"><span class="nav-num">5</span>Window &amp; aggregate</button>
   <button class="nav-link" data-p="canvas-qual" onclick="showPage('canvas','quality')"><span class="nav-num">6</span>Quality and rejects</button>
-  <button class="nav-link" data-p="canvas-tgt" onclick="showPage('canvas','target')"><span class="nav-num">7</span>Doris target</button>
+  <button class="nav-link" data-p="canvas-tgt" onclick="showPage('canvas','target')"><span class="nav-num">7</span>StarData</button>
   <button class="nav-link" data-p="canvas-more" onclick="showPage('canvas','more')"><span class="nav-num">8</span>More blocks</button>
 
   <div class="nav-group">Check</div>
@@ -320,7 +320,7 @@ table.t th{color:var(--mute);font-weight:600;background:#fafbfc}
         </div>
         <div class="pal-group" id="pg-doris">
           <button class="pal-btn" id="pb-doris" onclick="toggleFlyout('fy-doris','pb-doris')">
-            <span class="pal-dot" style="background:var(--acc)"></span>Doris<span class="pal-arr">▸</span>
+            <span class="pal-dot" style="background:var(--acc)"></span>StarData<span class="pal-arr">▸</span>
           </button>
         </div>
         <div class="pal-group" id="pg-more">
@@ -852,8 +852,8 @@ table.t th{color:var(--mute);font-weight:600;background:#fafbfc}
   <div class="fly-item" draggable="true" ondragstart="palDrag(event,'rejects')" onclick="addNode('rejects')"><b>Rejects</b><span>Write bad rows to Doris</span></div>
 </div>
 <div class="flyout" id="fy-doris">
-  <div class="fly-item" draggable="true" ondragstart="palDrag(event,'doris-upsert')" onclick="addNode('doris-upsert')"><b>Doris target (Upsert)</b><span>Insert or update by key</span></div>
-  <div class="fly-item" draggable="true" ondragstart="palDrag(event,'doris-append')" onclick="addNode('doris-append')"><b>Doris target (Append)</b><span>Insert only, no updates</span></div>
+  <div class="fly-item" draggable="true" ondragstart="palDrag(event,'doris-upsert')" onclick="addNode('doris-upsert')"><b>StarData (Upsert)</b><span>Insert or update by key</span></div>
+  <div class="fly-item" draggable="true" ondragstart="palDrag(event,'doris-append')" onclick="addNode('doris-append')"><b>StarData (Append)</b><span>Insert only, no updates</span></div>
 </div>
 <div class="flyout" id="fy-more">
   <div class="fly-item" draggable="true" ondragstart="palDrag(event,'function')" onclick="addNode('function')"><b>Function</b><span>Registered Java/Python UDF</span></div>
@@ -928,7 +928,7 @@ var NODE_LABELS = {
   lookup:'Lookup','join':'Join','interval-join':'Interval Join','temporal-join':'Temporal Join','window-join':'Window Join',
   'window-agg':'Window Aggregate','group-agg':'Group Aggregate','window-topn':'Window Top-N','window-dedup':'Window Dedup',
   quality:'Quality Rules',rejects:'Rejects',
-  'doris-upsert':'Doris Upsert','doris-append':'Doris Append',
+  'doris-upsert':'StarData Upsert','doris-append':'StarData Append',
   function:'Function',model:'Model',vectorize:'Vectorize',subflow:'Subflow',note:'Note'
 };
 var NODE_SUBTYPES = {
@@ -939,7 +939,7 @@ var NODE_SUBTYPES = {
   lookup:'Join · Lookup',join:'Join · Stream join','interval-join':'Join · Interval','temporal-join':'Join · Temporal','window-join':'Join · Window join',
   'window-agg':'Window · Aggregate','group-agg':'Window · Group aggregate','window-topn':'Window · Top-N','window-dedup':'Window · Dedup',
   quality:'Quality · Rules',rejects:'Quality · Rejects',
-  'doris-upsert':'Target · Doris upsert','doris-append':'Target · Doris append',
+  'doris-upsert':'Target · StarData upsert','doris-append':'Target · StarData append',
   function:'More · Function',model:'More · Model',vectorize:'More · Vectorize',subflow:'More · Subflow',note:'More · Note'
 };
 // ═══════════════════════════════════════════════════════════════
