@@ -2,7 +2,8 @@
 ETL API — FastAPI entrypoint.
 
 Mounts all routers:
-  /api/etl/introspect/   — source catalog introspection
+  /api/etl/connections/  — dynamic source connection profiles (CRUD + test + introspect)
+  /api/etl/introspect/   — source catalog introspection (built-in connections)
   /api/etl/doris/        — Doris DDL helpers (ensure ODS_CACHING, create tables)
   /api/etl/cdc/          — Flink CDC pipeline CRUD
   /api/etl/flink/        — Flink ETL canvas job CRUD
@@ -23,7 +24,7 @@ from sqlalchemy import select, text
 
 from app.database import get_engine, get_session_factory, init_db
 from app.models import Base, CdcPipeline, FlinkJob, RunHistory, SqlmeshModel
-from app.routers import cdc, doris_ddl, flink_etl, introspect, sqlmesh_etl
+from app.routers import cdc, connections, doris_ddl, flink_etl, introspect, sqlmesh_etl
 import app.flink_client as fc
 
 logging.basicConfig(
@@ -36,7 +37,7 @@ app = FastAPI(
     title="StarData ETL API",
     description=(
         "Backend for Flink CDC, Flink ETL and SQLMesh ETL Studio. "
-        "Sources: Oracle CACHE_TESTING, MongoDB cache_testing, PostgreSQL cache_testing. "
+        "Sources: configurable via /api/etl/connections (dynamic) or built-in Oracle/MongoDB/PostgreSQL. "
         "Target: Doris ODS_CACHING (native or Iceberg)."
     ),
     version="1.0.0",
@@ -59,6 +60,7 @@ app.add_middleware(
 )
 
 # ─── Routers ───────────────────────────────────────────────────
+app.include_router(connections.router)
 app.include_router(introspect.router)
 app.include_router(doris_ddl.router)
 app.include_router(cdc.router)
@@ -237,6 +239,7 @@ async def root() -> dict:
         "endpoints": [
             "/api/etl/health",
             "/api/etl/docs",
+            "/api/etl/connections",
             "/api/etl/introspect/sources",
             "/api/etl/doris/ensure-ods-caching",
             "/api/etl/cdc/pipelines",

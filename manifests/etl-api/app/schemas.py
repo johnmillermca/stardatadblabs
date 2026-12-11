@@ -106,6 +106,7 @@ class FlinkJobCreate(BaseModel):
     canvas_nodes: list[CanvasNode] = []
     canvas_edges: list[list[str]] = []
     src_pks: list[str] = []
+    connection_id: int | None = None   # references SourceConnection.id
 
 
 class FlinkJobUpdate(BaseModel):
@@ -176,6 +177,7 @@ class FlinkJobOut(BaseModel):
     created_at: datetime
     updated_at: datetime
     src_pks: list[str] = []
+    connection_id: int | None = None
 
     model_config = {"from_attributes": True}
 
@@ -330,3 +332,109 @@ class ColumnInfoOut(BaseModel):
     nullable: bool
     key: bool
     comment: str
+
+
+# ─────────────────────────────────────────────────────────────
+# Source Connection schemas
+# ─────────────────────────────────────────────────────────────
+
+class SourceConnectionCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=256,
+                      description="Human-readable name, e.g. 'Production Oracle' or 'Analytics PG'")
+    db_type: str = Field(..., pattern="^(oracle|postgres|mongodb)$")
+
+    # Oracle / Postgres
+    host: str | None = None
+    port: str | None = None
+    username: str | None = None
+    password: str | None = None
+
+    # Oracle-specific
+    oracle_cdb: str | None = Field(None, description="CDB service name, e.g. XE")
+    oracle_pdb: str | None = Field(None, description="PDB name, e.g. XEPDB1")
+    oracle_schema: str | None = Field(None, description="Schema to monitor, e.g. MYSCHEMA")
+
+    # Postgres-specific
+    pg_database: str | None = None
+    pg_schema: str | None = Field(None, description="Schema, defaults to public")
+
+    # MongoDB-specific
+    mongo_hosts: str | None = Field(None, description="host:port or comma-separated replica hosts")
+    mongo_database: str | None = None
+    mongo_replica_set: str | None = None
+    mongo_auth_source: str | None = "admin"
+
+    model_config = {"json_schema_extra": {"examples": [
+        {
+            "name": "Prod Oracle XE",
+            "db_type": "oracle",
+            "host": "oracle-xe.prod.svc.cluster.local",
+            "port": "1521",
+            "username": "C##DBZUSER",
+            "password": "secret",
+            "oracle_cdb": "XE",
+            "oracle_pdb": "XEPDB1",
+            "oracle_schema": "MYSCHEMA",
+        },
+        {
+            "name": "Analytics Postgres",
+            "db_type": "postgres",
+            "host": "pg.prod.svc.cluster.local",
+            "port": "5432",
+            "username": "analytics",
+            "password": "secret",
+            "pg_database": "analytics",
+            "pg_schema": "public",
+        },
+        {
+            "name": "Events MongoDB",
+            "db_type": "mongodb",
+            "username": "root",
+            "password": "secret",
+            "mongo_hosts": "mongodb.prod.svc.cluster.local:27017",
+            "mongo_database": "events",
+            "mongo_replica_set": "rs0",
+            "mongo_auth_source": "admin",
+        },
+    ]}}
+
+
+class SourceConnectionUpdate(BaseModel):
+    name: str | None = None
+    host: str | None = None
+    port: str | None = None
+    username: str | None = None
+    password: str | None = None
+    oracle_cdb: str | None = None
+    oracle_pdb: str | None = None
+    oracle_schema: str | None = None
+    pg_database: str | None = None
+    pg_schema: str | None = None
+    mongo_hosts: str | None = None
+    mongo_database: str | None = None
+    mongo_replica_set: str | None = None
+    mongo_auth_source: str | None = None
+
+
+class SourceConnectionOut(BaseModel):
+    id: int
+    name: str
+    db_type: str
+    host: str | None
+    port: str | None
+    username: str | None
+    oracle_cdb: str | None
+    oracle_pdb: str | None
+    oracle_schema: str | None
+    pg_database: str | None
+    pg_schema: str | None
+    mongo_hosts: str | None
+    mongo_database: str | None
+    mongo_replica_set: str | None
+    mongo_auth_source: str | None
+    doris_catalog: str | None
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = {"from_attributes": True}
+    # Note: password is intentionally excluded from the output schema

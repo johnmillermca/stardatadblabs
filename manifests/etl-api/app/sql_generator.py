@@ -80,7 +80,23 @@ def oracle_cdc_source_ddl(
     startup_mode: str = "latest-offset",
     start_timestamp_ms: int | None = None,
     start_scn: int | None = None,
+    # Dynamic connection overrides — when provided, take priority over env-var defaults
+    conn_host: str | None = None,
+    conn_port: str | None = None,
+    conn_user: str | None = None,
+    conn_pass: str | None = None,
+    conn_cdb: str | None = None,
+    conn_pdb: str | None = None,
+    conn_schema: str | None = None,
 ) -> str:
+    host   = conn_host   or ORACLE_HOST
+    port   = conn_port   or ORACLE_PORT
+    user   = conn_user   or ORACLE_USER
+    passwd = conn_pass   if conn_pass is not None else ORACLE_PASS
+    cdb    = conn_cdb    or ORACLE_CDB
+    pdb    = conn_pdb    or ORACLE_PDB
+    schema = conn_schema or "CACHE_TESTING"
+
     col_defs = _columns_to_flink_ddl(columns, primary_keys)
     src_id = f"src_oracle_{table_name}"
     # database-name must be the CDB name (XE), not the PDB (XEPDB1).
@@ -101,13 +117,10 @@ def oracle_cdc_source_ddl(
     # Fixed: SchemalessHistory now stores records in a thread-safe in-memory list.
     extra_props: list[str] = []
     if startup_mode == "timestamp" and start_timestamp_ms is not None:
-        # scan.startup.mode=timestamp requires the epoch-ms offset property.
         extra_props.append(
             f"  'scan.startup.timestamp-millis' = '{start_timestamp_ms}'"
         )
     if startup_mode == "specific-offset" and start_scn is not None:
-        # Oracle-CDC 3.x: specific-offset reads from the given SCN.
-        # scan.startup.mode=specific-offset + scan.startup.specific-offset.scn
         extra_props.append(
             f"  'scan.startup.specific-offset.scn' = '{start_scn}'"
         )
@@ -116,13 +129,13 @@ def oracle_cdc_source_ddl(
 {col_defs}
 ) WITH (
   'connector'          = 'oracle-cdc',
-  'hostname'           = '{ORACLE_HOST}',
-  'port'               = '{ORACLE_PORT}',
-  'username'           = '{ORACLE_USER}',
-  'password'           = '{ORACLE_PASS}',
-  'database-name'      = '{ORACLE_CDB}',
-  'debezium.database.pdb.name'                       = '{ORACLE_PDB}',
-  'schema-name'        = 'CACHE_TESTING',
+  'hostname'           = '{host}',
+  'port'               = '{port}',
+  'username'           = '{user}',
+  'password'           = '{passwd}',
+  'database-name'      = '{cdb}',
+  'debezium.database.pdb.name'                       = '{pdb}',
+  'schema-name'        = '{schema}',
   'table-name'         = '{table_name}',
   'scan.startup.mode'  = '{startup_mode}',
   'debezium.log.mining.strategy'                     = 'redo_log_catalog',
@@ -139,33 +152,43 @@ def mongodb_cdc_source_ddl(
     startup_mode: str = "initial",
     start_timestamp_ms: int | None = None,
     start_optime: str | None = None,
+    # Dynamic connection overrides
+    conn_hosts: str | None = None,
+    conn_user: str | None = None,
+    conn_pass: str | None = None,
+    conn_database: str | None = None,
+    conn_replica_set: str | None = None,
+    conn_auth_source: str | None = None,
 ) -> str:
+    hosts       = conn_hosts    or "mongodb.prod.svc.cluster.local:27017"
+    user        = conn_user     or "root"
+    passwd      = conn_pass     if conn_pass is not None else os.getenv("MONGO_PASS", "")
+    database    = conn_database or "cache_testing"
+    auth_source = conn_auth_source or "admin"
+    replica_set = conn_replica_set
+
     col_defs = _columns_to_flink_ddl(columns, primary_keys)
     src_id = f"src_mongo_{collection_name}"
     extra_props: list[str] = []
     if startup_mode == "timestamp" and start_timestamp_ms is not None:
-        # MongoDB-CDC: scan.startup.mode=timestamp reads oplog from the given
-        # epoch-second (note: seconds, not milliseconds, for mongo-cdc 3.x).
-        start_epoch_s = start_timestamp_ms // 1000
         extra_props.append(
             f"  'scan.startup.timestamp-millis' = '{start_timestamp_ms}'"
         )
     if startup_mode == "specific-offset" and start_optime is not None:
-        # MongoDB oplog position: "seconds:increment" of a BSON Timestamp.
-        # scan.startup.mode=specific-offset + scan.startup.specific-offset.file/pos
-        # For mongo-cdc we encode as the oplog timestamp string.
         extra_props.append(
             f"  'scan.startup.specific-offset.timestamp' = '{start_optime}'"
         )
+    if replica_set:
+        extra_props.append(f"  'connection.options' = 'replicaSet={replica_set}&authSource={auth_source}'")
     extra_block = (",\n" + ",\n".join(extra_props)) if extra_props else ""
     return f"""CREATE TABLE IF NOT EXISTS `{src_id}` (
 {col_defs}
 ) WITH (
   'connector'          = 'mongodb-cdc',
-  'hosts'              = 'mongodb.prod.svc.cluster.local:27017',
-  'username'           = 'root',
-  'password'           = '{os.getenv("MONGO_PASS", "")}',
-  'database'           = 'cache_testing',
+  'hosts'              = '{hosts}',
+  'username'           = '{user}',
+  'password'           = '{passwd}',
+  'database'           = '{database}',
   'collection'         = '{collection_name}',
   'scan.startup.mode'  = '{startup_mode}',
   'copy.existing'      = '{str(startup_mode == "initial").lower()}'{extra_block}
@@ -179,7 +202,21 @@ def postgres_cdc_source_ddl(
     startup_mode: str = "initial",
     start_timestamp_ms: int | None = None,
     start_lsn: str | None = None,
+    # Dynamic connection overrides
+    conn_host: str | None = None,
+    conn_port: str | None = None,
+    conn_user: str | None = None,
+    conn_pass: str | None = None,
+    conn_database: str | None = None,
+    conn_schema: str | None = None,
 ) -> str:
+    host     = conn_host     or PG_HOST
+    port     = conn_port     or PG_PORT
+    user     = conn_user     or PG_USER
+    passwd   = conn_pass     if conn_pass is not None else PG_PASS
+    database = conn_database or PG_DB
+    schema   = conn_schema   or "public"
+
     col_defs = _columns_to_flink_ddl(columns, primary_keys)
     src_id = f"src_pg_{table_name}"
     slot_name = f"etl_cdc_{table_name.lower()}"
@@ -189,7 +226,6 @@ def postgres_cdc_source_ddl(
             f"  'scan.startup.timestamp-millis' = '{start_timestamp_ms}'"
         )
     if startup_mode == "specific-offset" and start_lsn is not None:
-        # postgres-cdc 3.x: specific-offset reads WAL from the given LSN.
         extra_props.append(
             f"  'scan.startup.specific-offset.file' = '{start_lsn}'"
         )
@@ -198,12 +234,12 @@ def postgres_cdc_source_ddl(
 {col_defs}
 ) WITH (
   'connector'              = 'postgres-cdc',
-  'hostname'               = '{PG_HOST}',
-  'port'                   = '{PG_PORT}',
-  'username'               = '{PG_USER}',
-  'password'               = '{PG_PASS}',
-  'database-name'          = '{PG_DB}',
-  'schema-name'            = 'public',
+  'hostname'               = '{host}',
+  'port'                   = '{port}',
+  'username'               = '{user}',
+  'password'               = '{passwd}',
+  'database-name'          = '{database}',
+  'schema-name'            = '{schema}',
   'table-name'             = '{table_name}',
   'slot.name'              = '{slot_name}',
   'scan.startup.mode'      = '{startup_mode}',
@@ -345,11 +381,17 @@ def _node_source_ddl(
     startup_mode: str = "never",
     start_timestamp_ms: int | None = None,
     start_log_position: str | None = None,
+    conn_kwargs: dict | None = None,
 ) -> tuple[str, str]:
-    """Generate source DDL for a canvas source node. Returns (src_id, ddl)."""
+    """
+    Generate source DDL for a canvas source node. Returns (src_id, ddl).
+    conn_kwargs: optional dict of connector overrides extracted from a SourceConnection
+                 (e.g. {"conn_host": "...", "conn_pass": "...", "conn_schema": "..."})
+    """
     sub = node.get("sub", "oracle")
     label_parts = (node.get("label") or "").split("\n")
     table_name = label_parts[1].strip() if len(label_parts) > 1 else "unknown"
+    ck = conn_kwargs or {}
 
     if sub == "oracle":
         src_id = f"src_oracle_{table_name}"
@@ -359,6 +401,7 @@ def _node_source_ddl(
             startup_mode=startup_mode,
             start_timestamp_ms=start_timestamp_ms,
             start_scn=scn,
+            **ck,
         )
     elif sub == "mongodb":
         src_id = f"src_mongo_{table_name}"
@@ -367,6 +410,7 @@ def _node_source_ddl(
             startup_mode=startup_mode,
             start_timestamp_ms=start_timestamp_ms,
             start_optime=start_log_position if startup_mode == "specific-offset" else None,
+            **ck,
         )
     elif sub == "postgres":
         src_id = f"src_pg_{table_name}"
@@ -375,11 +419,51 @@ def _node_source_ddl(
             startup_mode=startup_mode,
             start_timestamp_ms=start_timestamp_ms,
             start_lsn=start_log_position if startup_mode == "specific-offset" else None,
+            **ck,
         )
     else:
         src_id = f"src_catalog_{table_name}"
         ddl = f"-- Catalog source: {table_name} (configure manually)\n"
     return src_id, ddl
+
+
+def _conn_to_kwargs(conn: Any) -> dict:
+    """
+    Convert a SourceConnection ORM object to the conn_kwargs dict understood by
+    oracle/postgres/mongodb_cdc_source_ddl.  Returns an empty dict if conn is None.
+    """
+    if conn is None:
+        return {}
+    db_type = getattr(conn, "db_type", None)
+    if db_type == "oracle":
+        return {
+            "conn_host":   conn.host,
+            "conn_port":   conn.port,
+            "conn_user":   conn.username,
+            "conn_pass":   conn.password,
+            "conn_cdb":    conn.oracle_cdb,
+            "conn_pdb":    conn.oracle_pdb,
+            "conn_schema": conn.oracle_schema,
+        }
+    elif db_type == "postgres":
+        return {
+            "conn_host":     conn.host,
+            "conn_port":     conn.port,
+            "conn_user":     conn.username,
+            "conn_pass":     conn.password,
+            "conn_database": conn.pg_database,
+            "conn_schema":   conn.pg_schema,
+        }
+    elif db_type == "mongodb":
+        return {
+            "conn_hosts":       conn.mongo_hosts,
+            "conn_user":        conn.username,
+            "conn_pass":        conn.password,
+            "conn_database":    conn.mongo_database,
+            "conn_replica_set": conn.mongo_replica_set,
+            "conn_auth_source": conn.mongo_auth_source,
+        }
+    return {}
 
 
 def generate_canvas_sql(
@@ -393,6 +477,7 @@ def generate_canvas_sql(
     startup_mode: str = "never",
     start_timestamp_ms: int | None = None,
     start_log_position: str | None = None,
+    conn: Any = None,   # optional SourceConnection ORM object
 ) -> str:
     """
     Generate Flink SQL from canvas node graph.
@@ -416,6 +501,7 @@ def generate_canvas_sql(
     ]
 
     # 1. Source DDL
+    conn_kwargs = _conn_to_kwargs(conn)
     src_ids: list[str] = []
     for sn in src_nodes:
         src_id, ddl = _node_source_ddl(
@@ -423,6 +509,7 @@ def generate_canvas_sql(
             startup_mode=startup_mode,
             start_timestamp_ms=start_timestamp_ms,
             start_log_position=start_log_position,
+            conn_kwargs=conn_kwargs,
         )
         lines.append(ddl)
         lines.append("")

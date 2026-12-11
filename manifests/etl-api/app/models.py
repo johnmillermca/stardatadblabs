@@ -13,8 +13,52 @@ from sqlalchemy import (
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
+
+
 class Base(DeclarativeBase):
     pass
+
+
+class SourceConnection(Base):
+    """
+    A named, user-defined source connection that can be referenced by any
+    Flink ETL job.  Stores all connector parameters needed to generate the
+    Flink CDC source DDL and to introspect tables/columns via Doris catalogs.
+    """
+    __tablename__ = "source_connections"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(256), unique=True, nullable=False, index=True)
+
+    # Connector type: oracle | postgres | mongodb
+    db_type: Mapped[str] = mapped_column(String(32), nullable=False)
+
+    # Oracle / Postgres shared fields
+    host: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    port: Mapped[str | None] = mapped_column(String(16),  nullable=True)
+    username: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    password: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    # Oracle-specific
+    oracle_cdb: Mapped[str | None] = mapped_column(String(128), nullable=True)   # e.g. XE
+    oracle_pdb: Mapped[str | None] = mapped_column(String(128), nullable=True)   # e.g. XEPDB1
+    oracle_schema: Mapped[str | None] = mapped_column(String(128), nullable=True) # e.g. CACHE_TESTING
+
+    # Postgres-specific
+    pg_database: Mapped[str | None] = mapped_column(String(128), nullable=True)  # e.g. cache_testing
+    pg_schema: Mapped[str | None] = mapped_column(String(128), nullable=True)    # e.g. public
+
+    # MongoDB-specific
+    mongo_hosts: Mapped[str | None] = mapped_column(String(512), nullable=True)  # host:port[,host:port]
+    mongo_database: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    mongo_replica_set: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    mongo_auth_source: Mapped[str | None] = mapped_column(String(128), nullable=True, default="admin")
+
+    # Doris external catalog name created for this connection (used by introspect)
+    doris_catalog: Mapped[str | None] = mapped_column(String(256), nullable=True)
+
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), onupdate=func.now())
 
 
 class CdcPipeline(Base):
@@ -61,6 +105,9 @@ class FlinkJob(Base):
     # Source
     src_type: Mapped[str] = mapped_column(String(32))
     src_table: Mapped[str] = mapped_column(String(256))
+    connection_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("source_connections.id", ondelete="SET NULL"), nullable=True
+    )
 
     # Canvas
     canvas_nodes_json: Mapped[str] = mapped_column(Text, default="[]")

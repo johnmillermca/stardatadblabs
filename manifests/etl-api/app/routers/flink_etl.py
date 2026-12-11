@@ -27,7 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import doris_client as dc, flink_client as fc
 from app.database import get_session
-from app.models import FlinkJob
+from app.models import FlinkJob, SourceConnection
 from app.routers.introspect import SOURCES
 from app.schemas import FlinkJobCreate, FlinkJobOut, FlinkJobStart, FlinkJobStop, FlinkJobUpdate
 from app.sql_generator import generate_canvas_sql
@@ -68,11 +68,26 @@ async def _get_or_404(session: AsyncSession, job_id: int) -> FlinkJob:
     return j
 
 
-async def _resolve_src_columns(src_type: str, src_table: str) -> tuple[list[dict], list[str]]:
-    """Introspect columns and PKs for the source table."""
-    if src_type not in SOURCES:
+async def _resolve_src_columns(
+    src_type: str,
+    src_table: str,
+    connection: "SourceConnection | None" = None,
+) -> tuple[list[dict], list[str]]:
+    """
+    Introspect columns and PKs for the source table.
+    If a SourceConnection is provided its doris_catalog + schema fields are used;
+    otherwise the built-in SOURCES catalog mapping is used as a fallback.
+    """
+    from app.models import SourceConnection as _SC
+    from app.routers.connections import _conn_to_meta
+
+    if connection is not None:
+        meta = _conn_to_meta(connection)
+    elif src_type in SOURCES:
+        meta = SOURCES[src_type]
+    else:
         return [], ["id"]
-    meta = SOURCES[src_type]
+
     try:
         cols = await dc.describe_table(meta["catalog"], meta["schema"], src_table)
         pks = [c["name"] for c in cols if c.get("key")] or [cols[0]["name"]] if cols else ["id"]
@@ -85,7 +100,7 @@ async def _resolve_src_columns(src_type: str, src_table: str) -> tuple[list[dict
         ], ["id"]
 
 
-def _build_sql(j: FlinkJob) -> str:
+def _build_sql(j: FlinkJob, conn=None) -> str:
     """Regenerate Flink SQL from stored canvas state."""
     nodes = json.loads(j.canvas_nodes_json or "[]")
     edges = json.loads(j.canvas_edges_json or "[]")
@@ -99,6 +114,7 @@ def _build_sql(j: FlinkJob) -> str:
         table_type=j.table_type,
         src_columns=cols,
         src_pks=pks,
+        conn=conn,
     )
 
 
@@ -118,8 +134,15 @@ async def create_job(
     3. Generate Flink SQL
     4. Persist to PostgreSQL
     """
-    # 1. Introspect
-    cols, pks = await _resolve_src_columns(body.src_type, body.src_table)
+    # 1. Load optional connection record
+    conn_record = None
+    if body.connection_id:
+        conn_record = await session.get(SourceConnection, body.connection_id)
+        if conn_record is None:
+            raise HTTPException(404, f"Connection {body.connection_id} not found")
+
+    # 2. Introspect columns via the connection (or built-in catalog fallback)
+    cols, pks = await _resolve_src_columns(body.src_type, body.src_table, connection=conn_record)
 
     # Honour explicit PKs from request; fall back to introspected ones
     if body.src_pks:
@@ -196,6 +219,7 @@ async def create_job(
         table_type=body.table_type,
         src_columns=cols,
         src_pks=pks,
+        conn=conn_record,
     )
 
     # 4. Persist
@@ -212,6 +236,7 @@ async def create_job(
         src_pks_json=json.dumps(pks),
         generated_sql=sql,
         status="draft",
+        connection_id=body.connection_id,
     )
     session.add(job)
     await session.commit()
@@ -724,8 +749,14 @@ async def start_job(
             "(where=%r, table=%s)", job_id, _connector.upper(), where_clause, j.src_table,
         )
         try:
+            # Use connection's oracle_schema if available, else default
+            _ora_schema = "CACHE_TESTING"
+            if j.connection_id:
+                _conn_rec = await session.get(SourceConnection, j.connection_id)
+                if _conn_rec and _conn_rec.oracle_schema:
+                    _ora_schema = _conn_rec.oracle_schema
             loaded = await dc.bulk_load_from_oracle(
-                src_schema="CACHE_TESTING",
+                src_schema=_ora_schema,
                 src_table=j.src_table,
                 dst_db="ODS_CACHING",
                 dst_table=j.target_table,
@@ -739,6 +770,7 @@ async def start_job(
 
     # 3. Build SQL with the resolved CDC startup mode and optional offset parameters
     from app.sql_generator import generate_canvas_sql as _gen
+    _conn_for_sql = await session.get(SourceConnection, j.connection_id) if j.connection_id else None
     nodes = json.loads(j.canvas_nodes_json or "[]")
     edges = json.loads(j.canvas_edges_json or "[]")
     sql = _gen(
@@ -752,6 +784,7 @@ async def start_job(
         startup_mode=cdc_startup,
         start_timestamp_ms=start_timestamp_ms,
         start_log_position=log_position,
+        conn=_conn_for_sql,
     )
     j.generated_sql = sql
 
