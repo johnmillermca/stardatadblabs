@@ -3505,3 +3505,1621 @@ kind: ConfigMap
 metadata:
   name: etl-api-connections-router
   namespace: prod
+---
+apiVersion: v1
+data:
+  doris_client.py: |
+    """
+    Doris MySQL client — connects to Apache Doris via its native MySQL protocol
+    (port 9030) using aiomysql.  Every DDL and query goes through a real MySQL
+    connection — no HTTP API, no proxy, no workarounds.
+
+    Connection parameters are read from environment variables at module load time:
+      DORIS_HOST     — default: stardata-fe.prod.svc.cluster.local
+      DORIS_PORT     — default: 9030
+      DORIS_USER     — default: root
+      DORIS_PASSWORD — default: (empty)
+
+    For Iceberg tables the Polaris REST catalog is used directly:
+      POLARIS_REST_URL — default: http://polaris-rest.prod.svc.cluster.local:8181
+      POLARIS_WAREHOUSE — default: s3://xdatatoiceberg1/warehouse
+    """
+    from __future__ import annotations
+
+    import logging
+    import os
+    from contextlib import asynccontextmanager
+    from typing import Any
+
+    import aiomysql
+    import httpx
+
+    log = logging.getLogger(__name__)
+
+    # ── Doris MySQL connection settings ─────────────────────────────────────────
+    DORIS_HOST = os.getenv("DORIS_HOST", "stardata-fe.prod.svc.cluster.local")
+    DORIS_PORT = int(os.getenv("DORIS_PORT", "9030"))
+    DORIS_USER = os.getenv("DORIS_USER", "root")
+    DORIS_PASSWORD = os.getenv("DORIS_PASSWORD", os.getenv("DORIS_PASS", ""))
+
+    # ── Polaris Iceberg REST catalog ─────────────────────────────────────────────
+    POLARIS_BASE = os.getenv(
+        "POLARIS_REST_URL",
+        "http://polaris-rest.prod.svc.cluster.local:8181",
+    )
+    POLARIS_WAREHOUSE = os.getenv("POLARIS_WAREHOUSE", "s3://xdatatoiceberg1/warehouse")
+
+    TIMEOUT = 30.0
+
+
+    class DorisError(Exception):
+        pass
+
+
+    @asynccontextmanager
+    async def _conn(db: str = "information_schema"):
+        """Yield an open aiomysql connection; always closes it after use."""
+        conn = await aiomysql.connect(
+            host=DORIS_HOST,
+            port=DORIS_PORT,
+            user=DORIS_USER,
+            password=DORIS_PASSWORD,
+            db=db,
+            connect_timeout=10,
+            autocommit=True,
+            charset="utf8mb4",
+        )
+        try:
+            yield conn
+        finally:
+            conn.close()
+
+
+    async def query(db: str, stmt: str, limit: int = 10_000) -> dict[str, Any]:
+        """
+        Execute a SQL statement against Doris via MySQL protocol.
+        Returns {"rows": [[...], ...], "meta": [{"name": str, "type": str}, ...]}
+        """
+        log.debug("doris query db=%s stmt=%.300s", db, stmt)
+        # Append LIMIT only for SELECT-like statements; DDL/DML must not have it.
+        _stmt = stmt.strip()
+        _upper = _stmt.upper()
+        is_select = _upper.startswith("SELECT")
+        if is_select and limit and "LIMIT" not in _upper:
+            _stmt = f"{_stmt} LIMIT {limit}"
+
+        try:
+            async with _conn(db) as conn:
+                async with conn.cursor() as cur:
+                    await cur.execute(_stmt)
+                    if cur.description:
+                        meta = [
+                            {"name": d[0], "type": str(d[1]) if d[1] else "STRING"}
+                            for d in cur.description
+                        ]
+                        rows = [list(r) for r in (await cur.fetchall() or [])]
+                    else:
+                        meta = []
+                        rows = []
+            return {"rows": rows, "meta": meta}
+        except aiomysql.Error as exc:
+            raise DorisError(str(exc)) from exc
+
+
+    async def execute(db: str, stmt: str) -> None:
+        """Execute a DDL / DML statement — does not return rows."""
+        log.debug("doris execute db=%s stmt=%.300s", db, stmt)
+        try:
+            async with _conn(db) as conn:
+                async with conn.cursor() as cur:
+                    await cur.execute(stmt)
+        except aiomysql.Error as exc:
+            raise DorisError(str(exc)) from exc
+
+
+    async def ensure_ods_caching() -> None:
+        """Create ODS_CACHING database in Doris if it does not exist."""
+        await execute("information_schema", "CREATE DATABASE IF NOT EXISTS ODS_CACHING")
+        log.info("ODS_CACHING database ensured")
+
+
+    async def list_databases() -> list[str]:
+        """Return all Doris database names."""
+        res = await query("information_schema", "SHOW DATABASES", limit=5000)
+        return [row[0] for row in res["rows"]]
+
+
+    async def list_tables_internal(db: str) -> list[str]:
+        """Return table names in a Doris internal database."""
+        res = await query(db, "SHOW TABLES", limit=5000)
+        return [row[0] for row in res["rows"]]
+
+
+    async def show_tables_in_catalog(catalog: str, schema: str) -> list[str]:
+        """List tables in an external catalog schema via SHOW TABLES FROM."""
+        stmt = f"SHOW TABLES FROM `{catalog}`.`{schema}`"
+        try:
+            res = await query("information_schema", stmt, limit=5000)
+            return [row[0] for row in res["rows"]]
+        except Exception as exc:
+            log.warning("show_tables_in_catalog %s.%s failed: %s", catalog, schema, exc)
+            return []
+
+
+    async def describe_table(catalog: str, schema: str, table: str) -> list[dict]:
+        """
+        Return column info for an external or internal catalog table.
+        Tries DESC <catalog>.<schema>.<table> first; falls back to DESC <schema>.<table>.
+        Returns [{"name": str, "type": str, "nullable": bool, "key": bool}, ...]
+        """
+        stmt = f"DESC `{catalog}`.`{schema}`.`{table}`"
+        try:
+            res = await query("information_schema", stmt, limit=1000)
+        except Exception:
+            stmt2 = f"DESC `{schema}`.`{table}`"
+            res = await query(schema, stmt2, limit=1000)
+
+        meta_names = [m["name"].lower() for m in res["meta"]]
+
+        def _col(row: list) -> dict:
+            d: dict[str, Any] = {}
+            for i, name in enumerate(meta_names):
+                if i < len(row):
+                    d[name] = row[i]
+            return {
+                "name":     d.get("field") or d.get("name") or d.get("column_name") or str(row[0]),
+                "type":     d.get("type") or d.get("data_type") or "STRING",
+                "nullable": str(d.get("null", "YES")).upper() == "YES",
+                "key":      str(d.get("key", "")).upper() in ("PRI", "UNI", "YES"),
+                "comment":  d.get("comment") or d.get("extra") or "",
+            }
+
+        return [_col(r) for r in res["rows"]]
+
+
+    # ── Type mappers ─────────────────────────────────────────────────────────────
+
+    def _map_to_doris_type(src_type: str) -> str:
+        """Map a source column type string to the closest Doris native type."""
+        t = src_type.upper().split("(")[0].strip()
+        mapping: dict[str, str] = {
+            "INT": "INT", "INTEGER": "INT", "INT4": "INT",
+            "BIGINT": "BIGINT", "INT8": "BIGINT", "LONG": "BIGINT",
+            "SMALLINT": "SMALLINT", "INT2": "SMALLINT",
+            "TINYINT": "TINYINT",
+            "FLOAT": "FLOAT", "REAL": "FLOAT",
+            "DOUBLE": "DOUBLE", "DOUBLE PRECISION": "DOUBLE",
+            "DECIMAL": "DECIMAL(18,6)", "NUMERIC": "DECIMAL(18,6)",
+            "NUMBER": "DECIMAL(18,6)",
+            "MONEY": "DECIMAL(18,2)",
+            "VARCHAR": "VARCHAR(512)", "VARCHAR2": "VARCHAR(512)",
+            "NVARCHAR": "VARCHAR(512)", "NVARCHAR2": "VARCHAR(512)",
+            "TEXT": "STRING", "NTEXT": "STRING", "CLOB": "STRING", "NCLOB": "STRING",
+            "CHAR": "CHAR(64)", "NCHAR": "CHAR(64)",
+            "STRING": "STRING",
+            "DATE": "DATE",
+            "DATETIME": "DATETIME", "DATETIME2": "DATETIME",
+            "TIMESTAMP": "DATETIME", "TIMESTAMPTZ": "DATETIME",
+            "TIMESTAMP WITH TIME ZONE": "DATETIME",
+            "TIMESTAMP WITHOUT TIME ZONE": "DATETIME",
+            "BOOLEAN": "BOOLEAN", "BOOL": "BOOLEAN",
+            "OBJECTID": "VARCHAR(64)",
+            "ARRAY": "STRING", "OBJECT": "STRING",
+            "JSON": "JSON", "JSONB": "JSON",
+            "BYTEA": "STRING", "BLOB": "STRING", "BINARY": "STRING",
+            "UUID": "VARCHAR(64)",
+            "INET": "VARCHAR(64)", "CIDR": "VARCHAR(64)",
+        }
+        return mapping.get(t, "STRING")
+
+
+    def _map_to_iceberg_type(src_type: str) -> str:
+        """Map a source column type string to the closest Iceberg type."""
+        t = src_type.upper().split("(")[0].strip()
+        mapping: dict[str, str] = {
+            "INT": "int", "INTEGER": "int", "INT4": "int",
+            "BIGINT": "long", "INT8": "long", "LONG": "long",
+            "SMALLINT": "int", "INT2": "int",
+            "TINYINT": "int",
+            "FLOAT": "float", "REAL": "float",
+            "DOUBLE": "double", "DOUBLE PRECISION": "double",
+            "DECIMAL": "decimal(18, 6)", "NUMERIC": "decimal(18, 6)",
+            "NUMBER": "decimal(18, 6)",
+            "VARCHAR": "string", "VARCHAR2": "string", "NVARCHAR": "string",
+            "TEXT": "string", "NTEXT": "string", "CLOB": "string",
+            "CHAR": "string", "NCHAR": "string", "STRING": "string",
+            "DATE": "date",
+            "DATETIME": "timestamptz", "TIMESTAMP": "timestamptz",
+            "BOOLEAN": "boolean", "BOOL": "boolean",
+            "JSON": "string", "JSONB": "string",
+            "OBJECTID": "string",
+            "UUID": "string",
+        }
+        return mapping.get(t, "string")
+
+
+    # ── Table creation ───────────────────────────────────────────────────────────
+
+    async def drop_and_recreate_table_native(
+        table_name: str,
+        columns: list[dict],
+        primary_keys: list[str],
+    ) -> str:
+        """
+        DROP TABLE IF EXISTS then CREATE TABLE in ODS_CACHING.
+
+        Used by the full-snapshot start mode so stale data from a previous run is
+        never mixed with the fresh snapshot.  Returns the CREATE DDL executed.
+        """
+        await ensure_ods_caching()
+        await execute("ODS_CACHING", f"DROP TABLE IF EXISTS `ODS_CACHING`.`{table_name}`")
+        log.info("Dropped ODS_CACHING.%s for full-snapshot reload", table_name)
+        return await create_ods_table_native(table_name, columns, primary_keys)
+
+
+    async def create_ods_table_native(
+        table_name: str,
+        columns: list[dict],
+        primary_keys: list[str],
+    ) -> str:
+        """
+        CREATE TABLE IF NOT EXISTS in ODS_CACHING using Doris Merge-on-Write
+        (UNIQUE KEY engine).  Returns the DDL string executed.
+        """
+        if not primary_keys:
+            primary_keys = [columns[0]["name"]] if columns else ["id"]
+
+        pk_set = {k.lower() for k in primary_keys}
+        # Doris UNIQUE KEY requires key columns to appear first in the column list.
+        # Reorder: key columns first (in PK order), then non-key columns.
+        pk_order = {k.lower(): i for i, k in enumerate(primary_keys)}
+        columns = sorted(
+            columns,
+            key=lambda c: (0, pk_order.get(c["name"].lower(), 999)) if c["name"].lower() in pk_set
+                          else (1, 0),
+        )
+        # StarData Doris FE auto-injects `created_at` DATETIME as the second key
+        # column in every UNIQUE KEY table (stardata.io/patch: snap_id-auto-inject).
+        # If a source table also has a user column named `created_at` or `updated_at`,
+        # it collides with the auto-injected column. Rename the user columns to avoid
+        # the conflict; Flink stream-load writes by column name so we also update the
+        # Flink sink DDL via the same name in sql_generator.
+        _STARDATA_RESERVED = {"created_at", "updated_at", "snap_id"}
+        columns = [
+            {**c, "name": f"src_{c['name']}" if c["name"].lower() in _STARDATA_RESERVED
+                          and c["name"].lower() not in pk_set
+                          else c["name"]}
+            for c in columns
+        ]
+        col_lines: list[str] = []
+        for c in columns:
+            name = c["name"]
+            dtype = _map_to_doris_type(c.get("type", "STRING"))
+            null_clause = "" if name.lower() in pk_set else " NULL"
+            col_lines.append(f"  `{name}` {dtype}{null_clause}")
+
+        pk_def = ", ".join(f"`{k}`" for k in primary_keys)
+        ddl = (
+            f"CREATE TABLE IF NOT EXISTS `ODS_CACHING`.`{table_name}` (\n"
+            + ",\n".join(col_lines)
+            + f"\n) ENGINE=OLAP\n"
+            f"UNIQUE KEY({pk_def})\n"
+            f"DISTRIBUTED BY HASH({pk_def}) BUCKETS AUTO\n"
+            f"PROPERTIES (\n"
+            f'  "replication_num" = "1",\n'
+            f'  "enable_unique_key_merge_on_write" = "true"\n'
+            f");"
+        )
+        await ensure_ods_caching()
+        await execute("ODS_CACHING", ddl)
+        log.info("Native Doris table created/verified: ODS_CACHING.%s", table_name)
+        return ddl
+
+
+    async def create_iceberg_table(
+        table_name: str,
+        columns: list[dict],
+        primary_keys: list[str],
+        namespace: str = "ODS_CACHING",
+    ) -> str:
+        """
+        Create a table in the Polaris Iceberg REST catalog via its REST API.
+        (Iceberg tables are created through Polaris, not through Doris MySQL.)
+        Returns the full table identifier: namespace.table_name
+        """
+        if not primary_keys:
+            primary_keys = [columns[0]["name"]] if columns else ["id"]
+
+        fields = []
+        for idx, c in enumerate(columns, start=1):
+            fields.append({
+                "id": idx,
+                "name": c["name"],
+                "required": c["name"].lower() in {k.lower() for k in primary_keys},
+                "type": _map_to_iceberg_type(c.get("type", "STRING")),
+            })
+
+        payload = {
+            "name": table_name,
+            "schema": {
+                "type": "struct",
+                "schema-id": 0,
+                "fields": fields,
+                "identifier-field-ids": list(range(1, len(primary_keys) + 1)),
+            },
+            "partition-spec": {"spec-id": 0, "fields": []},
+            "sort-order": {"order-id": 0, "fields": []},
+            "properties": {
+                "write.format.default": "parquet",
+                "write.target-file-size-bytes": "134217728",
+            },
+            "location": f"{POLARIS_WAREHOUSE}/{namespace}/{table_name}",
+        }
+
+        url = f"{POLARIS_BASE}/api/catalog/v1/{namespace}/tables"
+        log.info("Creating Iceberg table via Polaris REST: %s.%s", namespace, table_name)
+        try:
+            async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+                r = await client.post(url, json=payload,
+                                      headers={"Content-Type": "application/json"})
+            if r.status_code == 409:
+                log.info("Iceberg table %s.%s already exists (409)", namespace, table_name)
+                return f"{namespace}.{table_name}"
+            r.raise_for_status()
+            log.info("Iceberg table created: %s.%s", namespace, table_name)
+            return f"{namespace}.{table_name}"
+        except Exception as exc:
+            log.warning("Polaris table creation failed for %s.%s: %s", namespace, table_name, exc)
+            raise DorisError(f"Polaris table creation failed: {exc}") from exc
+
+
+    # ── Oracle JDBC bulk-load ────────────────────────────────────────────────────
+    # Name of the persistent Doris JDBC catalog that already points at Oracle XEPDB1.
+    # This catalog is pre-provisioned in the cluster (user=CACHE_TESTING, driver confirmed
+    # working) so the bulk-load path reuses it instead of creating a temporary one.
+    # Override via env if the catalog is renamed.
+    ORACLE_DORIS_CATALOG = os.getenv("ORACLE_DORIS_CATALOG", "oracle_cache_testing")
+
+    # Rows per batch when bulk-loading large tables via PK range.
+    # Each batch is a separate INSERT ... SELECT ... WHERE pk BETWEEN lo AND hi,
+    # so a timeout or failure only loses the current batch, not the whole load.
+    BULK_BATCH_SIZE = int(os.getenv("BULK_BATCH_SIZE", "50000"))
+
+
+    async def bulk_load_from_oracle(
+        src_schema: str,
+        src_table:  str,
+        dst_db:     str,
+        dst_table:  str,
+        columns:    list[dict],
+        where_clause: str = "",
+        pk_col: str = "",
+        batch_size: int = 0,
+    ) -> int:
+        """
+        Bulk-copy existing rows from Oracle → Doris in PK-range batches using
+        the pre-provisioned Doris JDBC catalog (oracle_cache_testing).
+
+        When pk_col is resolvable (detected from columns if not given), the load
+        proceeds as:
+            for lo in range(min_pk, max_pk+1, batch_size):
+                INSERT INTO dst SELECT cols FROM catalog.src
+                WHERE pk BETWEEN lo AND lo+batch_size-1 [AND <where_clause>]
+
+        Each batch commits independently — a failure only loses the in-flight
+        batch, not prior batches.  Falls back to a single INSERT if no integer
+        PK can be determined.
+
+        Returns total row count in the destination table after the load completes.
+
+        Used as a one-shot initial load when scan.startup.mode=latest-offset so
+        the Flink CDC job only streams new changes without the SCN=0 bug in
+        flink-cdc-pipeline-connector-oracle-3.7.0.
+        """
+        _batch = batch_size or BULK_BATCH_SIZE
+        col_list = ", ".join(f"`{c['name']}`" for c in columns)
+        src_ref  = f"`{ORACLE_DORIS_CATALOG}`.`{src_schema}`.`{src_table}`"
+        dst_ref  = f"`{dst_db}`.`{dst_table}`"
+
+        # ── Resolve PK column (prefer explicit arg, then first key column, then first col)
+        if not pk_col:
+            pk_col = next(
+                (c["name"] for c in columns if c.get("key")),
+                columns[0]["name"] if columns else "",
+            )
+
+        # ── Only batch on numeric PKs (Oracle NUMBER / INT / BIGINT)
+        _pk_type = next(
+            (c.get("type", "") for c in columns if c["name"] == pk_col), ""
+        ).upper().split("(")[0].strip()
+        _numeric_types = {"NUMBER", "INT", "INTEGER", "BIGINT", "INT4", "INT8", "SMALLINT", "NUMERIC"}
+        use_batching = bool(pk_col and _pk_type in _numeric_types)
+
+        log.info(
+            "bulk_load_from_oracle: %s → %s where=%r pk=%s(%s) batch=%s batching=%s",
+            src_ref, dst_ref, where_clause, pk_col, _pk_type, _batch, use_batching,
+        )
+
+        if not use_batching:
+            # ── Single-shot fallback (non-numeric PK or no PK) ───────────────────
+            base_where = f" WHERE {where_clause}" if where_clause else ""
+            insert_sql = (
+                f"INSERT INTO {dst_ref} ({col_list}) "
+                f"SELECT {col_list} FROM {src_ref}{base_where}"
+            )
+            log.info("Single-shot INSERT (no numeric PK): %s", insert_sql[:300])
+            try:
+                async with _conn(dst_db) as conn:
+                    async with conn.cursor() as cur:
+                        await cur.execute(insert_sql)
+            except aiomysql.Error as exc:
+                log.error("bulk_load_from_oracle (single-shot) failed: %s", exc)
+                raise DorisError(f"Bulk load failed: {exc}") from exc
+        else:
+            # ── Batched load via PK range ─────────────────────────────────────────
+            import asyncio as _asyncio
+
+            # 1. Get PK bounds from Oracle through the JDBC catalog
+            range_where = f" WHERE {where_clause}" if where_clause else ""
+            bounds_sql = (
+                f"SELECT MIN(`{pk_col}`), MAX(`{pk_col}`) "
+                f"FROM {src_ref}{range_where}"
+            )
+            try:
+                async with _conn(dst_db) as conn:
+                    async with conn.cursor() as cur:
+                        await cur.execute(bounds_sql)
+                        bounds = await cur.fetchone()
+            except aiomysql.Error as exc:
+                raise DorisError(f"Bulk load: failed to fetch PK bounds: {exc}") from exc
+
+            if not bounds or bounds[0] is None:
+                log.info("bulk_load_from_oracle: source is empty, nothing to load")
+                return 0
+
+            min_pk, max_pk = int(bounds[0]), int(bounds[1])
+
+            # 2. Resume: skip PKs already in Doris so a re-run is idempotent
+            try:
+                async with _conn(dst_db) as conn:
+                    async with conn.cursor() as cur:
+                        await cur.execute(
+                            f"SELECT MAX(`{pk_col}`) FROM {dst_ref}"
+                        )
+                        already = await cur.fetchone()
+                if already and already[0] is not None:
+                    resume_pk = int(already[0]) + 1
+                    if resume_pk > min_pk:
+                        log.info(
+                            "bulk_load_from_oracle: resuming from pk=%d "
+                            "(skipping already-loaded rows up to %d)",
+                            resume_pk, int(already[0]),
+                        )
+                        min_pk = resume_pk
+            except aiomysql.Error:
+                pass  # table empty or query failed — start from beginning
+
+            if min_pk > max_pk:
+                log.info("bulk_load_from_oracle: destination already up-to-date")
+            else:
+                total_batches = (max_pk - min_pk) // _batch + 1
+                log.info(
+                    "bulk_load_from_oracle: pk range [%d, %d], %d batches of %d",
+                    min_pk, max_pk, total_batches, _batch,
+                )
+
+                # 3. Stream batches with per-batch retry on transient Doris errors
+                _RETRY_DELAYS = (2, 5)   # seconds between attempts
+                loaded_batches = 0
+                lo = min_pk
+                while lo <= max_pk:
+                    hi = lo + _batch - 1
+                    # Compose WHERE: pk range AND optional user filter
+                    batch_where = f"`{pk_col}` BETWEEN {lo} AND {hi}"
+                    if where_clause:
+                        batch_where = f"({where_clause}) AND {batch_where}"
+                    insert_sql = (
+                        f"INSERT INTO {dst_ref} ({col_list}) "
+                        f"SELECT {col_list} FROM {src_ref} "
+                        f"WHERE {batch_where}"
+                    )
+                    last_exc: Exception | None = None
+                    for attempt, delay in enumerate(
+                        [0] + list(_RETRY_DELAYS), start=1
+                    ):
+                        if delay:
+                            log.warning(
+                                "bulk_load_from_oracle: retrying batch %d "
+                                "(pk %d–%d) attempt %d after %ds",
+                                loaded_batches + 1, lo, hi, attempt, delay,
+                            )
+                            await _asyncio.sleep(delay)
+                        try:
+                            async with _conn(dst_db) as conn:
+                                async with conn.cursor() as cur:
+                                    await cur.execute(insert_sql)
+                            last_exc = None
+                            break  # success
+                        except aiomysql.Error as exc:
+                            last_exc = exc
+                            log.warning(
+                                "bulk_load_from_oracle: batch %d attempt %d "
+                                "failed (pk %d–%d): %s",
+                                loaded_batches + 1, attempt, lo, hi, exc,
+                            )
+
+                    if last_exc is not None:
+                        log.error(
+                            "bulk_load_from_oracle: batch %d permanently failed "
+                            "(pk %d–%d) after %d attempts: %s",
+                            loaded_batches + 1, lo, hi,
+                            1 + len(_RETRY_DELAYS), last_exc,
+                        )
+                        raise DorisError(
+                            f"Bulk load failed at batch pk {lo}–{hi}: {last_exc}"
+                        ) from last_exc
+
+                    loaded_batches += 1
+                    if loaded_batches % 10 == 0:
+                        log.info(
+                            "bulk_load_from_oracle: batch %d/%d done (pk %d–%d)",
+                            loaded_batches, total_batches, lo, hi,
+                        )
+                    lo = hi + 1
+
+                log.info(
+                    "bulk_load_from_oracle: all %d batches complete", loaded_batches,
+                )
+
+        # ── Final count ───────────────────────────────────────────────────────────
+        try:
+            async with _conn(dst_db) as conn:
+                async with conn.cursor() as cur:
+                    await cur.execute(f"SELECT COUNT(*) FROM {dst_ref}")
+                    row = await cur.fetchone()
+                    count = int(row[0]) if row else 0
+            log.info("Bulk load complete: %d rows in %s", count, dst_ref)
+            return count
+        except aiomysql.Error as exc:
+            raise DorisError(f"Bulk load count failed: {exc}") from exc
+kind: ConfigMap
+metadata:
+  name: etl-api-doris-client
+  namespace: prod
+---
+apiVersion: v1
+data:
+  flink_client.py: |
+    """
+    Flink SQL Gateway REST client.
+    Service: flinksql-gateway.flink.svc.cluster.local:8083
+    API version: v3 (Flink 1.20 SQL Gateway REST API — sessions at /v3/sessions)
+    """
+    from __future__ import annotations
+
+    import asyncio
+    import logging
+    import os
+    import time
+    from typing import Any
+
+    import httpx
+
+    log = logging.getLogger(__name__)
+
+    FLINK_GATEWAY = os.getenv(
+        "FLINK_GATEWAY_URL",
+        "http://flinksql-gateway.flink.svc.cluster.local:8083",
+    )
+    FLINK_REST = os.getenv(
+        "FLINK_REST_URL",
+        "http://flinksql-gateway.flink.svc.cluster.local:8081",
+    )
+    TIMEOUT = 60.0
+    POLL_INTERVAL = 2.0   # seconds between status polls
+    POLL_MAX = 60         # max poll iterations (120 s)
+
+
+    class FlinkError(Exception):
+        pass
+
+
+    # ─────────────────────────────────────────────────────────────
+    # Session management
+    # ─────────────────────────────────────────────────────────────
+
+    async def open_session(session_name: str = "etl-api", properties: dict | None = None) -> str:
+        """Open a SQL Gateway session, return session_handle."""
+        url = f"{FLINK_GATEWAY}/v3/sessions"
+        payload = {"sessionName": session_name, "properties": properties or {}}
+        async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+            r = await client.post(url, json=payload)
+        r.raise_for_status()
+        data = r.json()
+        sid = data.get("sessionHandle")
+        if not sid:
+            raise FlinkError(f"No sessionHandle in response: {data}")
+        log.info("Flink session opened: %s", sid)
+        return sid
+
+
+    async def close_session(session_handle: str) -> None:
+        """Close a SQL Gateway session."""
+        url = f"{FLINK_GATEWAY}/v3/sessions/{session_handle}"
+        try:
+            async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+                await client.delete(url)
+            log.info("Flink session closed: %s", session_handle)
+        except Exception as exc:
+            log.warning("Failed to close Flink session %s: %s", session_handle, exc)
+
+
+    # ─────────────────────────────────────────────────────────────
+    # Statement execution
+    # ─────────────────────────────────────────────────────────────
+
+    async def execute_statement(session_handle: str, statement: str) -> str:
+        """
+        Submit a SQL statement to an open session.
+        Returns operation_handle.
+        """
+        url = f"{FLINK_GATEWAY}/v3/sessions/{session_handle}/statements"
+        payload = {"statement": statement}
+        async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+            r = await client.post(url, json=payload)
+        r.raise_for_status()
+        data = r.json()
+        op = data.get("operationHandle")
+        if not op:
+            raise FlinkError(f"No operationHandle in response: {data}")
+        log.debug("Flink statement submitted, op=%s", op)
+        return op
+
+
+    async def wait_for_operation(session_handle: str, operation_handle: str) -> str:
+        """
+        Poll operation status until FINISHED, RUNNING, or FAILED.
+        Returns final status string.
+        """
+        url = f"{FLINK_GATEWAY}/v3/sessions/{session_handle}/operations/{operation_handle}/status"
+        for _ in range(POLL_MAX):
+            async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+                r = await client.get(url)
+            r.raise_for_status()
+            status = r.json().get("status", "UNKNOWN")
+            log.debug("Flink op %s status: %s", operation_handle, status)
+            # RUNNING / FINISHED = job is active or DDL completed — stop polling
+            # FAILED / CANCELED / CLOSED = genuine failures
+            # ERROR = SQL Gateway internal error tracking the op — treat like RUNNING
+            #         because the streaming job itself is likely alive in Flink
+            if status in ("FINISHED", "RUNNING", "FAILED", "CANCELED", "CLOSED", "ERROR"):
+                return status
+            await asyncio.sleep(POLL_INTERVAL)
+        return "TIMEOUT"
+
+
+    async def fetch_result(session_handle: str, operation_handle: str) -> dict:
+        """Fetch the first page of results for a finished operation."""
+        url = f"{FLINK_GATEWAY}/v3/sessions/{session_handle}/operations/{operation_handle}/result/0"
+        async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+            r = await client.get(url)
+        r.raise_for_status()
+        return r.json()
+
+
+    async def execute_ddl(session_handle: str, statement: str) -> None:
+        """Execute a DDL statement (CREATE TABLE, SET, etc.) and wait for FINISHED."""
+        op = await execute_statement(session_handle, statement)
+        status = await wait_for_operation(session_handle, op)
+        if status not in ("FINISHED", "RUNNING"):
+            raise FlinkError(f"DDL failed with status {status}: {statement[:200]}")
+
+
+    async def submit_insert(
+        session_handle: str,
+        statement: str,
+        submit_time_ms: int | None = None,
+        seen_job_ids: set[str] | None = None,
+    ) -> tuple[str, str]:
+        """
+        Submit an INSERT INTO ... SELECT streaming job.
+        Returns (operation_handle, flink_job_id).
+
+        The Flink SQL Gateway returns NOT_READY immediately for a streaming INSERT
+        (the job is RUNNING but the result page hasn't materialised yet).
+        We poll nextResultUri until the result is PAYLOAD or we time out.
+
+        submit_time_ms: epoch-milliseconds recorded just before submission.  The REST
+        fallback filters to jobs that started after this timestamp so it cannot
+        accidentally pick an older job from a previous session.
+
+        seen_job_ids: set of job IDs already captured in this pipeline submission.
+        The REST fallback excludes these so a fast second INSERT cannot re-match
+        the first INSERT's job ID.
+        """
+        if submit_time_ms is None:
+            submit_time_ms = int(time.time() * 1000)
+        op = await execute_statement(session_handle, statement)
+        status = await wait_for_operation(session_handle, op)
+        # "ERROR" from the SQL Gateway op tracker does NOT mean the Flink job failed —
+        # it means the gateway itself had an error tracking the operation result.
+        # The streaming INSERT job is likely RUNNING in Flink. Only raise on "FAILED".
+        if status == "FAILED":
+            raise FlinkError(f"INSERT job failed. op={op}")
+
+        # Poll result pages until we get a PAYLOAD (job ID row) or time out.
+        # The SQL Gateway frequently returns 500 on result/0 for streaming INSERTs —
+        # in that case skip straight to the REST fallback below.
+        next_token = 0
+        for _ in range(POLL_MAX):
+            url = (
+                f"{FLINK_GATEWAY}/v3/sessions/{session_handle}"
+                f"/operations/{op}/result/{next_token}?rowFormat=JSON"
+            )
+            try:
+                async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+                    r = await client.get(url)
+                if r.status_code >= 500:
+                    log.debug("SQL Gateway result endpoint returned %s — using REST fallback", r.status_code)
+                    break   # jump to REST fallback
+                r.raise_for_status()
+                result = r.json()
+            except Exception as exc:
+                log.debug("Result poll error (will use REST fallback): %s", exc)
+                break
+
+            result_type = result.get("resultType", "")
+            if result_type == "PAYLOAD":
+                job_id = _extract_job_id(result)
+                log.info("Flink job submitted: job_id=%s op=%s", job_id, op)
+                return op, job_id
+            if result_type == "EOS":
+                break
+
+            # NOT_READY — advance token from nextResultUri if present
+            next_uri = result.get("nextResultUri", "")
+            if next_uri:
+                try:
+                    next_token = int(next_uri.split("/result/")[1].split("?")[0])
+                except (IndexError, ValueError):
+                    next_token = 0
+            await asyncio.sleep(POLL_INTERVAL)
+
+        # Try the REST API /jobs/overview as a last-resort fallback to get the job ID
+        # (the SQL Gateway sometimes can't serve result/0 for a streaming INSERT op)
+        # CDC connectors (Oracle, PG, Mongo) can take 5–8 s to initialise before the
+        # job appears in /jobs/overview — retry the REST fallback several times.
+        #
+        # Matching strategy (in priority order):
+        #   A) Job name contains the sink table name from the INSERT statement
+        #      (most precise — avoids matching a concurrent job on the same source)
+        #   B) start-time >= submit_time_ms (strict, no lookback) AND not already seen
+        _seen = seen_job_ids or set()
+        # Extract sink table name from INSERT INTO `sink_xxx` or INSERT INTO sink_xxx
+        import re as _re
+        _sink_match = _re.search(r'INSERT\s+INTO\s+[`"]?(\w+)[`"]?', statement, _re.IGNORECASE)
+        _sink_name = _sink_match.group(1).lower() if _sink_match else ""
+
+        for _attempt in range(5):
+            await asyncio.sleep(3)   # 3 s per attempt → up to 15 s total
+            try:
+                jobs = await list_jobs()
+                active = [
+                    j for j in jobs
+                    if j.get("state") in ("RUNNING", "CREATED", "INITIALIZING")
+                    and j.get("jid", "") not in _seen
+                ]
+
+                # Strategy A: match by sink table name in job name (most precise)
+                if _sink_name:
+                    by_name = [j for j in active if _sink_name in j.get("name", "").lower()]
+                    if by_name:
+                        by_name.sort(key=lambda j: j.get("start-time", 0), reverse=True)
+                        jid = by_name[0].get("jid", "unknown")
+                        log.info(
+                            "Flink job ID from REST fallback attempt %d (name match '%s'): %s op=%s",
+                            _attempt + 1, _sink_name, jid, op,
+                        )
+                        return op, jid
+
+                # Strategy B: start-time filter (strict — no lookback window)
+                by_time = [j for j in active if j.get("start-time", 0) >= submit_time_ms]
+                if by_time:
+                    by_time.sort(key=lambda j: j.get("start-time", 0), reverse=True)
+                    jid = by_time[0].get("jid", "unknown")
+                    log.info(
+                        "Flink job ID from REST fallback attempt %d (start-time filter): %s op=%s",
+                        _attempt + 1, jid, op,
+                    )
+                    return op, jid
+
+                log.debug("REST fallback attempt %d: no matching jobs yet, retrying…", _attempt + 1)
+            except Exception as exc:
+                log.warning("REST fallback attempt %d failed: %s", _attempt + 1, exc)
+
+        log.warning("Could not extract job ID for op=%s after 5 attempts — returning 'unknown'", op)
+        return op, "unknown"
+
+
+    def _extract_job_id(result: dict) -> str:
+        """
+        Extract the Flink job ID from a SQL Gateway PAYLOAD result.
+
+        The SQL Gateway v3 result format for INSERT is:
+          { "resultType": "PAYLOAD",
+            "results": {
+              "columns": [{"name": "job id", "logicalType": {...}}],
+              "data": [{"kind": "INSERT", "fields": ["<32-char-hex-job-id>"]}]
+            }
+          }
+        """
+        # v3 format
+        results = result.get("results") or {}
+        columns = results.get("columns") or []
+        rows    = results.get("data") or []
+
+        # Also handle older "data" top-level key
+        if not rows:
+            rows    = result.get("data", {}).get("data") or []
+            columns = result.get("data", {}).get("columns") or []
+
+        # Find the column named "job id" (case-insensitive)
+        col_names = [c.get("name", "").lower() for c in columns]
+        for col_idx, name in enumerate(col_names):
+            if "job" in name:
+                for row in rows:
+                    fields = row.get("fields") or []
+                    if col_idx < len(fields) and fields[col_idx]:
+                        return str(fields[col_idx])
+
+        # Fallback: scan all fields for a 32-char hex string (Flink job ID format)
+        import re
+        _hex32 = re.compile(r'^[0-9a-f]{32}$', re.IGNORECASE)
+        for row in rows:
+            for f in (row.get("fields") or []):
+                if f and _hex32.match(str(f)):
+                    return str(f)
+
+        return "unknown"
+
+
+    # ─────────────────────────────────────────────────────────────
+    # Job management (Flink REST API v1)
+    # ─────────────────────────────────────────────────────────────
+
+    async def get_job_status(job_id: str) -> dict[str, Any]:
+        """
+        Get live Flink job status from the REST API.
+        Returns {"state": str, "name": str, "start-time": int, ...}
+
+        A 404 means Flink has no record of this job ID — the cluster was
+        restarted or the job was purged.  We return state="NOT_FOUND" so
+        callers can distinguish "cluster unreachable" (UNKNOWN) from
+        "job definitively gone" (NOT_FOUND) and act accordingly.
+        """
+        url = f"{FLINK_REST}/jobs/{job_id}"
+        try:
+            async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+                r = await client.get(url)
+            if r.status_code == 404:
+                log.warning("get_job_status %s: 404 — job not found in Flink", job_id)
+                return {"state": "NOT_FOUND", "jid": job_id}
+            r.raise_for_status()
+            return r.json()
+        except Exception as exc:
+            log.warning("get_job_status %s failed: %s", job_id, exc)
+            return {"state": "UNKNOWN", "jid": job_id}
+
+
+    async def get_job_metrics(job_id: str) -> dict[str, Any]:
+        """
+        Get throughput/checkpoint metrics for a running job.
+        Returns {"records_per_second": float, "checkpoints": int, "lag_ms": int}
+
+        Flink's metrics endpoint returns HTTP 200 with an empty list even for
+        unknown/dead job IDs — this makes a dead job look "running but idle".
+        We first verify the job exists (get_job_status) and return empty dict
+        if the job is NOT_FOUND or in a terminal state.
+        """
+        # Guard: don't pretend metrics are valid if the job is dead
+        status = await get_job_status(job_id)
+        if status.get("state") in ("NOT_FOUND", "FAILED", "CANCELED", "FINISHED"):
+            return {}
+
+        metric_keys = (
+            "numRecordsOutPerSecond,"
+            "numBytesOutPerSecond,"
+            "lastCheckpointSize,"
+            "lastCheckpointDuration"
+        )
+        url = f"{FLINK_REST}/jobs/{job_id}/metrics?get={metric_keys}"
+        try:
+            async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+                r = await client.get(url)
+            r.raise_for_status()
+            raw = r.json()
+            metrics: dict[str, Any] = {}
+            for m in raw:
+                metrics[m.get("id", "")] = m.get("value", 0)
+            return {
+                "records_per_second": float(metrics.get("numRecordsOutPerSecond", 0)),
+                "bytes_per_second": float(metrics.get("numBytesOutPerSecond", 0)),
+                "last_checkpoint_size": int(metrics.get("lastCheckpointSize", 0)),
+                "last_checkpoint_duration_ms": int(metrics.get("lastCheckpointDuration", 0)),
+            }
+        except Exception as exc:
+            log.warning("get_job_metrics %s failed: %s", job_id, exc)
+            return {}
+
+
+    async def get_job_checkpoints(job_id: str) -> list[dict]:
+        """Return recent checkpoint history for a job."""
+        url = f"{FLINK_REST}/jobs/{job_id}/checkpoints"
+        try:
+            async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+                r = await client.get(url)
+            r.raise_for_status()
+            data = r.json()
+            history = data.get("history") or []
+            return [
+                {
+                    "id": c.get("id"),
+                    "status": c.get("status"),
+                    "duration_ms": c.get("duration"),
+                    "trigger_timestamp": c.get("trigger_timestamp"),
+                    "num_subtasks": c.get("num_subtasks"),
+                }
+                for c in history[-10:]  # last 10
+            ]
+        except Exception as exc:
+            log.warning("get_job_checkpoints %s failed: %s", job_id, exc)
+            return []
+
+
+    async def cancel_job(job_id: str) -> None:
+        """Cancel a running Flink job (no savepoint)."""
+        url = f"{FLINK_REST}/jobs/{job_id}?mode=cancel"
+        try:
+            async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+                r = await client.patch(url)
+            r.raise_for_status()
+            log.info("Flink job cancelled: %s", job_id)
+        except Exception as exc:
+            log.warning("cancel_job %s failed: %s", job_id, exc)
+            raise FlinkError(f"Cancel failed: {exc}") from exc
+
+
+    async def stop_with_savepoint(
+        job_id: str,
+        savepoint_dir: str = "/opt/flink/savepoints",
+        drain: bool = False,
+    ) -> str:
+        """
+        Stop a running Flink job with a savepoint (STOP WITH SAVEPOINT).
+
+        drain=True adds "drain": true to the payload which instructs the source
+        operators to flush their internal state (open windows, timers) and emit
+        all pending records before shutting down.  Every record from the source
+        will reach the Doris sink before the job exits.  Use this before a schema
+        change or when you need a clean cutover.
+
+        Returns the savepoint path on success, or raises FlinkError.
+        The stop+savepoint is triggered via the REST API and polled until complete.
+        Savepoint dir must be reachable from the JobManager — the JM PVC is at /opt/flink/ha.
+        """
+        trigger_url = f"{FLINK_REST}/jobs/{job_id}/savepoints"
+        payload: dict = {
+            "cancel-job": True,
+            "target-directory": savepoint_dir,
+        }
+        if drain:
+            # Flink REST API 1.17+: "drain": true flushes all data before stopping.
+            payload["drain"] = True
+        try:
+            async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+                r = await client.post(trigger_url, json=payload)
+            r.raise_for_status()
+            trigger_id = r.json().get("request-id")
+            if not trigger_id:
+                raise FlinkError(f"No request-id in savepoint trigger response: {r.json()}")
+            log.info("Savepoint triggered for job %s, request_id=%s", job_id, trigger_id)
+        except Exception as exc:
+            log.warning("stop_with_savepoint trigger failed for %s: %s", job_id, exc)
+            raise FlinkError(f"Savepoint trigger failed: {exc}") from exc
+
+        # Poll until savepoint completes or fails
+        poll_url = f"{FLINK_REST}/jobs/{job_id}/savepoints/{trigger_id}"
+        for _ in range(POLL_MAX):
+            await asyncio.sleep(POLL_INTERVAL)
+            try:
+                async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+                    r = await client.get(poll_url)
+                r.raise_for_status()
+                data = r.json()
+                status = (data.get("status") or {}).get("id", "IN_PROGRESS")
+                if status == "COMPLETED":
+                    sp_path = (data.get("operation") or {}).get("location", "")
+                    log.info("Savepoint completed: %s", sp_path)
+                    return sp_path
+                if status == "FAILED":
+                    reason = (data.get("operation") or {}).get("failure-cause", {}).get("class", "unknown")
+                    raise FlinkError(f"Savepoint FAILED: {reason}")
+            except FlinkError:
+                raise
+            except Exception as exc:
+                log.debug("Polling savepoint status: %s", exc)
+
+        raise FlinkError(f"Savepoint did not complete within {POLL_MAX * POLL_INTERVAL}s")
+
+
+    async def list_jobs() -> list[dict]:
+        """List all Flink jobs from REST API."""
+        url = f"{FLINK_REST}/jobs/overview"
+        try:
+            async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+                r = await client.get(url)
+            r.raise_for_status()
+            return r.json().get("jobs", [])
+        except Exception as exc:
+            log.warning("list_jobs failed: %s", exc)
+            return []
+
+
+    async def get_job_vertices(job_id: str) -> list[dict]:
+        """
+        Return per-vertex (operator) busy-time metrics for a running job.
+        Calls GET /jobs/{jid}/vertices and for each vertex fetches its
+        busyTimeMsPerSecond metric from /jobs/{jid}/vertices/{vid}/metrics.
+
+        Returns a list of:
+          {"id": str, "name": str, "busy_pct": float, "records_in": int, "records_out": int}
+
+        busy_pct is derived from busyTimeMsPerSecond / 10 (the metric is ms per second,
+        so dividing by 10 converts it to a percentage).
+        """
+        vertices_url = f"{FLINK_REST}/jobs/{job_id}/vertices"
+        try:
+            async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+                r = await client.get(vertices_url)
+            r.raise_for_status()
+            raw_vertices = r.json().get("vertices", [])
+        except Exception as exc:
+            log.warning("get_job_vertices %s failed: %s", job_id, exc)
+            return []
+
+        result: list[dict] = []
+        for v in raw_vertices:
+            vid = v.get("id", "")
+            vname = v.get("name", vid)
+            busy_pct = 0.0
+            records_in = 0
+            records_out = 0
+            if vid:
+                try:
+                    metric_keys = "busyTimeMsPerSecond,numRecordsIn,numRecordsOut"
+                    murl = f"{FLINK_REST}/jobs/{job_id}/vertices/{vid}/metrics?get={metric_keys}"
+                    async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+                        mr = await client.get(murl)
+                    mr.raise_for_status()
+                    for m in mr.json():
+                        mid = m.get("id", "")
+                        val = m.get("value", 0)
+                        try:
+                            fval = float(val)
+                        except (TypeError, ValueError):
+                            fval = 0.0
+                        if mid == "busyTimeMsPerSecond":
+                            # ms of busy time per second → percentage
+                            busy_pct = round(min(100.0, fval / 10.0), 1)
+                        elif mid == "numRecordsIn":
+                            records_in = int(fval)
+                        elif mid == "numRecordsOut":
+                            records_out = int(fval)
+                except Exception as exc:
+                    log.debug("get_job_vertices metrics for %s/%s failed: %s", job_id, vid, exc)
+            result.append({
+                "id": vid,
+                "name": vname,
+                "busy_pct": busy_pct,
+                "records_in": records_in,
+                "records_out": records_out,
+            })
+        return result
+
+
+
+    async def get_job_exceptions(job_id: str) -> list[dict]:
+        """
+        Return the exception history for a Flink job.
+        Calls GET /jobs/{jid}/exceptions?maxExceptions=20.
+        Returns a list of {exception, task, location, timestamp} dicts.
+        """
+        url = f"{FLINK_REST}/jobs/{job_id}/exceptions?maxExceptions=20"
+        try:
+            async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+                r = await client.get(url)
+            r.raise_for_status()
+            data = r.json()
+            all_exc: list[dict] = []
+            # Root exception
+            root = data.get("root-exception")
+            if root:
+                all_exc.append({
+                    "exception": root,
+                    "task": "root",
+                    "location": "",
+                    "timestamp": data.get("timestamp", 0),
+                })
+            # All exceptions list
+            for exc in (data.get("all-exceptions") or []):
+                all_exc.append({
+                    "exception": exc.get("exception", ""),
+                    "task": exc.get("task", ""),
+                    "location": exc.get("location", ""),
+                    "timestamp": exc.get("timestamp", 0),
+                })
+            return all_exc
+        except Exception as exc:
+            log.warning("get_job_exceptions %s failed: %s", job_id, exc)
+            return []
+
+
+    async def get_taskmanager_logs(job_id: str, max_lines: int = 200) -> list[dict]:
+        """
+        Return recent log lines from all TaskManagers for the given job.
+
+        Strategy:
+          1. GET /jobs/{jid}/vertices to get task vertex IDs
+          2. GET /taskmanagers to list all TM IDs
+          3. GET /taskmanagers/{tmid}/logs (plain text) for each TM — returns last
+             max_lines lines parsed into {ts, level, logger, msg, tm_id} entries.
+
+        Falls back to [] if the cluster is unreachable or returns no data.
+        """
+        # 1. List all task manager IDs
+        try:
+            async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+                r = await client.get(f"{FLINK_REST}/taskmanagers")
+            r.raise_for_status()
+            tm_ids = [tm["id"] for tm in (r.json().get("taskmanagers") or [])]
+        except Exception as exc:
+            log.warning("get_taskmanager_logs: list TMs failed: %s", exc)
+            return []
+
+        result: list[dict] = []
+        for tm_id in tm_ids[:3]:  # cap at 3 TMs
+            try:
+                async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+                    r = await client.get(f"{FLINK_REST}/taskmanagers/{tm_id}/log")
+                r.raise_for_status()
+                # Response is plain text — last N lines
+                raw_lines = r.text.splitlines()[-max_lines:]
+                for line in raw_lines:
+                    result.append({
+                        "tm_id": tm_id,
+                        "raw": line,
+                    })
+            except Exception as exc:
+                log.debug("get_taskmanager_logs: TM %s failed: %s", tm_id, exc)
+
+        return result
+
+
+    async def get_job_logs(job_id: str, max_lines: int = 300) -> list[dict]:
+        """
+        Return recent Flink JobManager log lines relevant to the given job.
+        Calls GET /jobmanager/logs (plain text), filters to lines containing job_id,
+        and returns them as {ts, level, logger, msg} dicts.
+
+        Falls back to [] if logs are unavailable (e.g. on managed clusters).
+        """
+        url = f"{FLINK_REST}/jobmanager/log"
+        try:
+            async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+                r = await client.get(url)
+            r.raise_for_status()
+            raw_lines = r.text.splitlines()
+            # Filter to lines mentioning the job_id; also include ERROR/Exception lines for context
+            job_short = job_id[:8]  # Flink logs use short IDs
+            relevant = [l for l in raw_lines if job_short in l or "Exception" in l or " ERROR " in l]
+            # Return last max_lines
+            import re as _re
+            # Flink log format:
+            # "2026-12-04 04:49:00,123 INFO  org.apache.flink.Foo     [] - message"
+            # The [] is an MDC context placeholder (may be empty or contain thread names).
+            _flink_re = _re.compile(
+                r'^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d+)\s+'   # ts
+                r'(TRACE|DEBUG|INFO|WARN|WARNING|ERROR|FATAL)\s+'     # level
+                r'(\S+)'                                               # logger class
+                r'(?:\s+\[.*?\])?\s+-\s+'                             # optional [MDC] - separator
+                r'(.*)'                                                # msg
+            )
+            out: list[dict] = []
+            for line in relevant[-max_lines:]:
+                m = _flink_re.match(line)
+                if m:
+                    # Shorten logger to last two segments for readability
+                    full_logger = m.group(3)
+                    short_logger = ".".join(full_logger.split(".")[-2:]) if "." in full_logger else full_logger
+                    out.append({"ts": m.group(1), "level": m.group(2), "logger": short_logger, "msg": m.group(4)})
+                else:
+                    # Continuation line or non-standard — emit as INFO with raw content
+                    out.append({"ts": "", "level": "INFO", "logger": "flink", "msg": line.strip()})
+            return out
+        except Exception as exc:
+            log.warning("get_job_logs %s failed: %s", job_id, exc)
+            return []
+
+
+    # ─────────────────────────────────────────────────────────────
+    # High-level pipeline submission
+    # ─────────────────────────────────────────────────────────────
+
+    async def submit_sql_pipeline(
+        statements: list[str],
+        savepoint_path: str | None = None,
+        job_name: str = "etl-api",
+    ) -> tuple[str, list[str]]:
+        """
+        Open a session, execute all DDL statements, submit all INSERT statements.
+        Does NOT close the session on success — the session must stay open for the
+        lifetime of the streaming jobs inside it.
+        Returns (session_handle, job_ids).
+        On failure the session is closed and the exception is re-raised.
+
+        savepoint_path: when set, inject SET 'execution.savepoint.path' before INSERT
+        statements so Flink restores state from that savepoint instead of starting fresh.
+
+        Job ID matching strategy (REST fallback):
+        1. start-time >= submit_time_ms (strict — no lookback buffer)
+        2. jid not already seen by a previous INSERT in this pipeline
+        3. job name contains the sink table name extracted from the INSERT statement
+        If (3) finds a match it is preferred; otherwise fall back to (1)+(2).
+        """
+        sid = await open_session(
+            session_name=job_name,
+            properties={
+                # Enable checkpointing — without this the interval is Long.MAX_VALUE
+                # and the Doris stream-load sink never commits rows to storage.
+                # 5s interval = rows visible in Doris within ~5 seconds of arrival.
+                "execution.checkpointing.interval": "5s",
+                "execution.checkpointing.mode": "AT_LEAST_ONCE",
+            },
+        )
+        job_ids: list[str] = []
+        try:
+            def _is_insert(stmt: str) -> bool:
+                # Strip leading SQL line comments (-- ...) before classifying.
+                # e.g. "-- Deduplication using ROW_NUMBER\nINSERT INTO ..." must be INSERT.
+                stripped = "\n".join(
+                    line for line in stmt.splitlines() if not line.strip().startswith("--")
+                ).strip()
+                return stripped.upper().startswith("INSERT")
+
+            ddl_stmts = [s for s in statements if not _is_insert(s)]
+            insert_stmts = [s for s in statements if _is_insert(s)]
+
+            log.info("submit_sql_pipeline: session=%s ddl=%d insert=%d", sid, len(ddl_stmts), len(insert_stmts))
+
+            # Execute all DDL first
+            for i, ddl in enumerate(ddl_stmts, 1):
+                log.info("DDL [%d/%d]: %s", i, len(ddl_stmts), ddl[:200])
+                await execute_ddl(sid, ddl)
+                log.info("DDL [%d/%d] OK", i, len(ddl_stmts))
+
+            # Restore from savepoint if provided
+            if savepoint_path:
+                sp_stmt = f"SET 'execution.savepoint.path' = '{savepoint_path}';"
+                log.info("Restoring from savepoint: %s", savepoint_path)
+                await execute_ddl(sid, sp_stmt)
+
+            # Submit all INSERT jobs.
+            # Record t_submit immediately before each INSERT so the REST fallback
+            # only matches jobs that started after *this specific* submission —
+            # avoids the previous INSERT's job being re-matched for the next one.
+            # Pass seen_job_ids so the REST fallback also excludes IDs already
+            # captured by earlier INSERTs in this same pipeline (dedup fix).
+            seen_job_ids: set[str] = set()
+            for i, ins in enumerate(insert_stmts, 1):
+                t_submit = int(time.time() * 1000)
+                log.info("INSERT [%d/%d] submitting: %s", i, len(insert_stmts), ins[:200])
+                _, job_id = await submit_insert(sid, ins, submit_time_ms=t_submit, seen_job_ids=seen_job_ids)
+                log.info("INSERT [%d/%d] submitted: flink_job_id=%s", i, len(insert_stmts), job_id)
+                job_ids.append(job_id)
+                if job_id and job_id != "unknown":
+                    seen_job_ids.add(job_id)
+        except Exception:
+            await close_session(sid)
+            raise
+
+        return sid, job_ids
+kind: ConfigMap
+metadata:
+  name: etl-api-flink-client
+  namespace: prod
+---
+apiVersion: v1
+data:
+  github_client.py: |
+    """
+    GitHub PR client — creates a branch, commits pipeline files, opens a PR.
+
+    Repo  : johnmillermca/stardatadblabs
+    Branch: etl/<job_name>-<timestamp>
+    Files committed:
+      pipelines/<job_name>.json        — canvas definition
+      flink/sql/<job_name>.sql         — generated Flink SQL
+      deploy/<job_name>.yaml           — FlinkDeployment manifest
+    """
+    from __future__ import annotations
+
+    import base64
+    import json
+    import logging
+    import os
+    from datetime import datetime
+
+    import httpx
+
+    log = logging.getLogger(__name__)
+
+    GITHUB_API         = "https://api.github.com"
+    GITHUB_REPO        = os.getenv("GITHUB_REPO",         "johnmillermca/stardatadblabs")
+    GITHUB_TOKEN       = os.getenv("GITHUB_TOKEN",        "")
+    GITHUB_BASE_BRANCH = os.getenv("GITHUB_BASE_BRANCH",  "main")
+
+    # Comma-separated list of GitHub logins (users) to request as reviewers.
+    # e.g. GITHUB_ETL_REVIEWER_USERS="john.miller,alice.chen"
+    _REVIEWER_USERS_ENV = os.getenv("GITHUB_ETL_REVIEWER_USERS", "")
+
+    # Comma-separated list of GitHub team slugs to request as team reviewers.
+    # e.g. GITHUB_ETL_REVIEWER_TEAMS="platform-etl-admins,data-engineering"
+    _REVIEWER_TEAMS_ENV = os.getenv("GITHUB_ETL_REVIEWER_TEAMS", "")
+
+
+    def get_reviewer_config() -> dict:
+        """
+        Return the parsed reviewer lists from env vars.
+        Used by the /reviewers API endpoint so the UI always reflects the same
+        source of truth that github_client uses when creating PRs.
+        """
+        users = [u.strip() for u in _REVIEWER_USERS_ENV.split(",") if u.strip()]
+        teams = [t.strip() for t in _REVIEWER_TEAMS_ENV.split(",") if t.strip()]
+        return {"users": users, "teams": teams}
+
+
+    def _resolve_reviewer(reviewer: str, config: dict) -> tuple[list[str], list[str]]:
+        """
+        Given the single reviewer string chosen in the UI, return (users, teams)
+        lists to pass to the GitHub PR review-request API.
+
+        Rules:
+        - If the value matches a known team slug → put it in teams only.
+        - Otherwise treat it as a user login → put it in users only.
+        - In both cases also include any extra users/teams from env config that
+          are NOT the chosen one (they always get added).
+        """
+        teams_cfg  = config["teams"]
+        users_cfg  = config["users"]
+
+        if reviewer in teams_cfg:
+            teams = [reviewer] + [t for t in teams_cfg if t != reviewer]
+            users = list(users_cfg)
+        else:
+            users = [reviewer] + [u for u in users_cfg if u != reviewer]
+            teams = list(teams_cfg)
+
+        return users, teams
+
+
+    def _headers() -> dict:
+        return {
+            "Authorization": f"Bearer {GITHUB_TOKEN}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+        }
+
+
+    def _b64(content: str) -> str:
+        return base64.b64encode(content.encode()).decode()
+
+
+    def _flink_deployment_yaml(job_name: str, sql: str) -> str:
+        safe = job_name.lower().replace("_", "-")
+        return f"""apiVersion: flink.apache.org/v1beta1
+    kind: FlinkDeployment
+    metadata:
+      name: {safe}
+      namespace: flink
+      labels:
+        app: etl-studio
+        pipeline: {safe}
+    spec:
+      image: flink:1.19-scala_2.12
+      flinkVersion: v1_19
+      flinkConfiguration:
+        taskmanager.numberOfTaskSlots: "2"
+        execution.checkpointing.interval: 30s
+        state.backend: rocksdb
+        state.checkpoints.dir: s3://xdatatoiceberg1/checkpoints/{safe}
+        high-availability: kubernetes
+        high-availability.storageDir: s3://xdatatoiceberg1/ha/{safe}
+      serviceAccount: flink
+      jobManager:
+        resource:
+          memory: "1024m"
+          cpu: 0.5
+      taskManager:
+        resource:
+          memory: "1024m"
+          cpu: 0.5
+      job:
+        jarURI: local:///opt/flink/lib/flink-sql-runner.jar
+        entryClass: org.apache.flink.table.gateway.rest.SqlGatewayEndpoint
+        args: []
+        parallelism: 1
+        upgradeMode: stateless
+    ---
+    # Generated Flink SQL embedded as ConfigMap
+    apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: {safe}-sql
+      namespace: flink
+    data:
+      pipeline.sql: |
+    {chr(10).join("    " + line for line in sql.splitlines())}
+    """
+
+
+    async def create_pipeline_pr(
+        job_name: str,
+        reviewer: str,
+        nodes: list,
+        edges: list,
+        generated_sql: str,
+        note: str = "",
+    ) -> dict:
+        """
+        Create a GitHub PR with the pipeline files.
+        Returns {"pr_url": str, "branch": str, "pr_number": int}
+        """
+        if not GITHUB_TOKEN:
+            raise ValueError("GITHUB_TOKEN env var not set")
+
+        ts = datetime.utcnow().strftime("%Y%m%d-%H%M%S")
+        branch = f"etl/{job_name.lower().replace('_','-')}-{ts}"
+        safe_name = job_name.lower().replace(" ", "_")
+
+        # Files to commit
+        files = {
+            f"pipelines/{safe_name}.json": json.dumps({
+                "name": job_name,
+                "nodes": nodes,
+                "edges": edges,
+                "submitted_at": ts,
+                "reviewer": reviewer,
+            }, indent=2),
+            f"flink/sql/{safe_name}.sql": generated_sql,
+            f"deploy/{safe_name.replace('_','-')}.yaml": _flink_deployment_yaml(job_name, generated_sql),
+        }
+
+        async with httpx.AsyncClient(timeout=30) as client:
+
+            # 1. Get base branch SHA
+            r = await client.get(
+                f"{GITHUB_API}/repos/{GITHUB_REPO}/git/ref/heads/{GITHUB_BASE_BRANCH}",
+                headers=_headers(),
+            )
+            r.raise_for_status()
+            base_sha = r.json()["object"]["sha"]
+            log.info("Base branch %s SHA: %s", GITHUB_BASE_BRANCH, base_sha)
+
+            # 2. Create new branch
+            r = await client.post(
+                f"{GITHUB_API}/repos/{GITHUB_REPO}/git/refs",
+                headers=_headers(),
+                json={"ref": f"refs/heads/{branch}", "sha": base_sha},
+            )
+            r.raise_for_status()
+            log.info("Created branch: %s", branch)
+
+            # 3. Commit each file
+            for path, content in files.items():
+                # Check if file exists (to get its SHA for update)
+                existing_sha = None
+                check = await client.get(
+                    f"{GITHUB_API}/repos/{GITHUB_REPO}/contents/{path}",
+                    headers=_headers(),
+                    params={"ref": branch},
+                )
+                if check.status_code == 200:
+                    existing_sha = check.json().get("sha")
+
+                payload: dict = {
+                    "message": f"etl: add {path} for pipeline {job_name}",
+                    "content": _b64(content),
+                    "branch": branch,
+                }
+                if existing_sha:
+                    payload["sha"] = existing_sha
+
+                r = await client.put(
+                    f"{GITHUB_API}/repos/{GITHUB_REPO}/contents/{path}",
+                    headers=_headers(),
+                    json=payload,
+                )
+                r.raise_for_status()
+                log.info("Committed: %s", path)
+
+            # 4. Open PR
+            cfg = get_reviewer_config()
+            req_users, req_teams = _resolve_reviewer(reviewer, cfg)
+
+            reviewer_label = reviewer
+            pr_body = (
+                f"## Flink ETL Pipeline: `{job_name}`\n\n"
+                f"{note or 'Auto-generated by StarData ETL Studio.'}\n\n"
+                f"**Reviewer:** {reviewer_label}\n"
+                f"**Submitted:** {ts} UTC\n"
+                f"**Blocks:** {len(nodes)}  **Connections:** {len(edges)}\n\n"
+                f"### Files\n"
+                f"- `pipelines/{safe_name}.json` — canvas definition\n"
+                f"- `flink/sql/{safe_name}.sql` — generated Flink SQL\n"
+                f"- `deploy/{safe_name.replace('_','-')}.yaml` — FlinkDeployment YAML\n\n"
+                f"### Next steps\n"
+                f"1. Review the SQL and FlinkDeployment YAML\n"
+                f"2. Approve and merge → ArgoCD deploys the job to the `flink` namespace\n"
+                f"3. Data flows to `ODS_CACHING.{safe_name}`\n"
+            )
+            r = await client.post(
+                f"{GITHUB_API}/repos/{GITHUB_REPO}/pulls",
+                headers=_headers(),
+                json={
+                    "title": f"etl: {job_name} pipeline",
+                    "body": pr_body,
+                    "head": branch,
+                    "base": GITHUB_BASE_BRANCH,
+                    "draft": False,
+                },
+            )
+            r.raise_for_status()
+            pr = r.json()
+            pr_number = pr["number"]
+            log.info("PR #%s created: %s", pr_number, pr["html_url"])
+
+            # 5. Request reviewers — this is what actually notifies them and
+            #    gates the PR on their approval, unlike just mentioning them in the body.
+            if req_users or req_teams:
+                rr_payload: dict = {}
+                if req_users:
+                    rr_payload["reviewers"] = req_users
+                if req_teams:
+                    rr_payload["team_reviewers"] = req_teams
+                rr = await client.post(
+                    f"{GITHUB_API}/repos/{GITHUB_REPO}/pulls/{pr_number}/requested_reviewers",
+                    headers=_headers(),
+                    json=rr_payload,
+                )
+                if rr.status_code not in (200, 201):
+                    # Non-fatal: PR exists, reviewer assignment just failed (e.g. user not
+                    # a collaborator, or team not in org).  Log and continue.
+                    log.warning(
+                        "Could not assign reviewers to PR #%s (HTTP %s): %s",
+                        pr_number, rr.status_code, rr.text,
+                    )
+                else:
+                    log.info(
+                        "PR #%s reviewers assigned — users=%s teams=%s",
+                        pr_number, req_users, req_teams,
+                    )
+
+            return {
+                "pr_url":    pr["html_url"],
+                "pr_number": pr_number,
+                "branch":    branch,
+            }
+kind: ConfigMap
+metadata:
+  name: etl-api-github-client
+  namespace: prod
