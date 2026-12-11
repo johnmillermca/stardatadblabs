@@ -205,30 +205,129 @@ async def delete_connection(
 
 # ── Test connectivity ─────────────────────────────────────────────────────────
 
+def _build_catalog_ddl(conn: SourceConnection, catalog_name: str) -> str:
+    """Build a Doris CREATE CATALOG statement using the connection's real credentials."""
+    if conn.db_type == "oracle":
+        host = conn.host or "localhost"
+        port = conn.port or "1521"
+        pdb  = conn.oracle_pdb or "XEPDB1"
+        user = conn.username or ""
+        pw   = conn.password or ""
+        schema = conn.oracle_schema or "CACHE_TESTING"
+        jdbc_url = f"jdbc:oracle:thin:@{host}:{port}/{pdb}"
+        return (
+            f"CREATE CATALOG IF NOT EXISTS `{catalog_name}` PROPERTIES (\n"
+            f"  'type'         = 'jdbc',\n"
+            f"  'user'         = '{user}',\n"
+            f"  'password'     = '{pw}',\n"
+            f"  'jdbc_url'     = '{jdbc_url}',\n"
+            f"  'driver_url'   = 'https://repo1.maven.org/maven2/com/oracle/database/jdbc/ojdbc8/21.1.0.0/ojdbc8-21.1.0.0.jar',\n"
+            f"  'driver_class' = 'oracle.jdbc.driver.OracleDriver'\n"
+            f");"
+        )
+    elif conn.db_type == "postgres":
+        host = conn.host or "localhost"
+        port = conn.port or "5432"
+        db   = conn.pg_database or "postgres"
+        user = conn.username or ""
+        pw   = conn.password or ""
+        jdbc_url = f"jdbc:postgresql://{host}:{port}/{db}"
+        return (
+            f"CREATE CATALOG IF NOT EXISTS `{catalog_name}` PROPERTIES (\n"
+            f"  'type'         = 'jdbc',\n"
+            f"  'user'         = '{user}',\n"
+            f"  'password'     = '{pw}',\n"
+            f"  'jdbc_url'     = '{jdbc_url}',\n"
+            f"  'driver_url'   = 'https://repo1.maven.org/maven2/org/postgresql/postgresql/42.5.1/postgresql-42.5.1.jar',\n"
+            f"  'driver_class' = 'org.postgresql.Driver'\n"
+            f");"
+        )
+    else:  # mongodb
+        hosts = conn.mongo_hosts or "localhost:27017"
+        user  = conn.username or ""
+        pw    = conn.password or ""
+        db    = conn.mongo_database or "admin"
+        rs    = conn.mongo_replica_set or ""
+        auth  = conn.mongo_auth_source or "admin"
+        rs_param = f"&replicaSet={rs}" if rs else ""
+        mongo_url = f"mongodb://{user}:{pw}@{hosts}/{db}?authSource={auth}{rs_param}"
+        return (
+            f"CREATE CATALOG IF NOT EXISTS `{catalog_name}` PROPERTIES (\n"
+            f"  'type'  = 'mongodb',\n"
+            f"  'hosts' = '{hosts}',\n"
+            f"  'username' = '{user}',\n"
+            f"  'password' = '{pw}',\n"
+            f"  'database' = '{db}',\n"
+            f"  'auth_source' = '{auth}'\n"
+            f");"
+        )
+
+
 @router.post("/{conn_id}/test")
 async def test_connection(
     conn_id: int,
     session: AsyncSession = Depends(get_session),
 ) -> dict:
     """
-    Probe the connection by running a lightweight SHOW TABLES query through the
-    matching Doris external catalog.  Returns {"status": "connected"} or raises
-    a 502 with the error detail.
+    Test connectivity by creating a temporary Doris catalog using the connection's
+    actual credentials, running a lightweight SHOW DATABASES query through it,
+    then immediately dropping the catalog.  This validates the real host/port/
+    username/password — wrong credentials will produce a Doris JDBC error.
     """
     conn = await _get_or_404(session, conn_id)
-    meta = _conn_to_meta(conn)
+    if not conn.password:
+        raise HTTPException(422, "No password stored for this connection — edit it and enter the password, then test again.")
+
+    import re as _re
+    # Temporary catalog name: test_<slug>_<id> so it never collides with production catalogs
+    slug = _re.sub(r"[^a-zA-Z0-9_]", "_", conn.name).lower()
+    tmp_cat = f"_test_{slug}_{conn.id}"
+
+    schema = (
+        conn.oracle_schema  if conn.db_type == "oracle"   else
+        conn.pg_schema      if conn.db_type == "postgres"  else
+        conn.mongo_database or "admin"
+    ) or "information_schema"
+
+    create_ddl = _build_catalog_ddl(conn, tmp_cat)
+    log.info("Testing connection id=%d via tmp catalog %s", conn_id, tmp_cat)
+
     try:
-        tables = await dc.show_tables_in_catalog(meta["catalog"], meta["schema"])
-        table_count = len(tables) if tables else 0
+        # 1. Create the temporary catalog (connects immediately on creation)
+        await dc.execute("information_schema", f"DROP CATALOG IF EXISTS `{tmp_cat}`")
+        await dc.execute("information_schema", create_ddl)
+
+        # 2. Run a lightweight query — SHOW DATABASES proves auth succeeded
+        result = await dc.query("information_schema",
+                                f"SHOW DATABASES FROM `{tmp_cat}`", limit=100)
+        databases = [r[0] for r in result["rows"]]
+        table_count = 0
+
+        # 3. Try to count tables in the target schema (best-effort)
+        try:
+            tbl_result = await dc.query("information_schema",
+                                        f"SHOW TABLES FROM `{tmp_cat}`.`{schema}`", limit=500)
+            table_count = len(tbl_result["rows"])
+        except Exception:
+            pass  # schema may not exist yet — connection still valid
+
         return {
             "status": "connected",
-            "catalog": meta["catalog"],
-            "schema": meta["schema"],
+            "host": conn.host or conn.mongo_hosts,
+            "schema": schema,
             "table_count": table_count,
+            "databases_visible": len(databases),
         }
     except Exception as exc:
         log.warning("Connection test failed for id=%d: %s", conn_id, exc)
         raise HTTPException(502, f"Connection test failed: {exc}") from exc
+    finally:
+        # Always drop the temporary catalog
+        try:
+            await dc.execute("information_schema", f"DROP CATALOG IF EXISTS `{tmp_cat}`")
+            log.info("Dropped tmp catalog %s", tmp_cat)
+        except Exception as drop_exc:
+            log.warning("Failed to drop tmp catalog %s: %s", tmp_cat, drop_exc)
 
 
 # ── Table / column introspection through a specific connection ─────────────────
