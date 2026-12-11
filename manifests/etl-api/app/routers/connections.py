@@ -22,6 +22,7 @@ import logging
 import re
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -148,7 +149,7 @@ async def update_connection(
     return SourceConnectionOut.model_validate(conn)
 
 
-@router.delete("/{conn_id}", status_code=204)
+@router.delete("/{conn_id}", status_code=204, response_class=Response)
 async def delete_connection(
     conn_id: int,
     session: AsyncSession = Depends(get_session),
