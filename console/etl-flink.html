@@ -4525,6 +4525,64 @@ function saveConnModal(){
     .finally(function(){ btn.disabled=false; btn.textContent='Save'; });
 }
 
+/**
+ * Parse a backend error response (may be JSON {detail:...} or an HTML page
+ * returned by nginx/ingress when the pod is unreachable) into a clean string.
+ * Also strips Doris internal noise like "(1105, 'errCode = 2, detailMessage = …')"
+ * down to just the useful part.
+ */
+function _parseApiError(r, fallback){
+  return r.text().then(function(txt){
+    var msg = fallback || 'Request failed (HTTP '+r.status+')';
+    // Try JSON first
+    try {
+      var j = JSON.parse(txt);
+      msg = j.detail || j.error || j.message || msg;
+    } catch(_){
+      // Not JSON — probably an HTML error page from nginx/ingress.
+      // Strip all tags and trim; return first non-empty line.
+      var plain = txt.replace(/<[^>]*>/g,'').replace(/\s+/g,' ').trim();
+      if(plain && plain.length < 300) msg = plain;
+      else msg = 'Server error (HTTP '+r.status+') — check host/port and try again';
+    }
+    // Clean up Doris internal error format:
+    // "(1105, 'errCode = 2, detailMessage = Test FE Connection … ORA-01017: invalid username/password')"
+    // → "Invalid username/password"
+    msg = _cleanDbError(msg);
+    return msg;
+  });
+}
+
+/**
+ * Translate raw Doris / JDBC / network error strings into plain English.
+ */
+function _cleanDbError(msg){
+  if(!msg) return 'Connection failed';
+  var s = String(msg);
+  // Extract the innermost meaningful clause from Doris detailMessage
+  var dm = s.match(/detailMessage\s*=\s*([^\n'"]+)/i);
+  if(dm) s = dm[1].trim();
+  // JDBC connection refused / host unreachable
+  if(/Connection refused|connect timed out|UnknownHostException|nodename nor servname|failed to resolve/i.test(s))
+    return 'Cannot reach host — check hostname and port';
+  // Wrong password / invalid credentials
+  if(/invalid username\/password|ORA-01017|logon denied|password authentication failed|28P01/i.test(s))
+    return 'Wrong username or password';
+  // Wrong database / PDB name
+  if(/ORA-12514|service.*not.*found|database.*does not exist/i.test(s))
+    return 'Database / service name not found — check CDB/PDB name or database field';
+  // Generic JDBC failure
+  if(/Test FE Connection to JDBC Failed/i.test(s)){
+    // Try to find the root cause after the last colon
+    var parts = s.split(/:\s*/);
+    var last = parts[parts.length-1].trim();
+    return last.length > 5 && last.length < 200 ? last : 'JDBC connection failed — check credentials and host';
+  }
+  // Strip leading errCode noise
+  s = s.replace(/^errCode\s*=\s*\d+,\s*/i,'').trim();
+  return s.length > 0 && s.length < 300 ? s : 'Connection failed';
+}
+
 /** Test connection from modal.
  *  Existing connection: save non-password fields first, then /test.
  *  New connection: POST to create, then /test (record is kept; Save won't duplicate).
@@ -4538,43 +4596,38 @@ function testConnModal(){
   resEl.style.display='none';
 
   if(_editConnId){
-    // Save any non-password field changes first (password is preserved server-side
-    // when the client sends empty string — the backend skips blank passwords).
-    // Then run the test against the stored (updated) record.
     fetch('/api/etl/connections/'+_editConnId, {
       method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)
     }).then(function(r){
-      if(!r.ok) return r.json().then(function(e){ throw new Error(e.detail||'Save failed before test'); });
+      if(!r.ok) return _parseApiError(r,'Save failed before test').then(function(m){ throw new Error(m); });
       return fetch('/api/etl/connections/'+_editConnId+'/test', {method:'POST'});
     }).then(function(r){
-      if(!r.ok) return r.json().then(function(e){ throw new Error(e.detail||'Test failed'); });
+      if(!r.ok) return _parseApiError(r,'Test failed').then(function(m){ throw new Error(m); });
       return r.json();
     }).then(function(d){ _showTestResult(resEl, d); })
-      .catch(function(e){ _showTestResult(resEl, {success:false, error:e.message}); })
+      .catch(function(e){ _showTestResult(resEl, {error: _cleanDbError(e.message)}); })
       .finally(function(){ btn.disabled=false; btn.textContent='Test connection'; });
   } else {
-    // New connection: create first, then test. Record is kept — clicking Save
-    // will PUT (update) instead of creating a duplicate.
     fetch('/api/etl/connections', {
       method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)
     }).then(function(r){
-      if(!r.ok) return r.json().then(function(e){ throw new Error(e.detail||'Could not save for test'); });
+      if(!r.ok) return _parseApiError(r,'Could not save connection').then(function(m){ throw new Error(m); });
       return r.json();
     }).then(function(created){
       _editConnId = created.id;
       document.getElementById('conn-modal-title').textContent='Edit connection';
       return fetch('/api/etl/connections/'+created.id+'/test', {method:'POST'});
     }).then(function(r){
-      if(!r.ok) return r.json().then(function(e){ throw new Error(e.detail||'Test failed'); });
+      if(!r.ok) return _parseApiError(r,'Test failed').then(function(m){ throw new Error(m); });
       return r.json();
     }).then(function(d){ _showTestResult(resEl, d); loadConnections(); })
-      .catch(function(e){ _showTestResult(resEl, {success:false, error:e.message}); })
+      .catch(function(e){ _showTestResult(resEl, {error: _cleanDbError(e.message)}); })
       .finally(function(){ btn.disabled=false; btn.textContent='Test connection'; });
   }
 }
+
 function _showTestResult(el, d){
   el.style.display='block';
-  // /test endpoint returns {status:"connected", catalog, schema, table_count} on success
   var ok = d.status==='connected' || d.success===true;
   if(ok){
     el.style.background='#d1fae5'; el.style.color='#065f46';
@@ -4582,24 +4635,23 @@ function _showTestResult(el, d){
     el.textContent='✓ Connection successful'+extra;
   } else {
     el.style.background='#fee2e2'; el.style.color='#991b1b';
-    el.textContent='✗ '+(d.detail||d.error||'Connection failed');
+    el.textContent='✗ '+_cleanDbError(d.detail||d.error||'Connection failed');
   }
 }
 
-/** Test an existing connection from the connections list */
+/** Test an existing connection from the connections list (inline Test button) */
 function testConnById(connId, btn){
   btn.disabled=true; btn.textContent='Testing…';
   fetch('/api/etl/connections/'+connId+'/test', {method:'POST'})
     .then(function(r){
-      if(!r.ok) return r.json().then(function(e){ throw new Error(e.detail||'Failed'); });
+      if(!r.ok) return _parseApiError(r,'Failed').then(function(m){ throw new Error(m); });
       return r.json();
     })
     .then(function(d){
-      // /test returns {status:"connected", ...} on success
       var ok = d.status==='connected' || d.success===true;
-      toast(ok ? '✓ Connected — '+d.table_count+' table(s) visible' : '✗ '+(d.error||'Failed'));
+      toast(ok ? '✓ Connected — '+d.table_count+' table(s) visible' : '✗ '+_cleanDbError(d.error||'Failed'));
     })
-    .catch(function(e){ toast('✗ '+e.message); })
+    .catch(function(e){ toast('✗ '+_cleanDbError(e.message)); })
     .finally(function(){ btn.disabled=false; btn.textContent='Test'; });
 }
 

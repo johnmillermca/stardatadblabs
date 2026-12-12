@@ -263,6 +263,40 @@ def _build_catalog_ddl(conn: SourceConnection, catalog_name: str) -> str:
         )
 
 
+def _clean_db_error(exc: Exception) -> str:
+    """
+    Convert a raw Doris / JDBC / network exception into a short, user-readable
+    message.  Strips aiomysql tuple noise and known Oracle/PG error codes.
+    """
+    s = str(exc)
+    # aiomysql wraps Doris errors as (errno, 'msg') — extract the message string
+    import re as _re
+    m = _re.search(r"detailMessage\s*=\s*([^\n'\"]+)", s)
+    if m:
+        s = m.group(1).strip()
+    # Host unreachable / DNS failure
+    if _re.search(r"Connection refused|connect timed out|UnknownHostException|"
+                  r"nodename nor servname|failed to resolve|No route to host", s, _re.I):
+        return "Cannot reach host — check hostname and port"
+    # Wrong password / invalid credentials
+    if _re.search(r"invalid username/password|ORA-01017|logon denied|"
+                  r"password authentication failed|28P01", s, _re.I):
+        return "Wrong username or password"
+    # Wrong service / database name
+    if _re.search(r"ORA-12514|service.*not.*found|database.*does not exist", s, _re.I):
+        return "Database / service name not found — check CDB/PDB name or database field"
+    # Generic JDBC failure — return just the last meaningful clause
+    if _re.search(r"Test FE Connection to JDBC Failed", s, _re.I):
+        parts = _re.split(r":\s*", s)
+        last = parts[-1].strip()
+        if 5 < len(last) < 200:
+            return last
+        return "JDBC connection failed — check credentials and host"
+    # Strip leading errCode boilerplate
+    s = _re.sub(r"^errCode\s*=\s*\d+,\s*", "", s).strip()
+    return s[:300] if s else "Connection test failed"
+
+
 @router.post("/{conn_id}/test")
 async def test_connection(
     conn_id: int,
@@ -356,8 +390,8 @@ async def test_connection(
             "databases_visible": len(databases),
         }
     except Exception as exc:
-        log.warning("Connection test (slow path) failed for id=%d: %s", conn_id, exc)
-        raise HTTPException(502, f"Connection test failed: {exc}") from exc
+        log.warning("Connection test failed for id=%d: %s", conn_id, exc)
+        raise HTTPException(502, _clean_db_error(exc)) from exc
     finally:
         try:
             await dc.execute("information_schema", f"DROP CATALOG IF EXISTS `{tmp_cat}`")
