@@ -22,23 +22,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import doris_client as dc, flink_client as fc
 from app.database import get_session
-from app.models import CdcPipeline
-# Catalog/schema mapping for the three built-in CDC source types.
-# These match the pre-provisioned Doris external catalogs in the cluster.
-SOURCES: dict[str, dict] = {
-    "oracle": {
-        "catalog": "oracle_cache_testing",
-        "schema":  "CACHE_TESTING",
-    },
-    "mongodb": {
-        "catalog": "mongodb",
-        "schema":  "cache_testing",
-    },
-    "postgres": {
-        "catalog": "pg_cache_testing",
-        "schema":  "public",
-    },
-}
+from app.models import CdcPipeline, SourceConnection
+from app.routers.connections import _conn_to_meta
 from app.schemas import CdcPipelineCreate, CdcPipelineOut, CdcStatusOut
 from app.sql_generator import generate_cdc_sql
 
@@ -77,12 +62,13 @@ async def _get_or_404(session: AsyncSession, pipeline_id: int) -> CdcPipeline:
     return p
 
 
-async def _introspect_columns(src_type: str, tables: list[str]) -> tuple[dict, dict]:
+async def _introspect_columns(conn: SourceConnection, tables: list[str]) -> tuple[dict, dict]:
     """
-    Introspect column definitions and primary keys for each table.
+    Introspect column definitions and primary keys for each table using the
+    catalog/schema derived from the given source connection record.
     Returns (columns_map, pk_map).
     """
-    meta = SOURCES[src_type]
+    meta = _conn_to_meta(conn)
     columns_map: dict[str, list[dict]] = {}
     pk_map: dict[str, list[str]] = {}
 
@@ -90,15 +76,12 @@ async def _introspect_columns(src_type: str, tables: list[str]) -> tuple[dict, d
         try:
             cols = await dc.describe_table(meta["catalog"], meta["schema"], table)
             columns_map[table] = cols
-            # Primary keys: columns where key == True
             pks = [c["name"] for c in cols if c.get("key")]
             if not pks:
-                # Fallback: use first column
                 pks = [cols[0]["name"]] if cols else ["id"]
             pk_map[table] = pks
         except Exception as exc:
-            log.warning("Failed to introspect %s.%s: %s — using placeholder", src_type, table, exc)
-            # Placeholder schema when introspection fails
+            log.warning("Failed to introspect %s via %s: %s — using placeholder", table, conn.name, exc)
             columns_map[table] = [
                 {"name": "id", "type": "BIGINT", "nullable": False, "key": True},
                 {"name": "created_at", "type": "TIMESTAMP", "nullable": True, "key": False},
@@ -119,20 +102,28 @@ class CompilePreviewRequest(BaseModel):
     prefix: str = ""
     table_type: str = "native"
     change_mode: str = "upsert"
+    connection_id: int
 
 
 @router.post("/compile-preview")
-async def compile_preview(body: CompilePreviewRequest) -> dict:
+async def compile_preview(
+    body: CompilePreviewRequest,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
     """
     Generate Flink SQL for a CDC pipeline without persisting anything.
     Used by the wizard validate step to show the SQL preview.
+    Requires a valid connection_id referencing a saved source connection.
     """
-    if body.src_type not in SOURCES:
-        raise HTTPException(400, f"Unknown src_type: {body.src_type}")
-    meta = SOURCES[body.src_type]
+    conn = await session.get(SourceConnection, body.connection_id)
+    if conn is None:
+        raise HTTPException(404, f"Source connection {body.connection_id} not found")
+    if not conn.password:
+        raise HTTPException(422, "Connection has no stored password — test it first from Source connections")
+    meta = _conn_to_meta(conn)
 
     # Introspect columns (best-effort, falls back to placeholder schema)
-    columns_map, pk_map = await _introspect_columns(body.src_type, body.tables)
+    columns_map, pk_map = await _introspect_columns(conn, body.tables)
 
     # Generate SQL
     sql_result = generate_cdc_sql(
@@ -176,20 +167,33 @@ async def create_pipeline(
 ) -> CdcPipelineOut:
     """
     Create a new CDC pipeline:
-    1. Introspect real column schemas from source via Doris external catalog
-    2. Generate Flink SQL (source DDL + sink DDL + INSERT per table)
-    3. Create ODS_CACHING database
-    4. Create native target tables in ODS_CACHING (for native mode)
-    5. Store pipeline config + SQL in PostgreSQL
+    1. Load and validate source connection
+    2. Introspect real column schemas from source via Doris external catalog
+    3. Generate Flink SQL (source DDL + sink DDL + INSERT per table)
+    4. Create ODS_CACHING database
+    5. Create native target tables in ODS_CACHING (for native mode)
+    6. Store pipeline config + SQL in PostgreSQL
     """
-    if body.src_type not in SOURCES:
-        raise HTTPException(400, f"Unknown src_type: {body.src_type}")
+    conn = await session.get(SourceConnection, body.connection_id)
+    if conn is None:
+        raise HTTPException(404, f"Source connection {body.connection_id} not found")
+    if not conn.password:
+        raise HTTPException(
+            422,
+            "Connection has no stored password — open Source connections, edit it, enter the "
+            "password, then click Test connection before creating a pipeline.",
+        )
+    if conn.db_type != body.src_type:
+        raise HTTPException(
+            400,
+            f"Connection '{conn.name}' is type '{conn.db_type}' but pipeline src_type is '{body.src_type}'",
+        )
 
-    meta = SOURCES[body.src_type]
+    meta = _conn_to_meta(conn)
     schema_name = meta["schema"]
 
     # 1. Introspect columns
-    columns_map, pk_map = await _introspect_columns(body.src_type, body.tables)
+    columns_map, pk_map = await _introspect_columns(conn, body.tables)
 
     # 2. Generate Flink SQL
     sql_result = generate_cdc_sql(

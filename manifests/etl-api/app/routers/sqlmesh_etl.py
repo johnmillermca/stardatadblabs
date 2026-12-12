@@ -27,13 +27,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import doris_client as dc
 from app.database import get_session
-from app.models import AuditResult, RunHistory, SqlmeshModel
-# Catalog/schema mapping for the three built-in source types (matches pre-provisioned Doris catalogs).
-SOURCES: dict[str, dict] = {
-    "oracle":   {"catalog": "oracle_cache_testing", "schema": "CACHE_TESTING"},
-    "mongodb":  {"catalog": "mongodb",              "schema": "cache_testing"},
-    "postgres": {"catalog": "pg_cache_testing",     "schema": "public"},
-}
+from app.models import AuditResult, RunHistory, SqlmeshModel, SourceConnection
+from app.routers.connections import _conn_to_meta
 from app.schemas import (
     ApplyRequest,
     AuditResultOut,
@@ -125,13 +120,22 @@ async def create_model(
 ) -> SqlmeshModelOut:
     """
     Create a SQLMesh ETL model:
-    1. Ensure ODS_CACHING exists in Doris
-    2. Optionally create target table (native mode)
-    3. Build MODEL(...) SQL file and write to /app/models/
-    4. Persist to PostgreSQL
+    1. Load and validate source connection
+    2. Ensure ODS_CACHING exists in Doris
+    3. Optionally create target table (native mode)
+    4. Build MODEL(...) SQL file and write to /app/models/
+    5. Persist to PostgreSQL
     """
-    if body.src_type not in SOURCES:
-        raise HTTPException(400, f"Unknown src_type: {body.src_type}")
+    conn = await session.get(SourceConnection, body.connection_id)
+    if conn is None:
+        raise HTTPException(404, f"Source connection {body.connection_id} not found")
+    if not conn.password:
+        raise HTTPException(422, "Connection has no stored password — test it first from Source connections")
+    if conn.db_type != body.src_type:
+        raise HTTPException(
+            400,
+            f"Connection '{conn.name}' is type '{conn.db_type}' but model src_type is '{body.src_type}'",
+        )
 
     # 1. Ensure ODS_CACHING
     try:
@@ -142,8 +146,7 @@ async def create_model(
     # 2. Create target table in Doris if native mode
     if body.table_type == "native":
         try:
-            meta = SOURCES[body.src_type]
-            # Introspect first table for column schema
+            meta = _conn_to_meta(conn)
             first_table = body.src_tables[0] if body.src_tables else None
             if first_table:
                 cols = await dc.describe_table(meta["catalog"], meta["schema"], first_table)

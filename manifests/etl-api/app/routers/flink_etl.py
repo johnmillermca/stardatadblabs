@@ -28,12 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import doris_client as dc, flink_client as fc
 from app.database import get_session
 from app.models import FlinkJob, SourceConnection
-# Catalog/schema mapping for the three built-in source types (matches pre-provisioned Doris catalogs).
-SOURCES: dict[str, dict] = {
-    "oracle":   {"catalog": "oracle_cache_testing", "schema": "CACHE_TESTING"},
-    "mongodb":  {"catalog": "mongodb",              "schema": "cache_testing"},
-    "postgres": {"catalog": "pg_cache_testing",     "schema": "public"},
-}
+from app.routers.connections import _conn_to_meta
 from app.schemas import FlinkJobCreate, FlinkJobOut, FlinkJobStart, FlinkJobStop, FlinkJobUpdate
 from app.sql_generator import generate_canvas_sql
 
@@ -74,31 +69,20 @@ async def _get_or_404(session: AsyncSession, job_id: int) -> FlinkJob:
 
 
 async def _resolve_src_columns(
-    src_type: str,
     src_table: str,
-    connection: "SourceConnection | None" = None,
+    connection: SourceConnection,
 ) -> tuple[list[dict], list[str]]:
     """
-    Introspect columns and PKs for the source table.
-    If a SourceConnection is provided its doris_catalog + schema fields are used;
-    otherwise the built-in SOURCES catalog mapping is used as a fallback.
+    Introspect columns and PKs for the source table using the catalog/schema
+    from the given source connection.  Requires a valid SourceConnection.
     """
-    from app.models import SourceConnection as _SC
-    from app.routers.connections import _conn_to_meta
-
-    if connection is not None:
-        meta = _conn_to_meta(connection)
-    elif src_type in SOURCES:
-        meta = SOURCES[src_type]
-    else:
-        return [], ["id"]
-
+    meta = _conn_to_meta(connection)
     try:
         cols = await dc.describe_table(meta["catalog"], meta["schema"], src_table)
-        pks = [c["name"] for c in cols if c.get("key")] or [cols[0]["name"]] if cols else ["id"]
+        pks = [c["name"] for c in cols if c.get("key")] or ([cols[0]["name"]] if cols else ["id"])
         return cols, pks
     except Exception as exc:
-        log.warning("Column introspection failed for %s.%s: %s", src_type, src_table, exc)
+        log.warning("Column introspection failed for %s via %s: %s", src_table, connection.name, exc)
         return [
             {"name": "id", "type": "BIGINT", "nullable": False, "key": True},
             {"name": "created_at", "type": "TIMESTAMP", "nullable": True, "key": False},
@@ -139,15 +123,17 @@ async def create_job(
     3. Generate Flink SQL
     4. Persist to PostgreSQL
     """
-    # 1. Load optional connection record
-    conn_record = None
-    if body.connection_id:
-        conn_record = await session.get(SourceConnection, body.connection_id)
-        if conn_record is None:
-            raise HTTPException(404, f"Connection {body.connection_id} not found")
+    # 1. Load and validate connection record (required)
+    if not body.connection_id:
+        raise HTTPException(422, "connection_id is required — select a source connection from ETL Studio")
+    conn_record = await session.get(SourceConnection, body.connection_id)
+    if conn_record is None:
+        raise HTTPException(404, f"Source connection {body.connection_id} not found")
+    if not conn_record.password:
+        raise HTTPException(422, "Connection has no stored password — test it first from Source connections")
 
-    # 2. Introspect columns via the connection (or built-in catalog fallback)
-    cols, pks = await _resolve_src_columns(body.src_type, body.src_table, connection=conn_record)
+    # 2. Introspect columns via the connection
+    cols, pks = await _resolve_src_columns(body.src_table, connection=conn_record)
 
     # Honour explicit PKs from request; fall back to introspected ones
     if body.src_pks:
@@ -180,7 +166,7 @@ async def create_job(
                     "dbtype": dbtype_label,
                     "table":  body.src_table,
                     "pk":     pks[0] if pks else "id",
-                    "conn":   SOURCES.get(body.src_type, {}).get("catalog", ""),
+                    "conn":   conn_record.name,
                 },
             },
             {
@@ -379,24 +365,29 @@ class PreviewSqlRequest(_PreviewBase):
     target_table: str = ""
     table_type: str = "native"
     startup_mode: str = "latest-offset"
+    connection_id: int | None = None   # required when nodes contains a CDC source
 
 
 @router.post("/preview-sql")
-async def preview_sql(body: PreviewSqlRequest) -> dict:
+async def preview_sql(
+    body: PreviewSqlRequest,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
     """
     Generate Flink SQL from raw canvas nodes without a saved job record.
     Called by the UI's Flink SQL tab so the preview is always generated
     by the same backend logic that runs the job.
+    connection_id must be provided when the canvas has a CDC source node so
+    that columns can be introspected from the saved source connection.
 
     nodes must use the CanvasNode shape:
       { id, kind (src/trf/tgt), sub (oracle/doris/filter/…), label ("id\\ntable_name"), x, y }
-
-    The UI sends its raw node format; we normalise it here:
-      type=cdc-oracle  → kind=src, sub=oracle
-      type=doris-upsert/doris-append → kind=tgt, sub=doris
-      others           → kind=trf, sub=<type>
-    label is set to   "<node.id>\\n<data.table split on . pop>"
     """
+    # Resolve connection record for column introspection
+    conn_record: SourceConnection | None = None
+    if body.connection_id:
+        conn_record = await session.get(SourceConnection, body.connection_id)
+
     # Normalise raw canvas nodes (UI format) to CanvasNode shape
     gen_nodes: list[dict] = []
     src_table = ""
@@ -410,10 +401,20 @@ async def preview_sql(body: PreviewSqlRequest) -> dict:
         if t in ("cdc-oracle", "catalog", "files", "testdata") or t == "src":
             if not src_table:
                 src_table = raw_table
+            # Determine sub-type from node type or db_type in data
+            _dbtype = (d.get("dbtype") or "").lower()
+            if t == "cdc-oracle" or _dbtype == "oracle":
+                _sub = "oracle"
+            elif _dbtype in ("postgresql", "postgres"):
+                _sub = "postgres"
+            elif _dbtype == "mongodb":
+                _sub = "mongodb"
+            else:
+                _sub = "oracle"
             gen_nodes.append({
                 "id": n.get("id", ""),
                 "kind": "src",
-                "sub": "oracle" if t in ("cdc-oracle", "src") else ("oracle" if t == "catalog" else t),
+                "sub": _sub,
                 "label": n.get("id", "") + "\n" + raw_table,
                 "x": n.get("x", 0), "y": n.get("y", 0),
             })
@@ -428,19 +429,6 @@ async def preview_sql(body: PreviewSqlRequest) -> dict:
                 "x": n.get("x", 0), "y": n.get("y", 0),
             })
         else:
-            # For transform nodes the UI node's `data` dict holds the condition/
-            # expression in a type-specific key.  `n.get("label")` is just the
-            # display name (e.g. "TOTAL_AMOUNT"), NOT the SQL expression — so we
-            # must NOT use it as the condition.  Priority order:
-            #   1. d.condition  — filter nodes
-            #   2. d.expr       — columns / map nodes
-            #   3. d.sql        — customsql / pattern nodes
-            #   4. d.cond       — join / interval-join / window-join nodes
-            #   5. d.key        — dedup nodes
-            #   6. d.rules      — quality nodes
-            #   7. d.partBy     — topn nodes
-            #   8. d.groupBy    — group-agg / window-agg nodes
-            #   9. fall back to empty string (never the display label)
             cond = (
                 d.get("condition") or
                 d.get("expr") or
@@ -460,12 +448,12 @@ async def preview_sql(body: PreviewSqlRequest) -> dict:
                 "x": n.get("x", 0), "y": n.get("y", 0),
             })
 
-    # Introspect real columns from Oracle if we have a src table
+    # Introspect columns from the saved connection (if provided and src table known)
     cols: list[dict] = []
     pks: list[str] = []
-    if src_table:
+    if src_table and conn_record is not None:
         try:
-            cols, pks = await _resolve_src_columns("oracle", src_table)
+            cols, pks = await _resolve_src_columns(src_table, connection=conn_record)
         except Exception:
             pass
     if not cols:
@@ -484,6 +472,7 @@ async def preview_sql(body: PreviewSqlRequest) -> dict:
         src_columns=cols,
         src_pks=pks,
         startup_mode=body.startup_mode,
+        conn=conn_record,
     )
 
     return {
@@ -1162,7 +1151,7 @@ async def delete_job(
 # without polling.
 # ─────────────────────────────────────────────────────────────
 
-# Map UI dbtype strings → SOURCES catalog key
+# Map UI dbtype strings → db_type key
 _DBTYPE_TO_SRC: dict[str, str] = {
     "oracle":     "oracle",
     "Oracle":     "oracle",
@@ -1210,7 +1199,8 @@ def _extract_canvas_where(canvas_nodes_json: str) -> str:
 
 
 async def _preview_event_stream(
-    source: str,
+    catalog: str,
+    schema: str,
     table: str,
     limit: int,
     where_clause: str = "",
@@ -1226,13 +1216,6 @@ async def _preview_event_stream(
     where_clause is injected as a SQL WHERE predicate so filter-node
     conditions (e.g. TOTAL_AMOUNT > 50) are applied to the preview.
     """
-    src_meta = SOURCES.get(source)
-    if not src_meta:
-        yield f"data: {json.dumps({'error': f'Unknown source: {source}'})}\n\n"
-        return
-
-    catalog = src_meta["catalog"]
-    schema  = src_meta["schema"]
 
     # Introspect columns so we know the actual schema
     try:
@@ -1290,21 +1273,19 @@ async def _preview_event_stream(
 async def preview_source(
     source: str  = Query("",   description="oracle | mongodb | postgres (or pass job_id)"),
     table:  str  = Query("",   description="Table name e.g. ORDERS (or pass job_id)"),
-    job_id: int  = Query(0,    description="Job ID — auto-resolves source+table from job record"),
+    job_id: int  = Query(0,    description="Job ID — auto-resolves source+table+connection from job record"),
+    connection_id: int = Query(0, description="Source connection ID — resolves catalog/schema"),
     limit:  int  = Query(50,   description="Max rows per poll (1–200)", ge=1, le=200),
     window: str  = Query("30s",description="Sample size: 30s→50 rows | 60s→100 rows | 100rows→100 rows"),
     session: AsyncSession = Depends(get_session),
 ) -> StreamingResponse:
     """
-    Return a sample of rows from Oracle, MongoDB, or PostgreSQL via Doris external catalog.
-    Canvas filter node conditions are applied as a WHERE clause so the preview
-    reflects what the pipeline actually produces.
+    Return a sample of rows via Doris external catalog of the given source connection.
     Returns Server-Sent Events (single-shot — one fetch, no polling).
 
-    Three ways to call:
-      1. Explicit:  ?source=oracle&table=ORDERS&window=30s
-      2. By job ID: ?job_id=12&window=30s   (resolves source+table+filter from job record)
-      3. Mixed:     ?job_id=12&source=oracle (source overrides the job's src_type)
+    Two ways to call:
+      1. By job ID: ?job_id=12  (resolves connection+source+table+filter from job record)
+      2. Explicit:  ?connection_id=1&table=ORDERS
 
     SSE events:
       {"cols": ["ORDER_ID", ...]}               — column schema (first event)
@@ -1312,36 +1293,33 @@ async def preview_source(
       {"done": true, "total_seen": N}            — finished
       {"error": "..."}                           — query failed
     """
-    resolved_source = source
-    resolved_table  = table
-    where_clause    = ""
+    resolved_table = table
+    where_clause   = ""
+    conn_record: SourceConnection | None = None
 
-    # Resolve from job record when job_id is supplied or params are missing
-    if job_id or not (source and table):
-        j = None
-        if job_id:
-            j = await session.get(FlinkJob, job_id)
-        if j is None and not (source and table):
-            async def _err():
-                yield f"data: {json.dumps({'error': 'Provide source+table or job_id'})}\n\n"
-            return StreamingResponse(_err(), media_type="text/event-stream",
-                                     headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+    # Resolve everything from the job record when job_id is supplied
+    if job_id:
+        j = await session.get(FlinkJob, job_id)
         if j is not None:
-            if not resolved_source:
-                resolved_source = j.src_type
             if not resolved_table:
-                resolved_table  = j.src_table
-            # Extract filter conditions from the job's canvas nodes
+                resolved_table = j.src_table
             where_clause = _extract_canvas_where(j.canvas_nodes_json or "[]")
+            if j.connection_id and not connection_id:
+                conn_record = await session.get(SourceConnection, j.connection_id)
 
-    # Normalise UI label → API source key
-    src_key = _DBTYPE_TO_SRC.get(resolved_source, resolved_source.lower())
+    # Explicit connection_id overrides job-resolved one
+    if connection_id:
+        conn_record = await session.get(SourceConnection, connection_id)
 
-    if not src_key or not resolved_table:
-        async def _err2():
-            yield f"data: {json.dumps({'error': f'Cannot resolve source/table from: source={resolved_source!r} table={resolved_table!r}'})}\n\n"
-        return StreamingResponse(_err2(), media_type="text/event-stream",
+    if conn_record is None or not resolved_table:
+        async def _err():
+            yield f"data: {json.dumps({'error': 'Provide connection_id+table or a valid job_id'})}\n\n"
+        return StreamingResponse(_err(), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+    meta = _conn_to_meta(conn_record)
+    catalog = meta["catalog"]
+    schema  = meta["schema"]
 
     # Map window → row limit for the single-shot fetch
     if window == "100rows":
@@ -1352,12 +1330,12 @@ async def preview_source(
         row_limit = min(limit, 50)
 
     log.info(
-        "preview: src=%s table=%s window=%s limit=%d where=%r job_id=%s",
-        src_key, resolved_table, window, row_limit, where_clause, job_id or "—",
+        "preview: conn=%s catalog=%s schema=%s table=%s window=%s limit=%d where=%r job_id=%s",
+        conn_record.name, catalog, schema, resolved_table, window, row_limit, where_clause, job_id or "—",
     )
 
     return StreamingResponse(
-        _preview_event_stream(src_key, resolved_table, row_limit, where_clause),
+        _preview_event_stream(catalog, schema, resolved_table, row_limit, where_clause),
         media_type="text/event-stream",
         headers={
             "Cache-Control":    "no-cache",

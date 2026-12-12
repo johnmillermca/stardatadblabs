@@ -269,17 +269,15 @@ async def test_connection(
     session: AsyncSession = Depends(get_session),
 ) -> dict:
     """
-    Test connectivity through the connection's registered Doris catalog.
+    Test connectivity by building a throw-away Doris catalog from the stored
+    credentials and running SHOW DATABASES / SHOW TABLES through it.
 
-    Fast path — when doris_catalog is already set on the record, the catalog
-    is pre-provisioned in the cluster (internal K8s DNS).  We probe it with a
-    SHOW TABLES query instead of creating a throw-away catalog, which avoids
-    the external-hostname resolution problem entirely.
+    This always validates the actual password on record — it never shortcuts
+    to the pre-provisioned catalog so that wrong credentials are caught here.
+    When doris_catalog is set it is included in the response for reference.
 
-    Slow path — when doris_catalog is null, we build a temporary catalog from
-    the saved credentials, run SHOW DATABASES, then drop it.  The host is
-    resolved to an IP via etl-api's DNS before being embedded in the JDBC URL
-    so that Doris FE (which cannot resolve .local names) can reach it.
+    The source host is resolved to an IP by etl-api before the JDBC URL is
+    embedded, because Doris FE cannot resolve internal .local names on its own.
     """
     conn = await _get_or_404(session, conn_id)
 
@@ -289,28 +287,7 @@ async def test_connection(
         conn.mongo_database or "admin"
     ) or "information_schema"
 
-    # ── Fast path: reuse an already-registered Doris catalog ─────────────────
-    if conn.doris_catalog:
-        catalog = conn.doris_catalog
-        log.info("Testing connection id=%d via pre-registered catalog %s", conn_id, catalog)
-        try:
-            # Use show_tables_in_catalog which handles both JDBC and trino-connector catalogs
-            tables = await dc.show_tables_in_catalog(catalog, schema)
-            if tables is None:
-                raise Exception("catalog probe returned no result")
-            return {
-                "status": "connected",
-                "catalog": catalog,
-                "host": conn.host or conn.mongo_hosts,
-                "schema": schema,
-                "table_count": len(tables),
-                "tables": tables,
-            }
-        except Exception as exc:
-            log.warning("Connection test (fast path) failed for id=%d: %s", conn_id, exc)
-            raise HTTPException(502, f"Connection test failed: {exc}") from exc
-
-    # ── Slow path: build a temporary catalog from saved credentials ──────────
+    # ── Credential probe: always use a tmp catalog built from stored password ──
     if not conn.password:
         raise HTTPException(
             422,
@@ -371,6 +348,7 @@ async def test_connection(
 
         return {
             "status": "connected",
+            "catalog": conn.doris_catalog,
             "host": conn.host or conn.mongo_hosts,
             "schema": schema,
             "table_count": table_count,

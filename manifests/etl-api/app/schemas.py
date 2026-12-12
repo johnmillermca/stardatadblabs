@@ -37,6 +37,7 @@ class CdcPipelineCreate(BaseModel):
     prefix: str = ""
     table_type: str = Field(default="native", pattern="^(native|iceberg)$")
     change_mode: str = Field(default="upsert", pattern="^(upsert|append)$")
+    connection_id: int = Field(..., description="ID of the source connection to use (must have been tested successfully)")
 
     model_config = {"json_schema_extra": {
         "example": {
@@ -46,6 +47,7 @@ class CdcPipelineCreate(BaseModel):
             "prefix": "ods_oracle_",
             "table_type": "native",
             "change_mode": "upsert",
+            "connection_id": 1,
         }
     }}
 
@@ -198,6 +200,7 @@ class SqlmeshModelCreate(BaseModel):
     target_table: str
     table_type: str = Field(default="native", pattern="^(native|iceberg)$")
     sql_body: str = Field(..., min_length=10)
+    connection_id: int = Field(..., description="ID of the source connection to use")
 
     model_config = {"json_schema_extra": {
         "example": {

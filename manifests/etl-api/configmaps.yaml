@@ -42,12 +42,7 @@ data:
     from app import doris_client as dc, flink_client as fc
     from app.database import get_session
     from app.models import FlinkJob, SourceConnection
-    # Catalog/schema mapping for the three built-in source types (matches pre-provisioned Doris catalogs).
-    SOURCES: dict[str, dict] = {
-        "oracle":   {"catalog": "oracle_cache_testing", "schema": "CACHE_TESTING"},
-        "mongodb":  {"catalog": "mongodb",              "schema": "cache_testing"},
-        "postgres": {"catalog": "pg_cache_testing",     "schema": "public"},
-    }
+    from app.routers.connections import _conn_to_meta
     from app.schemas import FlinkJobCreate, FlinkJobOut, FlinkJobStart, FlinkJobStop, FlinkJobUpdate
     from app.sql_generator import generate_canvas_sql
 
@@ -88,31 +83,20 @@ data:
 
 
     async def _resolve_src_columns(
-        src_type: str,
         src_table: str,
-        connection: "SourceConnection | None" = None,
+        connection: SourceConnection,
     ) -> tuple[list[dict], list[str]]:
         """
-        Introspect columns and PKs for the source table.
-        If a SourceConnection is provided its doris_catalog + schema fields are used;
-        otherwise the built-in SOURCES catalog mapping is used as a fallback.
+        Introspect columns and PKs for the source table using the catalog/schema
+        from the given source connection.  Requires a valid SourceConnection.
         """
-        from app.models import SourceConnection as _SC
-        from app.routers.connections import _conn_to_meta
-
-        if connection is not None:
-            meta = _conn_to_meta(connection)
-        elif src_type in SOURCES:
-            meta = SOURCES[src_type]
-        else:
-            return [], ["id"]
-
+        meta = _conn_to_meta(connection)
         try:
             cols = await dc.describe_table(meta["catalog"], meta["schema"], src_table)
-            pks = [c["name"] for c in cols if c.get("key")] or [cols[0]["name"]] if cols else ["id"]
+            pks = [c["name"] for c in cols if c.get("key")] or ([cols[0]["name"]] if cols else ["id"])
             return cols, pks
         except Exception as exc:
-            log.warning("Column introspection failed for %s.%s: %s", src_type, src_table, exc)
+            log.warning("Column introspection failed for %s via %s: %s", src_table, connection.name, exc)
             return [
                 {"name": "id", "type": "BIGINT", "nullable": False, "key": True},
                 {"name": "created_at", "type": "TIMESTAMP", "nullable": True, "key": False},
@@ -153,15 +137,17 @@ data:
         3. Generate Flink SQL
         4. Persist to PostgreSQL
         """
-        # 1. Load optional connection record
-        conn_record = None
-        if body.connection_id:
-            conn_record = await session.get(SourceConnection, body.connection_id)
-            if conn_record is None:
-                raise HTTPException(404, f"Connection {body.connection_id} not found")
+        # 1. Load and validate connection record (required)
+        if not body.connection_id:
+            raise HTTPException(422, "connection_id is required — select a source connection from ETL Studio")
+        conn_record = await session.get(SourceConnection, body.connection_id)
+        if conn_record is None:
+            raise HTTPException(404, f"Source connection {body.connection_id} not found")
+        if not conn_record.password:
+            raise HTTPException(422, "Connection has no stored password — test it first from Source connections")
 
-        # 2. Introspect columns via the connection (or built-in catalog fallback)
-        cols, pks = await _resolve_src_columns(body.src_type, body.src_table, connection=conn_record)
+        # 2. Introspect columns via the connection
+        cols, pks = await _resolve_src_columns(body.src_table, connection=conn_record)
 
         # Honour explicit PKs from request; fall back to introspected ones
         if body.src_pks:
@@ -194,7 +180,7 @@ data:
                         "dbtype": dbtype_label,
                         "table":  body.src_table,
                         "pk":     pks[0] if pks else "id",
-                        "conn":   SOURCES.get(body.src_type, {}).get("catalog", ""),
+                        "conn":   conn_record.name,
                     },
                 },
                 {
@@ -393,24 +379,29 @@ data:
         target_table: str = ""
         table_type: str = "native"
         startup_mode: str = "latest-offset"
+        connection_id: int | None = None   # required when nodes contains a CDC source
 
 
     @router.post("/preview-sql")
-    async def preview_sql(body: PreviewSqlRequest) -> dict:
+    async def preview_sql(
+        body: PreviewSqlRequest,
+        session: AsyncSession = Depends(get_session),
+    ) -> dict:
         """
         Generate Flink SQL from raw canvas nodes without a saved job record.
         Called by the UI's Flink SQL tab so the preview is always generated
         by the same backend logic that runs the job.
+        connection_id must be provided when the canvas has a CDC source node so
+        that columns can be introspected from the saved source connection.
 
         nodes must use the CanvasNode shape:
           { id, kind (src/trf/tgt), sub (oracle/doris/filter/…), label ("id\\ntable_name"), x, y }
-
-        The UI sends its raw node format; we normalise it here:
-          type=cdc-oracle  → kind=src, sub=oracle
-          type=doris-upsert/doris-append → kind=tgt, sub=doris
-          others           → kind=trf, sub=<type>
-        label is set to   "<node.id>\\n<data.table split on . pop>"
         """
+        # Resolve connection record for column introspection
+        conn_record: SourceConnection | None = None
+        if body.connection_id:
+            conn_record = await session.get(SourceConnection, body.connection_id)
+
         # Normalise raw canvas nodes (UI format) to CanvasNode shape
         gen_nodes: list[dict] = []
         src_table = ""
@@ -424,10 +415,20 @@ data:
             if t in ("cdc-oracle", "catalog", "files", "testdata") or t == "src":
                 if not src_table:
                     src_table = raw_table
+                # Determine sub-type from node type or db_type in data
+                _dbtype = (d.get("dbtype") or "").lower()
+                if t == "cdc-oracle" or _dbtype == "oracle":
+                    _sub = "oracle"
+                elif _dbtype in ("postgresql", "postgres"):
+                    _sub = "postgres"
+                elif _dbtype == "mongodb":
+                    _sub = "mongodb"
+                else:
+                    _sub = "oracle"
                 gen_nodes.append({
                     "id": n.get("id", ""),
                     "kind": "src",
-                    "sub": "oracle" if t in ("cdc-oracle", "src") else ("oracle" if t == "catalog" else t),
+                    "sub": _sub,
                     "label": n.get("id", "") + "\n" + raw_table,
                     "x": n.get("x", 0), "y": n.get("y", 0),
                 })
@@ -442,19 +443,6 @@ data:
                     "x": n.get("x", 0), "y": n.get("y", 0),
                 })
             else:
-                # For transform nodes the UI node's `data` dict holds the condition/
-                # expression in a type-specific key.  `n.get("label")` is just the
-                # display name (e.g. "TOTAL_AMOUNT"), NOT the SQL expression — so we
-                # must NOT use it as the condition.  Priority order:
-                #   1. d.condition  — filter nodes
-                #   2. d.expr       — columns / map nodes
-                #   3. d.sql        — customsql / pattern nodes
-                #   4. d.cond       — join / interval-join / window-join nodes
-                #   5. d.key        — dedup nodes
-                #   6. d.rules      — quality nodes
-                #   7. d.partBy     — topn nodes
-                #   8. d.groupBy    — group-agg / window-agg nodes
-                #   9. fall back to empty string (never the display label)
                 cond = (
                     d.get("condition") or
                     d.get("expr") or
@@ -474,12 +462,12 @@ data:
                     "x": n.get("x", 0), "y": n.get("y", 0),
                 })
 
-        # Introspect real columns from Oracle if we have a src table
+        # Introspect columns from the saved connection (if provided and src table known)
         cols: list[dict] = []
         pks: list[str] = []
-        if src_table:
+        if src_table and conn_record is not None:
             try:
-                cols, pks = await _resolve_src_columns("oracle", src_table)
+                cols, pks = await _resolve_src_columns(src_table, connection=conn_record)
             except Exception:
                 pass
         if not cols:
@@ -498,6 +486,7 @@ data:
             src_columns=cols,
             src_pks=pks,
             startup_mode=body.startup_mode,
+            conn=conn_record,
         )
 
         return {
@@ -1176,7 +1165,7 @@ data:
     # without polling.
     # ─────────────────────────────────────────────────────────────
 
-    # Map UI dbtype strings → SOURCES catalog key
+    # Map UI dbtype strings → db_type key
     _DBTYPE_TO_SRC: dict[str, str] = {
         "oracle":     "oracle",
         "Oracle":     "oracle",
@@ -1224,7 +1213,8 @@ data:
 
 
     async def _preview_event_stream(
-        source: str,
+        catalog: str,
+        schema: str,
         table: str,
         limit: int,
         where_clause: str = "",
@@ -1240,13 +1230,6 @@ data:
         where_clause is injected as a SQL WHERE predicate so filter-node
         conditions (e.g. TOTAL_AMOUNT > 50) are applied to the preview.
         """
-        src_meta = SOURCES.get(source)
-        if not src_meta:
-            yield f"data: {json.dumps({'error': f'Unknown source: {source}'})}\n\n"
-            return
-
-        catalog = src_meta["catalog"]
-        schema  = src_meta["schema"]
 
         # Introspect columns so we know the actual schema
         try:
@@ -1304,21 +1287,19 @@ data:
     async def preview_source(
         source: str  = Query("",   description="oracle | mongodb | postgres (or pass job_id)"),
         table:  str  = Query("",   description="Table name e.g. ORDERS (or pass job_id)"),
-        job_id: int  = Query(0,    description="Job ID — auto-resolves source+table from job record"),
+        job_id: int  = Query(0,    description="Job ID — auto-resolves source+table+connection from job record"),
+        connection_id: int = Query(0, description="Source connection ID — resolves catalog/schema"),
         limit:  int  = Query(50,   description="Max rows per poll (1–200)", ge=1, le=200),
         window: str  = Query("30s",description="Sample size: 30s→50 rows | 60s→100 rows | 100rows→100 rows"),
         session: AsyncSession = Depends(get_session),
     ) -> StreamingResponse:
         """
-        Return a sample of rows from Oracle, MongoDB, or PostgreSQL via Doris external catalog.
-        Canvas filter node conditions are applied as a WHERE clause so the preview
-        reflects what the pipeline actually produces.
+        Return a sample of rows via Doris external catalog of the given source connection.
         Returns Server-Sent Events (single-shot — one fetch, no polling).
 
-        Three ways to call:
-          1. Explicit:  ?source=oracle&table=ORDERS&window=30s
-          2. By job ID: ?job_id=12&window=30s   (resolves source+table+filter from job record)
-          3. Mixed:     ?job_id=12&source=oracle (source overrides the job's src_type)
+        Two ways to call:
+          1. By job ID: ?job_id=12  (resolves connection+source+table+filter from job record)
+          2. Explicit:  ?connection_id=1&table=ORDERS
 
         SSE events:
           {"cols": ["ORDER_ID", ...]}               — column schema (first event)
@@ -1326,36 +1307,33 @@ data:
           {"done": true, "total_seen": N}            — finished
           {"error": "..."}                           — query failed
         """
-        resolved_source = source
-        resolved_table  = table
-        where_clause    = ""
+        resolved_table = table
+        where_clause   = ""
+        conn_record: SourceConnection | None = None
 
-        # Resolve from job record when job_id is supplied or params are missing
-        if job_id or not (source and table):
-            j = None
-            if job_id:
-                j = await session.get(FlinkJob, job_id)
-            if j is None and not (source and table):
-                async def _err():
-                    yield f"data: {json.dumps({'error': 'Provide source+table or job_id'})}\n\n"
-                return StreamingResponse(_err(), media_type="text/event-stream",
-                                         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+        # Resolve everything from the job record when job_id is supplied
+        if job_id:
+            j = await session.get(FlinkJob, job_id)
             if j is not None:
-                if not resolved_source:
-                    resolved_source = j.src_type
                 if not resolved_table:
-                    resolved_table  = j.src_table
-                # Extract filter conditions from the job's canvas nodes
+                    resolved_table = j.src_table
                 where_clause = _extract_canvas_where(j.canvas_nodes_json or "[]")
+                if j.connection_id and not connection_id:
+                    conn_record = await session.get(SourceConnection, j.connection_id)
 
-        # Normalise UI label → API source key
-        src_key = _DBTYPE_TO_SRC.get(resolved_source, resolved_source.lower())
+        # Explicit connection_id overrides job-resolved one
+        if connection_id:
+            conn_record = await session.get(SourceConnection, connection_id)
 
-        if not src_key or not resolved_table:
-            async def _err2():
-                yield f"data: {json.dumps({'error': f'Cannot resolve source/table from: source={resolved_source!r} table={resolved_table!r}'})}\n\n"
-            return StreamingResponse(_err2(), media_type="text/event-stream",
+        if conn_record is None or not resolved_table:
+            async def _err():
+                yield f"data: {json.dumps({'error': 'Provide connection_id+table or a valid job_id'})}\n\n"
+            return StreamingResponse(_err(), media_type="text/event-stream",
                                      headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+        meta = _conn_to_meta(conn_record)
+        catalog = meta["catalog"]
+        schema  = meta["schema"]
 
         # Map window → row limit for the single-shot fetch
         if window == "100rows":
@@ -1366,12 +1344,12 @@ data:
             row_limit = min(limit, 50)
 
         log.info(
-            "preview: src=%s table=%s window=%s limit=%d where=%r job_id=%s",
-            src_key, resolved_table, window, row_limit, where_clause, job_id or "—",
+            "preview: conn=%s catalog=%s schema=%s table=%s window=%s limit=%d where=%r job_id=%s",
+            conn_record.name, catalog, schema, resolved_table, window, row_limit, where_clause, job_id or "—",
         )
 
         return StreamingResponse(
-            _preview_event_stream(src_key, resolved_table, row_limit, where_clause),
+            _preview_event_stream(catalog, schema, resolved_table, row_limit, where_clause),
             media_type="text/event-stream",
             headers={
                 "Cache-Control":    "no-cache",
@@ -2360,6 +2338,7 @@ data:
         prefix: str = ""
         table_type: str = Field(default="native", pattern="^(native|iceberg)$")
         change_mode: str = Field(default="upsert", pattern="^(upsert|append)$")
+        connection_id: int = Field(..., description="ID of the source connection to use (must have been tested successfully)")
 
         model_config = {"json_schema_extra": {
             "example": {
@@ -2369,6 +2348,7 @@ data:
                 "prefix": "ods_oracle_",
                 "table_type": "native",
                 "change_mode": "upsert",
+                "connection_id": 1,
             }
         }}
 
@@ -2521,6 +2501,7 @@ data:
         target_table: str
         table_type: str = Field(default="native", pattern="^(native|iceberg)$")
         sql_body: str = Field(..., min_length=10)
+        connection_id: int = Field(..., description="ID of the source connection to use")
 
         model_config = {"json_schema_extra": {
             "example": {
@@ -3537,17 +3518,15 @@ data:
         session: AsyncSession = Depends(get_session),
     ) -> dict:
         """
-        Test connectivity through the connection's registered Doris catalog.
+        Test connectivity by building a throw-away Doris catalog from the stored
+        credentials and running SHOW DATABASES / SHOW TABLES through it.
 
-        Fast path — when doris_catalog is already set on the record, the catalog
-        is pre-provisioned in the cluster (internal K8s DNS).  We probe it with a
-        SHOW TABLES query instead of creating a throw-away catalog, which avoids
-        the external-hostname resolution problem entirely.
+        This always validates the actual password on record — it never shortcuts
+        to the pre-provisioned catalog so that wrong credentials are caught here.
+        When doris_catalog is set it is included in the response for reference.
 
-        Slow path — when doris_catalog is null, we build a temporary catalog from
-        the saved credentials, run SHOW DATABASES, then drop it.  The host is
-        resolved to an IP via etl-api's DNS before being embedded in the JDBC URL
-        so that Doris FE (which cannot resolve .local names) can reach it.
+        The source host is resolved to an IP by etl-api before the JDBC URL is
+        embedded, because Doris FE cannot resolve internal .local names on its own.
         """
         conn = await _get_or_404(session, conn_id)
 
@@ -3557,28 +3536,7 @@ data:
             conn.mongo_database or "admin"
         ) or "information_schema"
 
-        # ── Fast path: reuse an already-registered Doris catalog ─────────────────
-        if conn.doris_catalog:
-            catalog = conn.doris_catalog
-            log.info("Testing connection id=%d via pre-registered catalog %s", conn_id, catalog)
-            try:
-                # Use show_tables_in_catalog which handles both JDBC and trino-connector catalogs
-                tables = await dc.show_tables_in_catalog(catalog, schema)
-                if tables is None:
-                    raise Exception("catalog probe returned no result")
-                return {
-                    "status": "connected",
-                    "catalog": catalog,
-                    "host": conn.host or conn.mongo_hosts,
-                    "schema": schema,
-                    "table_count": len(tables),
-                    "tables": tables,
-                }
-            except Exception as exc:
-                log.warning("Connection test (fast path) failed for id=%d: %s", conn_id, exc)
-                raise HTTPException(502, f"Connection test failed: {exc}") from exc
-
-        # ── Slow path: build a temporary catalog from saved credentials ──────────
+        # ── Credential probe: always use a tmp catalog built from stored password ──
         if not conn.password:
             raise HTTPException(
                 422,
@@ -3639,6 +3597,7 @@ data:
 
             return {
                 "status": "connected",
+                "catalog": conn.doris_catalog,
                 "host": conn.host or conn.mongo_hosts,
                 "schema": schema,
                 "table_count": table_count,
@@ -5332,4 +5291,1176 @@ data:
 kind: ConfigMap
 metadata:
   name: etl-api-github-client
+  namespace: prod
+---
+apiVersion: v1
+data:
+  cdc.py: |
+    """
+    CDC pipeline router — full CRUD + Flink SQL Gateway submission.
+
+    POST   /api/etl/cdc/pipelines          create + introspect columns + generate SQL + create Doris tables
+    GET    /api/etl/cdc/pipelines          list all with live Flink status
+    GET    /api/etl/cdc/pipelines/{id}     detail
+    POST   /api/etl/cdc/pipelines/{id}/start  submit to Flink SQL Gateway
+    POST   /api/etl/cdc/pipelines/{id}/stop   cancel Flink jobs
+    GET    /api/etl/cdc/pipelines/{id}/status live metrics from Flink REST
+    DELETE /api/etl/cdc/pipelines/{id}     cancel + delete
+    """
+    from __future__ import annotations
+
+    import json
+    import logging
+    from datetime import datetime
+
+    from fastapi import APIRouter, Depends, HTTPException
+    from pydantic import BaseModel
+    from sqlalchemy import select
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from app import doris_client as dc, flink_client as fc
+    from app.database import get_session
+    from app.models import CdcPipeline, SourceConnection
+    from app.routers.connections import _conn_to_meta
+    from app.schemas import CdcPipelineCreate, CdcPipelineOut, CdcStatusOut
+    from app.sql_generator import generate_cdc_sql
+
+    log = logging.getLogger(__name__)
+    router = APIRouter(prefix="/api/etl/cdc", tags=["cdc"])
+
+
+    # ─────────────────────────────────────────────────────────────
+    # helpers
+    # ─────────────────────────────────────────────────────────────
+
+    def _pipe_out(p: CdcPipeline) -> CdcPipelineOut:
+        return CdcPipelineOut(
+            id=p.id,
+            name=p.name,
+            src_type=p.src_type,
+            schema_name=p.schema_name,
+            tables=json.loads(p.tables_json or "[]"),
+            target_db=p.target_db,
+            prefix=p.prefix,
+            table_type=p.table_type,
+            change_mode=p.change_mode,
+            generated_sql=p.generated_sql,
+            flink_job_ids=json.loads(p.flink_job_ids_json or "[]"),
+            status=p.status,
+            error_msg=p.error_msg,
+            created_at=p.created_at,
+            updated_at=p.updated_at,
+        )
+
+
+    async def _get_or_404(session: AsyncSession, pipeline_id: int) -> CdcPipeline:
+        p = await session.get(CdcPipeline, pipeline_id)
+        if not p:
+            raise HTTPException(404, f"CDC pipeline {pipeline_id} not found")
+        return p
+
+
+    async def _introspect_columns(conn: SourceConnection, tables: list[str]) -> tuple[dict, dict]:
+        """
+        Introspect column definitions and primary keys for each table using the
+        catalog/schema derived from the given source connection record.
+        Returns (columns_map, pk_map).
+        """
+        meta = _conn_to_meta(conn)
+        columns_map: dict[str, list[dict]] = {}
+        pk_map: dict[str, list[str]] = {}
+
+        for table in tables:
+            try:
+                cols = await dc.describe_table(meta["catalog"], meta["schema"], table)
+                columns_map[table] = cols
+                pks = [c["name"] for c in cols if c.get("key")]
+                if not pks:
+                    pks = [cols[0]["name"]] if cols else ["id"]
+                pk_map[table] = pks
+            except Exception as exc:
+                log.warning("Failed to introspect %s via %s: %s — using placeholder", table, conn.name, exc)
+                columns_map[table] = [
+                    {"name": "id", "type": "BIGINT", "nullable": False, "key": True},
+                    {"name": "created_at", "type": "TIMESTAMP", "nullable": True, "key": False},
+                    {"name": "updated_at", "type": "TIMESTAMP", "nullable": True, "key": False},
+                ]
+                pk_map[table] = ["id"]
+
+        return columns_map, pk_map
+
+
+    # ─────────────────────────────────────────────────────────────
+    # COMPILE PREVIEW (dry-run SQL generation, no DB writes)
+    # ─────────────────────────────────────────────────────────────
+
+    class CompilePreviewRequest(BaseModel):
+        src_type: str
+        tables: list[str]
+        prefix: str = ""
+        table_type: str = "native"
+        change_mode: str = "upsert"
+        connection_id: int
+
+
+    @router.post("/compile-preview")
+    async def compile_preview(
+        body: CompilePreviewRequest,
+        session: AsyncSession = Depends(get_session),
+    ) -> dict:
+        """
+        Generate Flink SQL for a CDC pipeline without persisting anything.
+        Used by the wizard validate step to show the SQL preview.
+        Requires a valid connection_id referencing a saved source connection.
+        """
+        conn = await session.get(SourceConnection, body.connection_id)
+        if conn is None:
+            raise HTTPException(404, f"Source connection {body.connection_id} not found")
+        if not conn.password:
+            raise HTTPException(422, "Connection has no stored password — test it first from Source connections")
+        meta = _conn_to_meta(conn)
+
+        # Introspect columns (best-effort, falls back to placeholder schema)
+        columns_map, pk_map = await _introspect_columns(conn, body.tables)
+
+        # Generate SQL
+        sql_result = generate_cdc_sql(
+            src_type=body.src_type,
+            schema=meta["schema"],
+            tables=body.tables,
+            columns_map=columns_map,
+            pk_map=pk_map,
+            target_prefix=body.prefix,
+            table_type=body.table_type,
+            change_mode=body.change_mode,
+        )
+
+        # Build a landing list for the UI (source → target table)
+        landing = [
+            {
+                "source_table": t,
+                "target_table": f"ODS_CACHING.{body.prefix}{t.lower()}",
+                "table_type": body.table_type,
+            }
+            for t in body.tables
+        ]
+
+        full_sql = "\n\n-- ───────────────\n\n".join(sql_result["statements"])
+        return {
+            "success": True,
+            "sql": full_sql,
+            "landing": landing,
+            "table_count": len(body.tables),
+        }
+
+
+    # ─────────────────────────────────────────────────────────────
+    # CREATE
+    # ─────────────────────────────────────────────────────────────
+
+    @router.post("/pipelines", response_model=CdcPipelineOut, status_code=201)
+    async def create_pipeline(
+        body: CdcPipelineCreate,
+        session: AsyncSession = Depends(get_session),
+    ) -> CdcPipelineOut:
+        """
+        Create a new CDC pipeline:
+        1. Load and validate source connection
+        2. Introspect real column schemas from source via Doris external catalog
+        3. Generate Flink SQL (source DDL + sink DDL + INSERT per table)
+        4. Create ODS_CACHING database
+        5. Create native target tables in ODS_CACHING (for native mode)
+        6. Store pipeline config + SQL in PostgreSQL
+        """
+        conn = await session.get(SourceConnection, body.connection_id)
+        if conn is None:
+            raise HTTPException(404, f"Source connection {body.connection_id} not found")
+        if not conn.password:
+            raise HTTPException(
+                422,
+                "Connection has no stored password — open Source connections, edit it, enter the "
+                "password, then click Test connection before creating a pipeline.",
+            )
+        if conn.db_type != body.src_type:
+            raise HTTPException(
+                400,
+                f"Connection '{conn.name}' is type '{conn.db_type}' but pipeline src_type is '{body.src_type}'",
+            )
+
+        meta = _conn_to_meta(conn)
+        schema_name = meta["schema"]
+
+        # 1. Introspect columns
+        columns_map, pk_map = await _introspect_columns(conn, body.tables)
+
+        # 2. Generate Flink SQL
+        sql_result = generate_cdc_sql(
+            src_type=body.src_type,
+            schema=schema_name,
+            tables=body.tables,
+            columns_map=columns_map,
+            pk_map=pk_map,
+            target_prefix=body.prefix,
+            table_type=body.table_type,
+            change_mode=body.change_mode,
+        )
+        full_sql = "\n\n-- ───────────────\n\n".join(sql_result["statements"])
+
+        # 3. Ensure ODS_CACHING exists
+        try:
+            await dc.ensure_ods_caching()
+        except Exception as exc:
+            log.warning("ODS_CACHING creation failed: %s", exc)
+
+        # 4. Create Doris target tables
+        for table in body.tables:
+            tgt_table = f"{body.prefix}{table.lower()}"
+            try:
+                if body.table_type == "iceberg":
+                    await dc.create_iceberg_table(
+                        tgt_table,
+                        columns_map[table],
+                        pk_map[table],
+                        namespace="ODS_CACHING",
+                    )
+                    log.info("Created Iceberg table: ODS_CACHING.%s", tgt_table)
+                else:
+                    await dc.create_ods_table_native(
+                        tgt_table,
+                        columns_map[table],
+                        pk_map[table],
+                    )
+                    log.info("Created ODS table: ODS_CACHING.%s", tgt_table)
+            except Exception as exc:
+                log.warning("Table creation for %s failed: %s", tgt_table, exc)
+
+        # 5. Persist to PostgreSQL
+        pipeline = CdcPipeline(
+            name=body.name,
+            src_type=body.src_type,
+            schema_name=schema_name,
+            tables_json=json.dumps(body.tables),
+            columns_json=json.dumps(columns_map),
+            pk_map_json=json.dumps(pk_map),
+            target_db=body.target_db,
+            prefix=body.prefix,
+            table_type=body.table_type,
+            change_mode=body.change_mode,
+            generated_sql=full_sql,
+            flink_job_ids_json="[]",
+            status="draft",
+        )
+        session.add(pipeline)
+        await session.commit()
+        await session.refresh(pipeline)
+        log.info("CDC pipeline created: id=%d name=%s", pipeline.id, pipeline.name)
+        return _pipe_out(pipeline)
+
+
+    # ─────────────────────────────────────────────────────────────
+    # LIST
+    # ─────────────────────────────────────────────────────────────
+
+    @router.get("/pipelines", response_model=list[CdcPipelineOut])
+    async def list_pipelines(
+        session: AsyncSession = Depends(get_session),
+    ) -> list[CdcPipelineOut]:
+        """List all CDC pipelines. Enriches status from Flink REST API."""
+        result = await session.execute(select(CdcPipeline).order_by(CdcPipeline.created_at.desc()))
+        pipelines = result.scalars().all()
+
+        out = []
+        for p in pipelines:
+            # Enrich live status from Flink
+            job_ids = json.loads(p.flink_job_ids_json or "[]")
+            if job_ids and p.status in ("running", "stopped"):
+                try:
+                    states = []
+                    for jid in job_ids:
+                        js = await fc.get_job_status(jid)
+                        states.append(js.get("state", "UNKNOWN"))
+                    if any(s == "RUNNING" for s in states):
+                        p.status = "running"
+                    elif any(s == "FAILED" for s in states):
+                        p.status = "error"
+                    elif all(s in ("CANCELED", "FINISHED") for s in states):
+                        p.status = "stopped"
+                except Exception:
+                    pass  # Keep stored status on network error
+            out.append(_pipe_out(p))
+        return out
+
+
+    # ─────────────────────────────────────────────────────────────
+    # GET DETAIL
+    # ─────────────────────────────────────────────────────────────
+
+    @router.get("/pipelines/{pipeline_id}", response_model=CdcPipelineOut)
+    async def get_pipeline(
+        pipeline_id: int,
+        session: AsyncSession = Depends(get_session),
+    ) -> CdcPipelineOut:
+        p = await _get_or_404(session, pipeline_id)
+        return _pipe_out(p)
+
+
+    # ─────────────────────────────────────────────────────────────
+    # START
+    # ─────────────────────────────────────────────────────────────
+
+    class CdcStartRequest(BaseModel):
+        startup_mode: str = "latest-offset"
+        # "latest-offset" — stream from current log position, no snapshot (default; safe for restarts)
+        #                   valid for oracle-cdc, postgres-cdc, mongodb-cdc
+        # "initial"       — full table snapshot then stream
+        # "never"         — postgres-cdc only: skip snapshot, start at current WAL position
+
+
+    @router.post("/pipelines/{pipeline_id}/start", response_model=CdcPipelineOut)
+    async def start_pipeline(
+        pipeline_id: int,
+        body: CdcStartRequest = CdcStartRequest(),
+        session: AsyncSession = Depends(get_session),
+    ) -> CdcPipelineOut:
+        """
+        Submit the CDC pipeline to Flink SQL Gateway.
+
+        Regenerates Flink SQL from stored metadata on every start so that the
+        latest sql_generator template is used (FileDatabaseHistory, correct
+        scan.startup.mode).  This fixes the DebeziumException: db history topic
+        missing crash that occurs when old SQL referencing the Kafka history topic
+        was stored.
+
+        startup_mode defaults to "never" — safe for restarts (stream from current
+        log position without re-snapshotting).  Pass "initial" for a first-ever
+        start to load existing table data.
+        """
+        p = await _get_or_404(session, pipeline_id)
+
+        if p.status == "running":
+            raise HTTPException(400, "Pipeline is already running")
+
+        # Regenerate SQL from stored metadata using the current sql_generator template.
+        # This guarantees FileDatabaseHistory and the requested startup_mode are used,
+        # regardless of what was stored when the pipeline was first created.
+        columns_map = json.loads(p.columns_json or "{}")
+        pk_map = json.loads(p.pk_map_json or "{}")
+        tables = json.loads(p.tables_json or "[]")
+        if columns_map and pk_map and tables:
+            sql_result = generate_cdc_sql(
+                src_type=p.src_type,
+                schema=p.schema_name,
+                tables=tables,
+                columns_map=columns_map,
+                pk_map=pk_map,
+                target_prefix=p.prefix,
+                table_type=p.table_type,
+                change_mode=p.change_mode,
+                startup_mode=body.startup_mode,
+            )
+            full_sql = "\n\n-- ───────────────\n\n".join(sql_result["statements"])
+            p.generated_sql = full_sql
+            log.info(
+                "CDC pipeline %d SQL regenerated with startup_mode=%s",
+                pipeline_id, body.startup_mode,
+            )
+        else:
+            # Fallback: parse stored SQL (old pipelines without stored column metadata)
+            full_sql = p.generated_sql
+
+        # Split stored/regenerated SQL into individual statements for submission
+        parts = full_sql.split("-- ───────────────")
+        statements: list[str] = []
+        for part in parts:
+            for stmt in part.split(";"):
+                stmt = stmt.strip()
+                if stmt and len(stmt) > 10:
+                    statements.append(stmt + ";")
+
+        if not statements:
+            raise HTTPException(400, "No SQL statements found — regenerate the pipeline")
+
+        p.status = "running"
+        p.error_msg = None
+        await session.commit()
+
+        try:
+            session_handle, job_ids = await fc.submit_sql_pipeline(
+                statements, job_name=p.name,
+            )
+            p.flink_job_ids_json = json.dumps(job_ids)
+            p.flink_session_handle = session_handle
+            p.status = "running"
+            p.error_msg = None
+            log.info("CDC pipeline %d started, session=%s job_ids=%s", pipeline_id, session_handle, job_ids)
+        except Exception as exc:
+            log.error("CDC pipeline %d start failed: %s", pipeline_id, exc)
+            p.status = "error"
+            p.error_msg = str(exc)
+
+        p.updated_at = datetime.utcnow()
+        await session.commit()
+        await session.refresh(p)
+        return _pipe_out(p)
+
+
+    # ─────────────────────────────────────────────────────────────
+    # STOP
+    # ─────────────────────────────────────────────────────────────
+
+    @router.post("/pipelines/{pipeline_id}/stop", response_model=CdcPipelineOut)
+    async def stop_pipeline(
+        pipeline_id: int,
+        session: AsyncSession = Depends(get_session),
+    ) -> CdcPipelineOut:
+        """Cancel all Flink jobs for this pipeline."""
+        p = await _get_or_404(session, pipeline_id)
+        errors: list[str] = []
+        # Closing the SQL Gateway session cancels all jobs inside it
+        if p.flink_session_handle:
+            try:
+                await fc.close_session(p.flink_session_handle)
+                p.flink_session_handle = None
+            except Exception as exc:
+                errors.append(f"session {p.flink_session_handle}: {exc}")
+        else:
+            # Fallback: cancel individual jobs via REST if session handle is unknown
+            job_ids = json.loads(p.flink_job_ids_json or "[]")
+            for jid in job_ids:
+                try:
+                    await fc.cancel_job(jid)
+                except Exception as exc:
+                    errors.append(f"{jid}: {exc}")
+        p.status = "stopped"
+        p.error_msg = "; ".join(errors) if errors else None
+        p.updated_at = datetime.utcnow()
+        await session.commit()
+        await session.refresh(p)
+        return _pipe_out(p)
+
+
+    # ─────────────────────────────────────────────────────────────
+    # STATUS (live metrics)
+    # ─────────────────────────────────────────────────────────────
+
+    @router.get("/pipelines/{pipeline_id}/status", response_model=CdcStatusOut)
+    async def pipeline_status(
+        pipeline_id: int,
+        session: AsyncSession = Depends(get_session),
+    ) -> CdcStatusOut:
+        """Return live Flink job status + metrics + checkpoint history."""
+        p = await _get_or_404(session, pipeline_id)
+        job_ids = json.loads(p.flink_job_ids_json or "[]")
+
+        job_states: list[dict] = []
+        all_metrics: dict = {}
+        all_checkpoints: list[dict] = []
+
+        for jid in job_ids:
+            js = await fc.get_job_status(jid)
+            job_states.append(js)
+            metrics = await fc.get_job_metrics(jid)
+            all_metrics.update(metrics)
+            cps = await fc.get_job_checkpoints(jid)
+            all_checkpoints.extend(cps)
+
+        return CdcStatusOut(
+            pipeline_id=p.id,
+            pipeline_name=p.name,
+            status=p.status,
+            flink_job_ids=job_ids,
+            job_states=job_states,
+            metrics=all_metrics,
+            checkpoints=all_checkpoints,
+        )
+
+
+    # ─────────────────────────────────────────────────────────────
+    # DELETE
+    # ─────────────────────────────────────────────────────────────
+
+    @router.delete("/pipelines/{pipeline_id}")
+    async def delete_pipeline(
+        pipeline_id: int,
+        session: AsyncSession = Depends(get_session),
+    ) -> dict:
+        """Cancel Flink jobs (if running) then delete pipeline from DB."""
+        p = await _get_or_404(session, pipeline_id)
+        job_ids = json.loads(p.flink_job_ids_json or "[]")
+        if p.status == "running":
+            for jid in job_ids:
+                try:
+                    await fc.cancel_job(jid)
+                except Exception:
+                    pass
+        await session.delete(p)
+        await session.commit()
+        return {"success": True, "deleted_id": pipeline_id}
+kind: ConfigMap
+metadata:
+  name: etl-api-cdc-router
+  namespace: prod
+---
+apiVersion: v1
+data:
+  sqlmesh_etl.py: |
+    """
+    SQLMesh ETL router.
+
+    POST   /api/etl/sqlmesh/models              create model + write SQL file
+    GET    /api/etl/sqlmesh/models              list all models with status
+    GET    /api/etl/sqlmesh/models/{id}         detail + SQL file content
+    PUT    /api/etl/sqlmesh/models/{id}         update model SQL/config
+    DELETE /api/etl/sqlmesh/models/{id}         delete model + SQL file
+
+    POST   /api/etl/sqlmesh/models/{id}/plan    run sqlmesh plan (dry-run, no apply)
+    POST   /api/etl/sqlmesh/models/{id}/apply   run sqlmesh plan --auto-apply
+    POST   /api/etl/sqlmesh/models/{id}/run     run sqlmesh run (current interval)
+    POST   /api/etl/sqlmesh/models/{id}/backfill  run backfill for date range
+    POST   /api/etl/sqlmesh/models/{id}/audit   run sqlmesh audit
+    GET    /api/etl/sqlmesh/models/{id}/runs    list run history
+    GET    /api/etl/sqlmesh/models/{id}/audits  list audit results
+    """
+    from __future__ import annotations
+
+    import json
+    import logging
+    from datetime import datetime
+
+    from fastapi import APIRouter, Depends, HTTPException
+    from sqlalchemy import select
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from app import doris_client as dc
+    from app.database import get_session
+    from app.models import AuditResult, RunHistory, SqlmeshModel, SourceConnection
+    from app.routers.connections import _conn_to_meta
+    from app.schemas import (
+        ApplyRequest,
+        AuditResultOut,
+        BackfillRequest,
+        PlanRequest,
+        PlanResult,
+        RunHistoryOut,
+        RunRequest,
+        SqlmeshModelCreate,
+        SqlmeshModelOut,
+        SqlmeshModelUpdate,
+    )
+    from app.sqlmesh_runner import (
+        build_model_sql,
+        delete_model_file,
+        model_file_path,
+        read_model_file,
+        run_apply,
+        run_audit,
+        run_backfill,
+        run_now,
+        run_plan,
+        write_model_file,
+    )
+
+    log = logging.getLogger(__name__)
+    router = APIRouter(prefix="/api/etl/sqlmesh", tags=["sqlmesh-etl"])
+
+
+    # ─────────────────────────────────────────────────────────────
+    # helpers
+    # ─────────────────────────────────────────────────────────────
+
+    def _model_out(m: SqlmeshModel) -> SqlmeshModelOut:
+        return SqlmeshModelOut(
+            id=m.id,
+            name=m.name,
+            src_type=m.src_type,
+            src_tables=json.loads(m.src_tables_json or "[]"),
+            kind=m.kind,
+            cron=m.cron,
+            time_col=m.time_col,
+            grain=m.grain,
+            target_table=m.target_table,
+            table_type=m.table_type,
+            sql_body=m.sql_body,
+            sql_file_path=m.sql_file_path,
+            env=m.env,
+            status=m.status,
+            last_run=m.last_run,
+            error_msg=m.error_msg,
+            created_at=m.created_at,
+            updated_at=m.updated_at,
+        )
+
+
+    async def _get_or_404(session: AsyncSession, model_id: int) -> SqlmeshModel:
+        m = await session.get(SqlmeshModel, model_id)
+        if not m:
+            raise HTTPException(404, f"SQLMesh model {model_id} not found")
+        return m
+
+
+    def _build_and_write_model(m: SqlmeshModel) -> str:
+        """Generate the full model SQL and write it to disk. Returns file path."""
+        sql_content = build_model_sql(
+            model_name=m.name,
+            target_table=m.target_table,
+            kind=m.kind,
+            cron=m.cron,
+            grain=m.grain,
+            table_type=m.table_type,
+            time_col=m.time_col,
+            unique_key=m.unique_key,
+            sql_body=m.sql_body,
+        )
+        path = write_model_file(m.name, sql_content)
+        return str(path)
+
+
+    # ─────────────────────────────────────────────────────────────
+    # CREATE
+    # ─────────────────────────────────────────────────────────────
+
+    @router.post("/models", response_model=SqlmeshModelOut, status_code=201)
+    async def create_model(
+        body: SqlmeshModelCreate,
+        session: AsyncSession = Depends(get_session),
+    ) -> SqlmeshModelOut:
+        """
+        Create a SQLMesh ETL model:
+        1. Load and validate source connection
+        2. Ensure ODS_CACHING exists in Doris
+        3. Optionally create target table (native mode)
+        4. Build MODEL(...) SQL file and write to /app/models/
+        5. Persist to PostgreSQL
+        """
+        conn = await session.get(SourceConnection, body.connection_id)
+        if conn is None:
+            raise HTTPException(404, f"Source connection {body.connection_id} not found")
+        if not conn.password:
+            raise HTTPException(422, "Connection has no stored password — test it first from Source connections")
+        if conn.db_type != body.src_type:
+            raise HTTPException(
+                400,
+                f"Connection '{conn.name}' is type '{conn.db_type}' but model src_type is '{body.src_type}'",
+            )
+
+        # 1. Ensure ODS_CACHING
+        try:
+            await dc.ensure_ods_caching()
+        except Exception as exc:
+            log.warning("ODS_CACHING creation: %s", exc)
+
+        # 2. Create target table in Doris if native mode
+        if body.table_type == "native":
+            try:
+                meta = _conn_to_meta(conn)
+                first_table = body.src_tables[0] if body.src_tables else None
+                if first_table:
+                    cols = await dc.describe_table(meta["catalog"], meta["schema"], first_table)
+                    pks = [c["name"] for c in cols if c.get("key")] or (
+                        [cols[0]["name"]] if cols else ["id"]
+                    )
+                    await dc.create_ods_table_native(body.target_table, cols, pks)
+                    log.info("Created ODS table: ODS_CACHING.%s", body.target_table)
+            except Exception as exc:
+                log.warning("Target table creation for %s: %s", body.target_table, exc)
+
+        # 3. Persist model record
+        model = SqlmeshModel(
+            name=body.name,
+            src_type=body.src_type,
+            src_tables_json=json.dumps(body.src_tables),
+            kind=body.kind,
+            cron=body.cron,
+            time_col=body.time_col,
+            unique_key=body.unique_key,
+            grain=body.grain,
+            target_table=body.target_table,
+            table_type=body.table_type,
+            sql_body=body.sql_body,
+            sql_file_path="",
+            env="dev",
+            status="draft",
+            last_run="—",
+        )
+        session.add(model)
+        await session.flush()  # get model.id before writing file
+
+        # 4. Write SQL file
+        try:
+            file_path = _build_and_write_model(model)
+            model.sql_file_path = file_path
+        except Exception as exc:
+            log.warning("Model file write for %s: %s", body.name, exc)
+            model.sql_file_path = str(model_file_path(body.name))
+
+        await session.commit()
+        await session.refresh(model)
+        log.info("SQLMesh model created: id=%d name=%s file=%s", model.id, model.name, model.sql_file_path)
+        return _model_out(model)
+
+
+    # ─────────────────────────────────────────────────────────────
+    # LIST
+    # ─────────────────────────────────────────────────────────────
+
+    @router.get("/models", response_model=list[SqlmeshModelOut])
+    async def list_models(
+        session: AsyncSession = Depends(get_session),
+    ) -> list[SqlmeshModelOut]:
+        result = await session.execute(
+            select(SqlmeshModel).order_by(SqlmeshModel.created_at.desc())
+        )
+        models = result.scalars().all()
+        return [_model_out(m) for m in models]
+
+
+    # ─────────────────────────────────────────────────────────────
+    # GET DETAIL
+    # ─────────────────────────────────────────────────────────────
+
+    @router.get("/models/{model_id}", response_model=SqlmeshModelOut)
+    async def get_model(
+        model_id: int,
+        session: AsyncSession = Depends(get_session),
+    ) -> SqlmeshModelOut:
+        m = await _get_or_404(session, model_id)
+        # Refresh sql_body from disk if file exists
+        disk_sql = read_model_file(m.name)
+        if disk_sql:
+            m.sql_body = disk_sql
+        return _model_out(m)
+
+
+    # ─────────────────────────────────────────────────────────────
+    # UPDATE
+    # ─────────────────────────────────────────────────────────────
+
+    @router.put("/models/{model_id}", response_model=SqlmeshModelOut)
+    async def update_model(
+        model_id: int,
+        body: SqlmeshModelUpdate,
+        session: AsyncSession = Depends(get_session),
+    ) -> SqlmeshModelOut:
+        """Update model SQL/config and regenerate the SQL file."""
+        m = await _get_or_404(session, model_id)
+
+        if body.sql_body is not None:
+            m.sql_body = body.sql_body
+        if body.kind is not None:
+            m.kind = body.kind
+        if body.cron is not None:
+            m.cron = body.cron
+        if body.time_col is not None:
+            m.time_col = body.time_col
+        if body.unique_key is not None:
+            m.unique_key = body.unique_key
+        if body.grain is not None:
+            m.grain = body.grain
+        if body.table_type is not None:
+            m.table_type = body.table_type
+
+        # Regenerate SQL file
+        try:
+            file_path = _build_and_write_model(m)
+            m.sql_file_path = file_path
+        except Exception as exc:
+            log.warning("Model file update for %s: %s", m.name, exc)
+
+        m.updated_at = datetime.utcnow()
+        m.status = "draft"  # any edit resets to draft
+        await session.commit()
+        await session.refresh(m)
+        return _model_out(m)
+
+
+    # ─────────────────────────────────────────────────────────────
+    # DELETE
+    # ─────────────────────────────────────────────────────────────
+
+    @router.delete("/models/{model_id}")
+    async def delete_model(
+        model_id: int,
+        session: AsyncSession = Depends(get_session),
+    ) -> dict:
+        m = await _get_or_404(session, model_id)
+        # Remove SQL file from disk
+        try:
+            delete_model_file(m.name)
+        except Exception as exc:
+            log.warning("Model file delete for %s: %s", m.name, exc)
+        await session.delete(m)
+        await session.commit()
+        return {"success": True, "deleted_id": model_id}
+
+
+    # ─────────────────────────────────────────────────────────────
+    # PLAN (dry-run)
+    # ─────────────────────────────────────────────────────────────
+
+    @router.post("/models/{model_id}/plan", response_model=PlanResult)
+    async def plan_model(
+        model_id: int,
+        body: PlanRequest = PlanRequest(),
+        session: AsyncSession = Depends(get_session),
+    ) -> PlanResult:
+        """
+        Run sqlmesh plan for this model in the given environment.
+        Returns diff (added/modified/backfill_intervals) without applying.
+        """
+        m = await _get_or_404(session, model_id)
+
+        # Ensure SQL file is up to date
+        try:
+            _build_and_write_model(m)
+        except Exception as exc:
+            log.warning("Pre-plan file write for %s: %s", m.name, exc)
+
+        # Record a pending run
+        run = RunHistory(
+            model_id=m.id,
+            model_name=m.name,
+            model_type="sqlmesh",
+            env=body.env,
+            kind="plan",
+            interval_start=body.start,
+            rows_processed=0,
+            status="running",
+            started_at=datetime.utcnow(),
+        )
+        session.add(run)
+        await session.commit()
+
+        result = await run_plan(env=body.env, model_name=m.name)
+
+        run.status = "success" if result.get("success") else "failed"
+        run.error_msg = result.get("stderr") or None
+        run.finished_at = datetime.utcnow()
+        await session.commit()
+
+        return PlanResult(
+            success=result.get("success", False),
+            added=result.get("added", []),
+            modified=result.get("modified", []),
+            backfill_intervals=result.get("backfill_intervals", []),
+            summary=result.get("summary", ""),
+            raw_output=result.get("raw_output", ""),
+            stderr=result.get("stderr", ""),
+        )
+
+
+    # ─────────────────────────────────────────────────────────────
+    # APPLY
+    # ─────────────────────────────────────────────────────────────
+
+    @router.post("/models/{model_id}/apply")
+    async def apply_model(
+        model_id: int,
+        body: ApplyRequest = ApplyRequest(),
+        session: AsyncSession = Depends(get_session),
+    ) -> dict:
+        """
+        Run sqlmesh plan --auto-apply for this model.
+        Materialises the model into Doris ODS_CACHING.
+        """
+        m = await _get_or_404(session, model_id)
+
+        # Ensure ODS_CACHING and file are ready
+        try:
+            await dc.ensure_ods_caching()
+            _build_and_write_model(m)
+        except Exception as exc:
+            log.warning("Pre-apply setup for %s: %s", m.name, exc)
+
+        run = RunHistory(
+            model_id=m.id,
+            model_name=m.name,
+            model_type="sqlmesh",
+            env=body.env,
+            kind="apply",
+            interval_start=body.start,
+            rows_processed=0,
+            status="running",
+            started_at=datetime.utcnow(),
+        )
+        session.add(run)
+        m.status = "running"
+        m.env = body.env
+        await session.commit()
+
+        result = await run_apply(env=body.env, model_name=m.name)
+
+        run.status = "success" if result.get("success") else "failed"
+        run.raw_output = result.get("raw_output", "")[:5000]
+        run.error_msg = result.get("stderr") or None
+        run.finished_at = datetime.utcnow()
+
+        if result.get("success"):
+            m.status = "production" if body.env == "prod" else "dev"
+            m.last_run = datetime.utcnow().strftime("%Y-%m-%d %H:%M")
+            m.env = body.env
+            m.error_msg = None
+        else:
+            m.status = "error"
+            m.error_msg = result.get("stderr", "Apply failed")[:500]
+
+        m.updated_at = datetime.utcnow()
+        await session.commit()
+
+        return {
+            "success": result.get("success"),
+            "model_id": model_id,
+            "model_name": m.name,
+            "env": body.env,
+            "summary": result.get("summary", ""),
+            "raw_output": result.get("raw_output", "")[:2000],
+            "stderr": result.get("stderr", "")[:500],
+        }
+
+
+    # ─────────────────────────────────────────────────────────────
+    # RUN NOW
+    # ─────────────────────────────────────────────────────────────
+
+    @router.post("/models/{model_id}/run")
+    async def run_model_now(
+        model_id: int,
+        body: RunRequest = RunRequest(),
+        session: AsyncSession = Depends(get_session),
+    ) -> dict:
+        """Run sqlmesh run for the current interval."""
+        m = await _get_or_404(session, model_id)
+
+        run = RunHistory(
+            model_id=m.id,
+            model_name=m.name,
+            model_type="sqlmesh",
+            env=body.env,
+            kind="incremental",
+            rows_processed=0,
+            status="running",
+            started_at=datetime.utcnow(),
+        )
+        session.add(run)
+        await session.commit()
+
+        result = await run_now(model_name=m.name, env=body.env)
+
+        run.status = "success" if result.get("success") else "failed"
+        run.raw_output = result.get("raw_output", "")[:5000]
+        run.error_msg = result.get("stderr") or None
+        run.finished_at = datetime.utcnow()
+
+        if result.get("success"):
+            m.last_run = datetime.utcnow().strftime("%Y-%m-%d %H:%M")
+            m.error_msg = None
+        else:
+            m.error_msg = result.get("stderr", "Run failed")[:500]
+
+        m.updated_at = datetime.utcnow()
+        await session.commit()
+
+        return {
+            "success": result.get("success"),
+            "run_id": run.id,
+            "model_name": m.name,
+            "summary": result.get("summary", ""),
+        }
+
+
+    # ─────────────────────────────────────────────────────────────
+    # BACKFILL
+    # ─────────────────────────────────────────────────────────────
+
+    @router.post("/models/{model_id}/backfill")
+    async def backfill_model(
+        model_id: int,
+        body: BackfillRequest,
+        session: AsyncSession = Depends(get_session),
+    ) -> dict:
+        """
+        Run sqlmesh plan --restate-model for a date range.
+        Rebuilds historical intervals for the model.
+        """
+        m = await _get_or_404(session, model_id)
+
+        run = RunHistory(
+            model_id=m.id,
+            model_name=m.name,
+            model_type="sqlmesh",
+            env=body.env,
+            kind="backfill",
+            interval_start=body.start,
+            interval_end=body.end,
+            rows_processed=0,
+            status="running",
+            started_at=datetime.utcnow(),
+        )
+        session.add(run)
+        await session.commit()
+
+        result = await run_backfill(
+            model_name=m.name,
+            start=body.start,
+            end=body.end,
+            env=body.env,
+        )
+
+        run.status = "success" if result.get("success") else "failed"
+        run.raw_output = result.get("raw_output", "")[:5000]
+        run.error_msg = result.get("stderr") or None
+        run.finished_at = datetime.utcnow()
+
+        if result.get("success"):
+            m.last_run = datetime.utcnow().strftime("%Y-%m-%d %H:%M")
+            m.error_msg = None
+        else:
+            m.error_msg = result.get("stderr", "Backfill failed")[:500]
+
+        m.updated_at = datetime.utcnow()
+        await session.commit()
+
+        return {
+            "success": result.get("success"),
+            "run_id": run.id,
+            "model_name": m.name,
+            "start": body.start,
+            "end": body.end,
+            "summary": result.get("summary", ""),
+        }
+
+
+    # ─────────────────────────────────────────────────────────────
+    # AUDIT
+    # ─────────────────────────────────────────────────────────────
+
+    @router.post("/models/{model_id}/audit", response_model=list[AuditResultOut])
+    async def audit_model(
+        model_id: int,
+        session: AsyncSession = Depends(get_session),
+    ) -> list[AuditResultOut]:
+        """
+        Run sqlmesh audit for this model and persist audit results.
+        """
+        m = await _get_or_404(session, model_id)
+
+        audit_rows = await run_audit(model_name=m.name)
+
+        # Persist audit results
+        out: list[AuditResultOut] = []
+        for row in audit_rows:
+            ar = AuditResult(
+                model_id=m.id,
+                model_name=m.name,
+                audit_name=row.get("audit_name", "audit"),
+                columns_checked="",
+                result_status=row.get("result_status", "UNKNOWN"),
+                failing_rows=row.get("failing_rows", 0),
+                detail=row.get("detail"),
+                ran_at=datetime.utcnow(),
+            )
+            session.add(ar)
+            out.append(AuditResultOut(
+                id=0,  # will be set after flush
+                audit_name=ar.audit_name,
+                columns_checked=ar.columns_checked,
+                result_status=ar.result_status,
+                failing_rows=ar.failing_rows,
+                detail=ar.detail,
+                ran_at=ar.ran_at,
+            ))
+
+        await session.flush()
+
+        # Return with real IDs
+        result = await session.execute(
+            select(AuditResult)
+            .where(AuditResult.model_id == m.id)
+            .order_by(AuditResult.ran_at.desc())
+            .limit(50)
+        )
+        db_audits = result.scalars().all()
+        await session.commit()
+
+        return [
+            AuditResultOut(
+                id=a.id,
+                audit_name=a.audit_name,
+                columns_checked=a.columns_checked,
+                result_status=a.result_status,
+                failing_rows=a.failing_rows,
+                detail=a.detail,
+                ran_at=a.ran_at,
+            )
+            for a in db_audits
+        ]
+
+
+    # ─────────────────────────────────────────────────────────────
+    # RUN HISTORY
+    # ─────────────────────────────────────────────────────────────
+
+    @router.get("/models/{model_id}/runs", response_model=list[RunHistoryOut])
+    async def get_run_history(
+        model_id: int,
+        session: AsyncSession = Depends(get_session),
+    ) -> list[RunHistoryOut]:
+        m = await _get_or_404(session, model_id)
+        result = await session.execute(
+            select(RunHistory)
+            .where(RunHistory.model_id == m.id)
+            .order_by(RunHistory.started_at.desc())
+            .limit(100)
+        )
+        runs = result.scalars().all()
+        return [
+            RunHistoryOut(
+                id=r.id,
+                model_name=r.model_name,
+                model_type=r.model_type,
+                env=r.env,
+                kind=r.kind,
+                interval_start=r.interval_start,
+                interval_end=r.interval_end,
+                rows_processed=r.rows_processed,
+                status=r.status,
+                error_msg=r.error_msg,
+                started_at=r.started_at,
+                finished_at=r.finished_at,
+            )
+            for r in runs
+        ]
+
+
+    # ─────────────────────────────────────────────────────────────
+    # AUDIT RESULTS
+    # ─────────────────────────────────────────────────────────────
+
+    @router.get("/models/{model_id}/audits", response_model=list[AuditResultOut])
+    async def get_audit_results(
+        model_id: int,
+        session: AsyncSession = Depends(get_session),
+    ) -> list[AuditResultOut]:
+        m = await _get_or_404(session, model_id)
+        result = await session.execute(
+            select(AuditResult)
+            .where(AuditResult.model_id == m.id)
+            .order_by(AuditResult.ran_at.desc())
+            .limit(100)
+        )
+        audits = result.scalars().all()
+        return [
+            AuditResultOut(
+                id=a.id,
+                audit_name=a.audit_name,
+                columns_checked=a.columns_checked,
+                result_status=a.result_status,
+                failing_rows=a.failing_rows,
+                detail=a.detail,
+                ran_at=a.ran_at,
+            )
+            for a in audits
+        ]
+kind: ConfigMap
+metadata:
+  name: etl-api-sqlmesh-router
   namespace: prod

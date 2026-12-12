@@ -231,6 +231,12 @@ spec:
             - name: etl-api-connections-router
               mountPath: /app/app/routers/connections.py
               subPath: connections.py
+            - name: etl-api-cdc-router
+              mountPath: /app/app/routers/cdc.py
+              subPath: cdc.py
+            - name: etl-api-sqlmesh-router
+              mountPath: /app/app/routers/sqlmesh_etl.py
+              subPath: sqlmesh_etl.py
 
           readinessProbe:
             httpGet:
@@ -290,6 +296,12 @@ spec:
         - name: etl-api-connections-router
           configMap:
             name: etl-api-connections-router
+        - name: etl-api-cdc-router
+          configMap:
+            name: etl-api-cdc-router
+        - name: etl-api-sqlmesh-router
+          configMap:
+            name: etl-api-sqlmesh-router
 
 ---
 apiVersion: v1
