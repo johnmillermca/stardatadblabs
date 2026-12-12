@@ -6,3 +6,5 @@ pydantic==2.7.4
 httpx==0.27.0
 python-multipart==0.0.9
 aiomysql==0.2.0
+oracledb==2.4.1
+pymongo==4.10.1

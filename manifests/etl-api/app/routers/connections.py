@@ -43,28 +43,208 @@ router = APIRouter(prefix="/api/etl/connections", tags=["connections"])
 
 # ── helpers ───────────────────────────────────────────────────────────────────
 
-def _catalog_name(conn: SourceConnection) -> str:
-    """
-    Derive a Doris external catalog name from the connection.
-    Uses the stored doris_catalog if present, otherwise generates one from the
-    connection name (slugified).
-    """
-    if conn.doris_catalog:
-        return conn.doris_catalog
-    slug = re.sub(r"[^a-zA-Z0-9_]", "_", conn.name).lower()
-    return f"conn_{slug}"
+def _schema_for(conn: SourceConnection) -> str:
+    """Return the schema/database name to use for introspection."""
+    if conn.db_type == "oracle":
+        return conn.oracle_schema or "CACHE_TESTING"
+    elif conn.db_type == "postgres":
+        return conn.pg_schema or "public"
+    else:  # mongodb
+        return conn.mongo_database or "admin"
 
 
 def _conn_to_meta(conn: SourceConnection) -> dict:
-    """Return the catalog/schema meta dict used by doris_client introspect calls."""
-    catalog = _catalog_name(conn)
-    if conn.db_type == "oracle":
-        schema = conn.oracle_schema or "CACHE_TESTING"
-    elif conn.db_type == "postgres":
-        schema = conn.pg_schema or "public"
-    else:  # mongodb
-        schema = conn.mongo_database or "cache_testing"
-    return {"catalog": catalog, "schema": schema}
+    """Return the catalog/schema meta dict used by SQL generator / flink_etl."""
+    catalog = conn.doris_catalog or re.sub(r"[^a-zA-Z0-9_]", "_", conn.name).lower()
+    return {"catalog": catalog, "schema": _schema_for(conn)}
+
+
+# ── Direct-connect introspection helpers ──────────────────────────────────────
+
+async def _oracle_tables(conn: SourceConnection) -> list[str]:
+    """List tables in the Oracle schema using oracledb (thin mode, no Oracle Client)."""
+    import oracledb
+    host   = conn.host or "localhost"
+    port   = int(conn.port or 1521)
+    pdb    = conn.oracle_pdb or "XEPDB1"
+    schema = conn.oracle_schema or "CACHE_TESTING"
+    dsn    = f"{host}:{port}/{pdb}"
+    def _run():
+        with oracledb.connect(user=conn.username, password=conn.password, dsn=dsn) as db:
+            with db.cursor() as cur:
+                cur.execute(
+                    "SELECT table_name FROM all_tables WHERE owner = :schema ORDER BY table_name",
+                    schema=schema.upper(),
+                )
+                return [r[0] for r in cur.fetchall()]
+    import asyncio
+    return await asyncio.get_event_loop().run_in_executor(None, _run)
+
+
+async def _oracle_columns(conn: SourceConnection, table: str) -> list[dict]:
+    """Describe columns of an Oracle table using oracledb."""
+    import oracledb
+    host   = conn.host or "localhost"
+    port   = int(conn.port or 1521)
+    pdb    = conn.oracle_pdb or "XEPDB1"
+    schema = conn.oracle_schema or "CACHE_TESTING"
+    dsn    = f"{host}:{port}/{pdb}"
+    def _run():
+        with oracledb.connect(user=conn.username, password=conn.password, dsn=dsn) as db:
+            with db.cursor() as cur:
+                # Columns
+                cur.execute(
+                    """SELECT column_name, data_type, nullable
+                       FROM all_tab_columns
+                       WHERE owner = :schema AND table_name = :table
+                       ORDER BY column_id""",
+                    schema=schema.upper(), table=table.upper(),
+                )
+                cols = [{"name": r[0], "type": r[1], "nullable": r[2] == "Y", "key": False}
+                        for r in cur.fetchall()]
+                # Primary keys
+                cur.execute(
+                    """SELECT cols.column_name
+                       FROM all_constraints con
+                       JOIN all_cons_columns cols
+                         ON con.constraint_name = cols.constraint_name
+                        AND con.owner = cols.owner
+                       WHERE con.constraint_type = 'P'
+                         AND con.owner = :schema
+                         AND con.table_name = :table""",
+                    schema=schema.upper(), table=table.upper(),
+                )
+                pks = {r[0] for r in cur.fetchall()}
+                for c in cols:
+                    c["key"] = c["name"] in pks
+                return cols
+    import asyncio
+    return await asyncio.get_event_loop().run_in_executor(None, _run)
+
+
+async def _postgres_tables(conn: SourceConnection) -> list[str]:
+    """List tables in the PostgreSQL schema using asyncpg."""
+    import asyncpg
+    host   = conn.host or "localhost"
+    port   = int(conn.port or 5432)
+    db     = conn.pg_database or "postgres"
+    schema = conn.pg_schema or "public"
+    pg = await asyncpg.connect(
+        host=host, port=port, database=db,
+        user=conn.username, password=conn.password,
+        timeout=10,
+    )
+    try:
+        rows = await pg.fetch(
+            "SELECT tablename FROM pg_tables WHERE schemaname=$1 ORDER BY tablename",
+            schema,
+        )
+        return [r["tablename"] for r in rows]
+    finally:
+        await pg.close()
+
+
+async def _postgres_columns(conn: SourceConnection, table: str) -> list[dict]:
+    """Describe columns of a PostgreSQL table using asyncpg."""
+    import asyncpg
+    host   = conn.host or "localhost"
+    port   = int(conn.port or 5432)
+    db     = conn.pg_database or "postgres"
+    schema = conn.pg_schema or "public"
+    pg = await asyncpg.connect(
+        host=host, port=port, database=db,
+        user=conn.username, password=conn.password,
+        timeout=10,
+    )
+    try:
+        rows = await pg.fetch(
+            """SELECT c.column_name, c.udt_name, c.is_nullable,
+                      CASE WHEN kcu.column_name IS NOT NULL THEN true ELSE false END AS is_pk
+               FROM information_schema.columns c
+               LEFT JOIN information_schema.table_constraints tc
+                 ON tc.table_schema = c.table_schema AND tc.table_name = c.table_name
+                AND tc.constraint_type = 'PRIMARY KEY'
+               LEFT JOIN information_schema.key_column_usage kcu
+                 ON kcu.constraint_name = tc.constraint_name
+                AND kcu.column_name = c.column_name
+               WHERE c.table_schema = $1 AND c.table_name = $2
+               ORDER BY c.ordinal_position""",
+            schema, table,
+        )
+        return [
+            {"name": r["column_name"], "type": r["udt_name"].upper(),
+             "nullable": r["is_nullable"] == "YES", "key": r["is_pk"]}
+            for r in rows
+        ]
+    finally:
+        await pg.close()
+
+
+async def _mongo_tables(conn: SourceConnection) -> list[str]:
+    """List collections in the MongoDB database using pymongo."""
+    import pymongo
+    hosts    = conn.mongo_hosts or "localhost:27017"
+    database = conn.mongo_database or "admin"
+    rs       = conn.mongo_replica_set or ""
+    auth_src = conn.mongo_auth_source or "admin"
+    uri = f"mongodb://{conn.username}:{conn.password}@{hosts}/{database}?authSource={auth_src}"
+    if rs:
+        uri += f"&replicaSet={rs}"
+    client = pymongo.MongoClient(uri, serverSelectionTimeoutMS=10000)
+    try:
+        return sorted(client[database].list_collection_names())
+    finally:
+        client.close()
+
+
+async def _mongo_columns(conn: SourceConnection, table: str) -> list[dict]:
+    """Sample one document from a MongoDB collection to infer field names/types."""
+    import pymongo
+    hosts    = conn.mongo_hosts or "localhost:27017"
+    database = conn.mongo_database or "admin"
+    rs       = conn.mongo_replica_set or ""
+    auth_src = conn.mongo_auth_source or "admin"
+    uri = f"mongodb://{conn.username}:{conn.password}@{hosts}/{database}?authSource={auth_src}"
+    if rs:
+        uri += f"&replicaSet={rs}"
+    type_map = {
+        int: "INT", float: "DOUBLE", str: "VARCHAR", bool: "BOOLEAN",
+        bytes: "BINARY", list: "ARRAY", dict: "OBJECT",
+    }
+    client = pymongo.MongoClient(uri, serverSelectionTimeoutMS=10000)
+    try:
+        doc = client[database][table].find_one()
+        if not doc:
+            return [{"name": "_id", "type": "STRING", "nullable": False, "key": True}]
+        return [
+            {
+                "name": k,
+                "type": type_map.get(type(v), "STRING"),
+                "nullable": True,
+                "key": k == "_id",
+            }
+            for k, v in doc.items()
+        ]
+    finally:
+        client.close()
+
+
+def _clean_db_error(exc: Exception) -> str:
+    """Convert a raw DB exception into a short user-readable message."""
+    s = str(exc)
+    if re.search(r"ORA-01017|invalid username/password|logon denied", s, re.I):
+        return "Wrong username or password"
+    if re.search(r"ORA-12514|service.*not.*found", s, re.I):
+        return "Database / service name not found — check PDB name"
+    if re.search(r"ORA-12541|TNS:no listener|connection refused|timed out|No route", s, re.I):
+        return "Cannot reach host — check hostname and port"
+    if re.search(r"password authentication failed|28P01", s, re.I):
+        return "Wrong username or password"
+    if re.search(r"does not exist", s, re.I):
+        return "Database or schema not found — check the database/schema fields"
+    if re.search(r"Authentication failed|bad auth|Unauthorized", s, re.I):
+        return "Wrong username or password"
+    return s[:300] if s else "Connection failed"
 
 
 async def _get_or_404(session: AsyncSession, conn_id: int) -> SourceConnection:
@@ -253,221 +433,71 @@ async def delete_connection(
 
 # ── Test connectivity ─────────────────────────────────────────────────────────
 
-def _build_catalog_ddl(conn: SourceConnection, catalog_name: str) -> str:
-    """Build a Doris CREATE CATALOG statement using the connection's real credentials."""
-    if conn.db_type == "oracle":
-        host = conn.host or "localhost"
-        port = conn.port or "1521"
-        pdb  = conn.oracle_pdb or "XEPDB1"
-        user = conn.username or ""
-        pw   = conn.password or ""
-        schema = conn.oracle_schema or "CACHE_TESTING"
-        jdbc_url = f"jdbc:oracle:thin:@{host}:{port}/{pdb}"
-        return (
-            f"CREATE CATALOG IF NOT EXISTS `{catalog_name}` PROPERTIES (\n"
-            f"  'type'         = 'jdbc',\n"
-            f"  'user'         = '{user}',\n"
-            f"  'password'     = '{pw}',\n"
-            f"  'jdbc_url'     = '{jdbc_url}',\n"
-            f"  'driver_url'   = 'https://repo1.maven.org/maven2/com/oracle/database/jdbc/ojdbc8/21.1.0.0/ojdbc8-21.1.0.0.jar',\n"
-            f"  'driver_class' = 'oracle.jdbc.driver.OracleDriver'\n"
-            f");"
-        )
-    elif conn.db_type == "postgres":
-        host = conn.host or "localhost"
-        port = conn.port or "5432"
-        db   = conn.pg_database or "postgres"
-        user = conn.username or ""
-        pw   = conn.password or ""
-        jdbc_url = f"jdbc:postgresql://{host}:{port}/{db}"
-        return (
-            f"CREATE CATALOG IF NOT EXISTS `{catalog_name}` PROPERTIES (\n"
-            f"  'type'         = 'jdbc',\n"
-            f"  'user'         = '{user}',\n"
-            f"  'password'     = '{pw}',\n"
-            f"  'jdbc_url'     = '{jdbc_url}',\n"
-            f"  'driver_url'   = 'https://repo1.maven.org/maven2/org/postgresql/postgresql/42.5.1/postgresql-42.5.1.jar',\n"
-            f"  'driver_class' = 'org.postgresql.Driver'\n"
-            f");"
-        )
-    else:  # mongodb — Doris uses a trino-connector catalog, same as the pre-provisioned 'mongodb' catalog
-        hosts = conn.mongo_hosts or "localhost:27017"
-        user  = conn.username or ""
-        pw    = conn.password or ""
-        db    = conn.mongo_database or "admin"
-        rs    = conn.mongo_replica_set or ""
-        auth  = conn.mongo_auth_source or "admin"
-        rs_param = f"&replicaSet={rs}" if rs else ""
-        mongo_url = f"mongodb://{user}:{pw}@{hosts}/{db}?authSource={auth}{rs_param}"
-        return (
-            f"CREATE CATALOG IF NOT EXISTS `{catalog_name}` PROPERTIES (\n"
-            f"  'type'                          = 'trino-connector',\n"
-            f"  'trino.connector.name'          = 'mongodb',\n"
-            f"  'trino.mongodb.connection-url'  = '{mongo_url}',\n"
-            f"  'trino.mongodb.schema-collection' = '_schema'\n"
-            f");"
-        )
-
-
-def _clean_db_error(exc: Exception) -> str:
-    """
-    Convert a raw Doris / JDBC / network exception into a short, user-readable
-    message.  Strips aiomysql tuple noise and known Oracle/PG error codes.
-    """
-    s = str(exc)
-    # aiomysql wraps Doris errors as (errno, 'msg') — extract the message string
-    import re as _re
-    m = _re.search(r"detailMessage\s*=\s*([^\n'\"]+)", s)
-    if m:
-        s = m.group(1).strip()
-    # Host unreachable / DNS failure / network error
-    if _re.search(r"Connection refused|connect timed out|UnknownHostException|"
-                  r"nodename nor servname|failed to resolve|No route to host|"
-                  r"The connection attempt failed|connection attempt failed", s, _re.I):
-        return "Cannot reach host — check hostname and port"
-    # Wrong password / invalid credentials
-    if _re.search(r"invalid username/password|ORA-01017|logon denied|"
-                  r"password authentication failed|28P01", s, _re.I):
-        return "Wrong username or password"
-    # Wrong service / database name
-    if _re.search(r"ORA-12514|service.*not.*found|database.*does not exist", s, _re.I):
-        return "Database / service name not found — check CDB/PDB name or database field"
-    # Generic JDBC failure — return just the last meaningful clause
-    if _re.search(r"Test FE Connection to JDBC Failed", s, _re.I):
-        parts = _re.split(r":\s*", s)
-        last = parts[-1].strip()
-        if 5 < len(last) < 200:
-            return last
-        return "JDBC connection failed — check credentials and host"
-    # Strip leading errCode boilerplate
-    s = _re.sub(r"^errCode\s*=\s*\d+,\s*", "", s).strip()
-    return s[:300] if s else "Connection test failed"
-
-
 @router.post("/{conn_id}/test")
 async def test_connection(
     conn_id: int,
     session: AsyncSession = Depends(get_session),
 ) -> dict:
     """
-    Test connectivity by building a throw-away Doris catalog from the stored
-    credentials and running SHOW DATABASES / SHOW TABLES through it.
-
-    This always validates the actual password on record — it never shortcuts
-    to the pre-provisioned catalog so that wrong credentials are caught here.
-    When doris_catalog is set it is included in the response for reference.
-
-    The source host is resolved to an IP by etl-api before the JDBC URL is
-    embedded, because Doris FE cannot resolve internal .local names on its own.
+    Test connectivity by connecting directly to the source database and listing tables.
+    Uses oracledb (Oracle), asyncpg (PostgreSQL), or pymongo (MongoDB).
     """
     conn = await _get_or_404(session, conn_id)
-
-    schema = (
-        conn.oracle_schema  if conn.db_type == "oracle"   else
-        conn.pg_schema      if conn.db_type == "postgres"  else
-        conn.mongo_database or "admin"
-    ) or "information_schema"
-
-    # ── Credential probe: always use a tmp catalog built from stored password ──
     if not conn.password:
-        raise HTTPException(
-            422,
-            "No password stored for this connection — edit it and enter the password, then test again.",
-        )
-
-    import re as _re
-    slug = _re.sub(r"[^a-zA-Z0-9_]", "_", conn.name).lower()
-    tmp_cat = f"t{conn.id}_{slug}_tmp"
-
-    # Resolve hostname to IP — Doris FE cannot resolve .local names
-    import socket as _socket
-    _orig_host = conn.host or (conn.mongo_hosts or "").split(":")[0]
-    _resolved_host: str | None = None
-    if _orig_host and not _orig_host.replace(".", "").isdigit():
-        try:
-            _resolved_host = _socket.gethostbyname(_orig_host)
-            log.info("Resolved %s → %s for catalog test", _orig_host, _resolved_host)
-        except _socket.gaierror as _se:
-            log.warning("Cannot resolve %s: %s — will try anyway", _orig_host, _se)
-
-    # Shallow-clone with resolved IP substituted in
-    class _C: pass
-    _tc = _C()
-    for _a in ["db_type", "host", "port", "username", "password",
-               "oracle_cdb", "oracle_pdb", "oracle_schema",
-               "pg_database", "pg_schema",
-               "mongo_hosts", "mongo_database", "mongo_replica_set", "mongo_auth_source"]:
-        setattr(_tc, _a, getattr(conn, _a, None))
-    if _resolved_host:
-        if conn.db_type in ("oracle", "postgres"):
-            _tc.host = _resolved_host
-        elif conn.db_type == "mongodb" and conn.mongo_hosts:
-            _orig_port = conn.mongo_hosts.split(":")[-1] if ":" in conn.mongo_hosts else "27017"
-            _tc.mongo_hosts = f"{_resolved_host}:{_orig_port}"
-
-    create_ddl = _build_catalog_ddl(_tc, tmp_cat)
-    log.info("Testing connection id=%d via tmp catalog %s (host=%s)",
-             conn_id, tmp_cat, _resolved_host or _orig_host)
-
+        raise HTTPException(422, "No password stored — edit the connection and enter the password")
+    log.info("Testing connection id=%d name=%r type=%s", conn_id, conn.name, conn.db_type)
     try:
-        await dc.execute("information_schema", f"DROP CATALOG IF EXISTS `{tmp_cat}`")
-        await dc.execute("information_schema", create_ddl)
-
-        result = await dc.query("information_schema",
-                                f"SHOW DATABASES FROM `{tmp_cat}`", limit=100)
-        databases = [r[0] for r in result["rows"]]
-        table_count = 0
-        tables: list[str] = []
-
-        try:
-            tbl_result = await dc.query("information_schema",
-                                        f"SHOW TABLES FROM `{tmp_cat}`.`{schema}`", limit=500)
-            table_count = len(tbl_result["rows"])
-            tables = [r[0] for r in tbl_result["rows"]]
-        except Exception:
-            pass
-
+        if conn.db_type == "oracle":
+            tables = await _oracle_tables(conn)
+        elif conn.db_type == "postgres":
+            tables = await _postgres_tables(conn)
+        else:
+            tables = await _mongo_tables(conn)
         return {
             "status": "connected",
-            "catalog": conn.doris_catalog,
             "host": conn.host or conn.mongo_hosts,
-            "schema": schema,
-            "table_count": table_count,
+            "schema": _schema_for(conn),
+            "table_count": len(tables),
             "tables": tables,
-            "databases_visible": len(databases),
         }
+    except HTTPException:
+        raise
     except Exception as exc:
         log.warning("Connection test failed for id=%d: %s", conn_id, exc)
         raise HTTPException(502, _clean_db_error(exc)) from exc
-    finally:
-        try:
-            await dc.execute("information_schema", f"DROP CATALOG IF EXISTS `{tmp_cat}`")
-            log.info("Dropped tmp catalog %s", tmp_cat)
-        except Exception as drop_exc:
-            log.warning("Failed to drop tmp catalog %s: %s", tmp_cat, drop_exc)
 
 
-# ── Table / column introspection through a specific connection ─────────────────
+# ── Table / column introspection — direct connections, no Doris dependency ────
 
 @router.get("/{conn_id}/tables", response_model=list[TableInfo])
 async def list_tables_for_connection(
     conn_id: int,
     session: AsyncSession = Depends(get_session),
 ) -> list[TableInfo]:
-    """List tables visible through this connection's Doris catalog."""
+    """
+    List tables directly from the source database using the stored credentials.
+    Oracle → oracledb (thin),  PostgreSQL → asyncpg,  MongoDB → pymongo.
+    """
     conn = await _get_or_404(session, conn_id)
-    meta = _conn_to_meta(conn)
+    log.info("list_tables: conn id=%d name=%r type=%s", conn_id, conn.name, conn.db_type)
     try:
-        tables = await dc.show_tables_in_catalog(meta["catalog"], meta["schema"])
-        if not tables:
-            raise HTTPException(404, "No tables found — check catalog registration or connection details")
+        if conn.db_type == "oracle":
+            tables = await _oracle_tables(conn)
+        elif conn.db_type == "postgres":
+            tables = await _postgres_tables(conn)
+        else:
+            tables = await _mongo_tables(conn)
     except HTTPException:
         raise
     except Exception as exc:
         log.error("list_tables for connection %d failed: %s", conn_id, exc)
-        raise HTTPException(502, f"Failed to list tables: {exc}") from exc
+        raise HTTPException(502, _clean_db_error(exc)) from exc
 
-    return [TableInfo(name=t, source=conn.name, schema=meta["schema"]) for t in tables]
+    if not tables:
+        raise HTTPException(404, f"No tables found in schema '{_schema_for(conn)}' — verify the Schema field on the connection")
+
+    schema = _schema_for(conn)
+    return [TableInfo(name=t, source=conn.name, schema=schema) for t in tables]
 
 
 @router.get("/{conn_id}/columns", response_model=list[ColumnInfoOut])
@@ -476,14 +506,24 @@ async def list_columns_for_connection(
     table: str,
     session: AsyncSession = Depends(get_session),
 ) -> list[ColumnInfoOut]:
-    """List columns for a specific table through this connection's Doris catalog."""
+    """
+    Describe columns directly from the source database.
+    Oracle → oracledb (thin),  PostgreSQL → asyncpg,  MongoDB → pymongo (sample doc).
+    """
     conn = await _get_or_404(session, conn_id)
-    meta = _conn_to_meta(conn)
+    log.info("list_columns: conn id=%d name=%r table=%s", conn_id, conn.name, table)
     try:
-        cols = await dc.describe_table(meta["catalog"], meta["schema"], table)
+        if conn.db_type == "oracle":
+            cols = await _oracle_columns(conn, table)
+        elif conn.db_type == "postgres":
+            cols = await _postgres_columns(conn, table)
+        else:
+            cols = await _mongo_columns(conn, table)
+    except HTTPException:
+        raise
     except Exception as exc:
         log.error("list_columns for connection %d table %s failed: %s", conn_id, table, exc)
-        raise HTTPException(502, f"Failed to describe {table}: {exc}") from exc
+        raise HTTPException(502, _clean_db_error(exc)) from exc
 
     return [
         ColumnInfoOut(
