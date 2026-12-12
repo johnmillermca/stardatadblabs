@@ -92,13 +92,13 @@ async def _oracle_columns(conn: SourceConnection, table: str) -> list[dict]:
     def _run():
         with oracledb.connect(user=conn.username, password=conn.password, dsn=dsn) as db:
             with db.cursor() as cur:
-                # Columns
+                # Columns  (avoid reserved bind names :schema/:table → :owner_name/:tbl_name)
                 cur.execute(
                     """SELECT column_name, data_type, nullable
                        FROM all_tab_columns
-                       WHERE owner = :schema AND table_name = :table
+                       WHERE owner = :owner_name AND table_name = :tbl_name
                        ORDER BY column_id""",
-                    schema=schema.upper(), table=table.upper(),
+                    owner_name=schema.upper(), tbl_name=table.upper(),
                 )
                 cols = [{"name": r[0], "type": r[1], "nullable": r[2] == "Y", "key": False}
                         for r in cur.fetchall()]
@@ -110,9 +110,9 @@ async def _oracle_columns(conn: SourceConnection, table: str) -> list[dict]:
                          ON con.constraint_name = cols.constraint_name
                         AND con.owner = cols.owner
                        WHERE con.constraint_type = 'P'
-                         AND con.owner = :schema
-                         AND con.table_name = :table""",
-                    schema=schema.upper(), table=table.upper(),
+                         AND con.owner = :owner_name
+                         AND con.table_name = :tbl_name""",
+                    owner_name=schema.upper(), tbl_name=table.upper(),
                 )
                 pks = {r[0] for r in cur.fetchall()}
                 for c in cols:
