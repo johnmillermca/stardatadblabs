@@ -1368,7 +1368,9 @@ function addNode(type, x, y){
   // Pre-populate default data so validation doesn't fire false errors immediately
   var defaultData = {};
   if(type==='cdc-oracle'){
-    defaultData = { dbtype:'Oracle', conn:'oracle_cache_testing', table:'CACHE_TESTING.ORDERS', pk:'ORDER_ID', eventTime:'ORDER_DATE' };
+    // Pick the first available connection for Oracle (if any) — do NOT hardcode a name
+    var firstOracleConn = (CONNS['Oracle']||[])[0] || '';
+    defaultData = { dbtype:'Oracle', conn:firstOracleConn, table:'', pk:'', eventTime:'' };
   }
   var n={id:id,type:type,x:nx,y:ny,data:defaultData};
   pushUndo();
@@ -1722,21 +1724,28 @@ function fh(t){return '<div class="fh" style="margin-top:-6px;margin-bottom:8px"
 function buildCdcForm(n){
   var d=n.data||{};
   var dbtype=d.dbtype||'Oracle';
-  var connOpts=(CONNS[dbtype]||['oracle_cache_testing']).map(function(c){return '<option'+(c===d.conn?' selected':'')+'>'+c+'</option>';}).join('');
+  // Only use connections that actually exist in the backend — no hardcoded fallback
+  var connList=CONNS[dbtype]||[];
+  var connOpts=connList.map(function(c){return '<option'+(c===d.conn?' selected':'')+'>'+c+'</option>';}).join('');
   var tblOpts=(TABLES[dbtype]||[]).map(function(t){return '<option'+(t===d.table?' selected':'')+'>'+t+'</option>';}).join('');
-  var cols=d.table ? (COLS[(d.table||'').split('.').pop()]||[]) : COLS.ORDERS;
-  var colsText=cols.join('\n');
-  var pk=d.pk||'ORDER_ID';
+  // Columns come from the live API fetch (updateCdcCols) stored on node.data.cols
+  var savedCols=d.cols||[];
+  var colsText=Array.isArray(savedCols)?savedCols.join('\n'):savedCols;
+  var pk=d.pk||'';
   var startModeVal=d.startMode||'latest-offset';
   var wmDelayVal=d.wmDelay||'2';
-  var evtimeVal=d.eventTime||'ORDER_DATE';
+  var evtimeVal=d.eventTime||'';
+  // Event time options: use real columns if available, else empty + None only
+  var evtimeOpts=Array.isArray(savedCols)&&savedCols.length
+    ? savedCols.map(function(c){var col=c.split(' ')[0]; return '<option'+(col===evtimeVal?' selected':'')+'>'+col+'</option>';}).join('')+'<option'+(evtimeVal==='None'?' selected':'')+'>None</option>'
+    : '<option value="">— select a table first —</option><option'+(evtimeVal==='None'?' selected':'')+'>None</option>';
   return f('Name','<input class="inp" id="f-node-name" value="'+n.id+'">')+
   f('Database type','<select class="sel" id="f-dbtype"><option'+(dbtype==='Oracle'?' selected':'')+'>Oracle</option><option'+(dbtype==='PostgreSQL'?' selected':'')+'>PostgreSQL</option><option'+(dbtype==='MongoDB'?' selected':'')+'>MongoDB</option></select>')+
   f('Connection','<select class="sel" id="f-conn">'+connOpts+'</select>'+(connOpts?'':'<div class="fh" style="color:#c0392b">No connections for this database type — <a href="#" onclick="showPage(\'connections\');loadConnectionsPage();return false" style="color:#c0392b;text-decoration:underline">add one</a></div><div class="fh">Credentials are stored securely in the backend.</div>')+(connOpts?'<div class="fh">Credentials stored securely. <a href="#" onclick="showPage(\'connections\');loadConnectionsPage();return false" style="color:var(--mute)">Manage connections</a></div>':''))+
   f('Table','<select class="sel" id="f-table">'+tblOpts+'</select>')+
   f('Columns (auto-loaded)','<textarea class="textarea" id="f-cols" style="min-height:80px;font-size:11px" readonly>'+colsText+'</textarea>')+
   f('Primary key','<input class="inp" id="f-pk" value="'+pk+'" readonly style="background:#fafbfc">')+
-  f('Event time','<div style="display:flex;gap:6px;align-items:center"><select class="sel" id="f-evtime" style="flex:1"><option'+(evtimeVal==='ORDER_DATE'?' selected':'')+'>ORDER_DATE</option><option'+(evtimeVal==='UPDATED_AT'?' selected':'')+'>UPDATED_AT</option><option'+(evtimeVal==='SHIPPED_DATE'?' selected':'')+'>SHIPPED_DATE</option><option'+(evtimeVal==='None'?' selected':'')+'>None</option></select><span style="color:var(--mute);font-size:12px">· watermark</span><input class="inp" id="f-wm-delay" type="number" value="'+wmDelayVal+'" style="width:50px" min="0"><span style="color:var(--mute);font-size:12px">s</span></div>')+
+  f('Event time','<div style="display:flex;gap:6px;align-items:center"><select class="sel" id="f-evtime" style="flex:1">'+evtimeOpts+'</select><span style="color:var(--mute);font-size:12px">· watermark</span><input class="inp" id="f-wm-delay" type="number" value="'+wmDelayVal+'" style="width:50px" min="0"><span style="color:var(--mute);font-size:12px">s</span></div>')+
   '<details class="adv"><summary>Advanced options</summary>'+
   f('Start mode','<select class="sel" id="f-start-mode"><option'+(startModeVal==='latest-offset'?' selected':'')+' value="latest-offset">latest-offset (stream from now — default)</option><option'+(startModeVal==='initial'?' selected':'')+' value="initial">initial (snapshot then stream)</option><option'+(startModeVal==='never'?' selected':'')+' value="never">never (no snapshot, postgres only)</option><option'+(startModeVal==='timestamp'?' selected':'')+' value="timestamp">timestamp</option></select>')+
   f('Snapshot chunk size','<input class="inp" id="f-chunk-size" type="number" value="'+(d.chunkSize||8096)+'">')+
@@ -1810,9 +1819,21 @@ function updateCdcCols(n){
     })
     .then(function(cols){
       // cols = [{name, type, nullable, key, comment}]
-      if(colsTa) colsTa.value=cols.map(function(c){ return c.name+' '+c.type; }).join('\n');
+      var colLines=cols.map(function(c){ return c.name+' '+c.type; });
+      if(colsTa) colsTa.value=colLines.join('\n');
+      // Persist on the node so getNodeCols() and buildCdcForm() can use them on re-render
+      n.data.cols=colLines;
       var pk=cols.find(function(c){ return c.key; });
       if(pkInp){ pkInp.value=pk?pk.name:''; n.data.pk=pkInp.value; }
+      // Also update event time dropdown options with the real column names
+      var evtimeSel=document.getElementById('f-evtime');
+      if(evtimeSel){
+        var saved=n.data.eventTime||'';
+        evtimeSel.innerHTML=cols.map(function(c){
+          return '<option'+(c.name===saved?' selected':'')+'>'+c.name+'</option>';
+        }).join('')+'<option'+(saved==='None'?' selected':'')+'>None</option>';
+        if(!n.data.eventTime && cols.length) n.data.eventTime=cols[0].name;
+      }
       n.data._lastColsTbl=tbl;
       // Note: do NOT call renderCanvas() here — it would cause infinite recursion
     })
@@ -1954,8 +1975,9 @@ function renderColumnsTab(id){
 }
 function getNodeCols(n){
   if(n.type==='cdc-oracle'||n.type==='catalog'||n.type==='files'){
-    if(n.data&&n.data.table){var key=n.data.table.split('.').pop().toUpperCase(); return COLS[key]||COLS.ORDERS;}
-    return COLS.ORDERS;
+    // Return columns that were fetched live from the API and stored on the node
+    if(n.data&&n.data.cols) return n.data.cols;
+    return [];
   }
   // propagate from upstream
   var up=edges.filter(function(e){return e.to===n.id;}).map(function(e){return nodes.find(function(x){return x.id===e.from;});}).filter(Boolean);
@@ -2088,6 +2110,8 @@ function updateProblems(){
     var isTgt=n.type==='doris-upsert'||n.type==='doris-append'||n.type==='rejects';
     if(!isSrc && !edges.some(function(e){return e.to===n.id;})) probs.push({level:'er',msg:n.id+': no upstream connection'});
     if(!isTgt && n.type!=='note' && !edges.some(function(e){return e.from===n.id;})) probs.push({level:'wa',msg:n.id+': no downstream connection'});
+    if(n.type==='cdc-oracle' && n.data && !n.data.conn) probs.push({level:'er',msg:n.id+': no source connection selected'});
+    if(n.type==='cdc-oracle' && n.data && n.data.conn && !_allConns.find(function(c){return c.name===n.data.conn;})) probs.push({level:'er',msg:n.id+': connection "'+n.data.conn+'" no longer exists — re-select'});
     if(n.type==='cdc-oracle' && n.data && !n.data.table) probs.push({level:'er',msg:n.id+': no table selected'});
   });
   var badge=document.getElementById('prob-badge');
@@ -2549,17 +2573,30 @@ function _autoCreateJobThenStart(startupMode, savepointPath, label, onSuccess, o
     if(onError) onError('No source or target on canvas');
     return;
   }
-  var srcTable    = ((srcNode.data||{}).table||'').split('.').pop() || 'ORDERS';
+  var srcTable    = ((srcNode.data||{}).table||'').split('.').pop() || '';
   var targetTable = ((tgtNode.data||{}).table||'').split('.').pop() || jobName;
   var tableType   = tgtNode.type === 'doris-append' ? 'native' : 'native';
 
+  // Resolve the source connection_id from the name stored on the node
+  var srcConnName = (srcNode.data||{}).conn || '';
+  var srcConnRec  = _allConns.find(function(c){ return c.name === srcConnName; });
+  if(srcNode.type === 'cdc-oracle' && !srcConnRec){
+    var msg = srcConnName
+      ? 'Source connection "'+srcConnName+'" not found — please re-select it on the canvas'
+      : 'No source connection selected — open the source block and pick a connection';
+    toast('⚠ ' + msg);
+    if(onError) onError(msg);
+    return;
+  }
+
   var createBody = {
     name: jobName,
-    src_type: srcNode.type === 'cdc-oracle' ? 'oracle' : (srcNode.type === 'catalog' ? 'oracle' : 'oracle'),
+    src_type: srcNode.type === 'cdc-oracle' ? 'oracle' : (srcNode.type === 'catalog' ? 'catalog' : 'files'),
     src_table: srcTable,
     target_table: targetTable,
     target_db: 'ODS_CACHING',
     table_type: tableType,
+    connection_id: srcConnRec ? srcConnRec.id : null,
     canvas_nodes: nodes.map(function(n){
       var d = n.data || {};
       var isSrc = n.type==='cdc-oracle'||n.type==='catalog'||n.type==='files'||n.type==='testdata';
