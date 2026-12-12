@@ -274,9 +274,10 @@ def _clean_db_error(exc: Exception) -> str:
     m = _re.search(r"detailMessage\s*=\s*([^\n'\"]+)", s)
     if m:
         s = m.group(1).strip()
-    # Host unreachable / DNS failure
+    # Host unreachable / DNS failure / network error
     if _re.search(r"Connection refused|connect timed out|UnknownHostException|"
-                  r"nodename nor servname|failed to resolve|No route to host", s, _re.I):
+                  r"nodename nor servname|failed to resolve|No route to host|"
+                  r"The connection attempt failed|connection attempt failed", s, _re.I):
         return "Cannot reach host — check hostname and port"
     # Wrong password / invalid credentials
     if _re.search(r"invalid username/password|ORA-01017|logon denied|"
