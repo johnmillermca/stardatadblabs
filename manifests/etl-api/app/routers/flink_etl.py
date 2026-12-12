@@ -248,7 +248,14 @@ async def list_jobs(
 
     out = []
     for j in jobs:
-        # Enrich live status and persist any state change back to DB
+        # If the source connection was deleted, surface that immediately
+        if j.connection_id is None and j.status not in ("error", "stopped", "deleted"):
+            j.status = "error"
+            j.error_msg = "Source connection was deleted — re-assign a connection before restarting"
+            j.updated_at = datetime.utcnow()
+            await session.commit()
+
+        # Enrich live status from Flink for running jobs
         if j.flink_job_id and j.status == "running":
             try:
                 js = await fc.get_job_status(j.flink_job_id)
@@ -519,6 +526,15 @@ async def start_job(
     from saved state instead of starting a fresh consumer group at the beginning.
     """
     j = await _get_or_404(session, job_id)
+
+    # Refuse to start if the source connection was deleted
+    if j.connection_id is None:
+        raise HTTPException(
+            400,
+            "Source connection was deleted — go to Source connections, "
+            "add or re-assign a connection, then try again.",
+        )
+
     if j.status == "running":
         # DB says running — verify the real Flink state before blocking.
         real_state = "UNKNOWN"

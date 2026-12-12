@@ -4657,11 +4657,23 @@ function testConnById(connId, btn){
 
 /** Delete a connection with confirmation */
 function deleteConn(connId, name){
-  if(!confirm('Delete connection "'+name+'"? Jobs using it will have no connection assigned.')) return;
+  if(!confirm(
+    'Delete connection "'+name+'"?\n\n'+
+    'Any running Flink jobs using this source will be stopped immediately and marked as error.\n'+
+    'Stopped or draft jobs will also lose their source — they cannot be restarted without re-assigning a connection.\n\n'+
+    'The Doris target tables and their data are NOT affected.'
+  )) return;
   fetch('/api/etl/connections/'+connId, {method:'DELETE'})
     .then(function(r){
-      if(r.status===204||r.ok){ toast('Connection "'+name+'" deleted'); loadConnections(); loadConnectionsPage(); }
-      else toast('⚠ Delete failed');
+      if(r.status===204||r.ok){
+        toast('Connection "'+name+'" deleted — affected jobs have been stopped');
+        loadConnections();
+        loadConnectionsPage();
+        // Refresh the jobs table so cancelled jobs show their new error status
+        if(typeof buildAllJobsTable === 'function') buildAllJobsTable();
+      } else {
+        toast('⚠ Delete failed');
+      }
     })
     .catch(function(){ toast('⚠ Delete failed — could not reach API'); });
 }

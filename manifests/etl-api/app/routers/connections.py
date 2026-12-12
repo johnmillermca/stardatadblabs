@@ -197,11 +197,57 @@ async def delete_connection(
     conn_id: int,
     session: AsyncSession = Depends(get_session),
 ) -> Response:
-    """Delete a connection. Jobs referencing it will have connection_id set to NULL."""
+    """
+    Delete a source connection.
+
+    Before deleting:
+    1. Find every FlinkJob that references this connection and is running.
+    2. Cancel the Flink session for each such job.
+    3. Mark those jobs status=error with a clear message.
+
+    The FlinkJob.connection_id FK is ON DELETE SET NULL, so after the
+    SourceConnection row is gone the jobs retain their history but
+    connection_id becomes NULL — they cannot be restarted without
+    re-assigning a connection.
+    """
+    from sqlalchemy import select as _select
+    from app.models import FlinkJob as _FlinkJob
+    from app import flink_client as _fc
+
     conn = await _get_or_404(session, conn_id)
+    conn_name = conn.name
+
+    # Cancel any running Flink jobs that use this source connection
+    result = await session.execute(
+        _select(_FlinkJob).where(
+            _FlinkJob.connection_id == conn_id,
+            _FlinkJob.status == "running",
+        )
+    )
+    running_jobs = result.scalars().all()
+    for job in running_jobs:
+        # Cancel Flink session / job — best-effort
+        if job.flink_session_handle:
+            try:
+                await _fc.close_session(job.flink_session_handle)
+            except Exception as _e:
+                log.warning("Could not cancel session for job %d: %s", job.id, _e)
+        elif job.flink_job_id:
+            try:
+                await _fc.cancel_job(job.flink_job_id)
+            except Exception as _e:
+                log.warning("Could not cancel flink job %s: %s", job.flink_job_id, _e)
+        job.status = "error"
+        job.error_msg = f"Source connection '{conn_name}' was deleted — re-assign a connection before restarting"
+        job.flink_session_handle = None
+        log.info("Marked job %d as error (connection %d deleted)", job.id, conn_id)
+
+    if running_jobs:
+        await session.flush()  # write job updates before FK row is gone
+
     await session.delete(conn)
     await session.commit()
-    log.info("Deleted connection id=%d", conn_id)
+    log.info("Deleted connection id=%d name=%r (%d running jobs cancelled)", conn_id, conn_name, len(running_jobs))
     return Response(status_code=204)
 
 
