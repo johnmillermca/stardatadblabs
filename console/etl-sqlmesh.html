@@ -303,12 +303,9 @@ pre.sql{font-family:ui-monospace,monospace;font-size:11.5px;background:#0F1117;c
           <input class="inp" id="nm-name" type="text" placeholder="e.g. ods_oracle_orders">
         </div>
         <div class="fgroup">
-          <label for="nm-src">Source database</label>
+          <label for="nm-src">Source connection</label>
           <select class="sel" id="nm-src" onchange="onNmSrcChange()">
             <option value="">— select —</option>
-            <option value="oracle">Oracle CACHE_TESTING</option>
-            <option value="mongodb">MongoDB cache_testing</option>
-            <option value="postgres">PostgreSQL cache_testing</option>
           </select>
         </div>
       </div>
@@ -444,7 +441,8 @@ var SRC_CATALOG = {
 
 // Runtime state
 var MODELS = [];
-var nmState = { tableType:'native', step:1, editId:null };
+var CONNECTIONS = [];   // loaded from API on boot
+var nmState = { tableType:'native', step:1, editId:null, connectionId:null };
 var dagModel = null;
 var filterValue = 'all';
 
@@ -493,6 +491,31 @@ function ttBadge(tt) {
   return tt==='iceberg'
     ? '<span style="font:600 12px Inter,sans-serif;color:#3B5BDB">Iceberg</span>'
     : '<span style="font:600 12px Inter,sans-serif;color:#4F5866">Native</span>';
+}
+
+// ═══════════════════════════════════════════════════════════
+// LOAD SOURCE CONNECTIONS FROM API
+// ═══════════════════════════════════════════════════════════
+function loadConnections() {
+  return apiGet('/connections').then(function(data) {
+    CONNECTIONS = data;
+    // Populate the nm-src dropdown with real connections
+    _populateNmSrcDropdown();
+  }).catch(function(err) {
+    console.warn('Could not load connections:', err);
+  });
+}
+
+function _populateNmSrcDropdown() {
+  var sel = document.getElementById('nm-src');
+  if (!sel) return;
+  var current = sel.value;
+  sel.innerHTML = '<option value="">— select —</option>' +
+    CONNECTIONS.map(function(c) {
+      return '<option value="' + c.id + '" data-dbtype="' + c.db_type + '">' +
+        c.name + ' (' + c.db_type + ')</option>';
+    }).join('');
+  if (current) sel.value = current;
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -890,9 +913,10 @@ function doBackfill(){
 // NEW MODEL WIZARD
 // ═══════════════════════════════════════════════════════════
 function openNewModel(){
-  nmState={tableType:'native',step:1,editId:null};
+  nmState={tableType:'native',step:1,editId:null,connectionId:null};
   document.getElementById('nm-modal-title').textContent='New SQLMesh Model';
   document.getElementById('nm-name').value='';
+  _populateNmSrcDropdown();
   document.getElementById('nm-src').value='';
   document.getElementById('nm-src-tbl').innerHTML='<option disabled>Select source first</option>';
   document.getElementById('nm-kind').value='INCREMENTAL_BY_TIME_RANGE';
@@ -918,17 +942,18 @@ function nmShowStep(n){
 function nmNext(n){
   if(n===2){
     if(!document.getElementById('nm-name').value.trim()){alert('Enter a model name.');return;}
-    if(!document.getElementById('nm-src').value){alert('Select a source.');return;}
+    if(!nmState.connectionId){alert('Select a source connection.');return;}
     // Auto-fill SQL template
-    var src=document.getElementById('nm-src').value;
+    var conn=CONNECTIONS.find(function(c){return c.id===nmState.connectionId;})||{};
+    var srcType=conn.db_type||'oracle';
     var tbls=Array.from(document.querySelectorAll('#nm-src-tbl option:checked')).map(function(o){return o.value;});
-    if(!tbls.length) tbls=[(SRC_TABLES_FALLBACK[src]||['TABLE'])[0]];
+    if(!tbls.length) tbls=[(SRC_TABLES_FALLBACK[srcType]||['TABLE'])[0]];
     var nm=document.getElementById('nm-name').value.trim();
     var tt=document.getElementById('nm-target-tbl');
     if(!tt.value) tt.value=nm;
     var sqlEl=document.getElementById('nm-sql');
     if(!sqlEl.value){
-      var meta = SRC_CATALOG[src]||{catalog:src+'_cdc',schema:'cache_testing'};
+      var meta = SRC_CATALOG[srcType]||{catalog:conn.doris_catalog||srcType+'_cdc',schema:'cache_testing'};
       sqlEl.value='SELECT\n  *\nFROM '+meta.catalog+'.'+meta.schema+'.'+tbls[0];
     }
   }
@@ -937,23 +962,25 @@ function nmNext(n){
 function nmBack(n){ nmShowStep(n); }
 
 function onNmSrcChange(){
-  var src=document.getElementById('nm-src').value;
+  var connId=parseInt(document.getElementById('nm-src').value,10);
   var sel=document.getElementById('nm-src-tbl');
-  if(!src){ sel.innerHTML='<option disabled>Select source first</option>'; return; }
+  if(!connId){ sel.innerHTML='<option disabled>Select source first</option>'; nmState.connectionId=null; return; }
 
+  nmState.connectionId=connId;
+  var conn=CONNECTIONS.find(function(c){return c.id===connId;})||{};
   sel.innerHTML='<option disabled>Loading…</option>';
-  apiGet('/introspect/tables?source='+encodeURIComponent(src)).then(function(tables){
-    var list = tables.map(function(t){return t.name||t;});
+  apiGet('/connections/'+connId+'/tables').then(function(tables){
+    var list=tables.map(function(t){return t.name||t;});
     sel.innerHTML=list.map(function(t){return '<option value="'+t+'">'+t+'</option>';}).join('');
     if(sel.options.length) sel.options[0].selected=true;
     var nm=document.getElementById('nm-name');
-    if(!nm.value&&list[0]) nm.value='ods_'+src+'_'+list[0].toLowerCase();
+    if(!nm.value&&list[0]) nm.value='ods_'+(conn.db_type||'src')+'_'+list[0].toLowerCase();
   }).catch(function(){
-    var list = SRC_TABLES_FALLBACK[src]||[];
+    var list=SRC_TABLES_FALLBACK[conn.db_type||'']||[];
     sel.innerHTML=list.map(function(t){return '<option value="'+t+'">'+t+'</option>';}).join('');
     if(sel.options.length) sel.options[0].selected=true;
     var nm=document.getElementById('nm-name');
-    if(!nm.value&&list[0]) nm.value='ods_'+src+'_'+list[0].toLowerCase();
+    if(!nm.value&&list[0]) nm.value='ods_'+(conn.db_type||'src')+'_'+list[0].toLowerCase();
   });
 }
 
@@ -973,10 +1000,12 @@ function selectNmTT(type){
 // SUBMIT MODEL — calls real backend API
 // ═══════════════════════════════════════════════════════════
 function submitModel(mode){
+  if(!nmState.connectionId){ document.getElementById('nm-msg').textContent='✗ Select a source connection.'; document.getElementById('nm-msg').style.color='#B42318'; return; }
   var nm=document.getElementById('nm-name').value.trim()||'unnamed_model';
-  var src=document.getElementById('nm-src').value||'oracle';
+  var conn=CONNECTIONS.find(function(c){return c.id===nmState.connectionId;})||{};
+  var srcType=conn.db_type||'oracle';
   var tbls=Array.from(document.querySelectorAll('#nm-src-tbl option:checked')).map(function(o){return o.value;});
-  if(!tbls.length) tbls=[(SRC_TABLES_FALLBACK[src]||['TABLE'])[0]];
+  if(!tbls.length) tbls=[(SRC_TABLES_FALLBACK[srcType]||['TABLE'])[0]];
   var kind=document.getElementById('nm-kind').value||'INCREMENTAL_BY_TIME_RANGE';
   var cron=document.getElementById('nm-cron').value||'@daily';
   var tt=nmState.tableType;
@@ -986,7 +1015,7 @@ function submitModel(mode){
   var timeCol=document.getElementById('nm-time-col').value||'';
 
   if(!sqlTxt){
-    var meta=SRC_CATALOG[src]||{catalog:src+'_cdc',schema:'cache_testing'};
+    var meta=SRC_CATALOG[srcType]||{catalog:conn.doris_catalog||srcType+'_cdc',schema:'cache_testing'};
     sqlTxt='SELECT *\nFROM '+meta.catalog+'.'+meta.schema+'.'+tbls[0];
   }
 
@@ -994,7 +1023,8 @@ function submitModel(mode){
   msg.textContent='Saving…'; msg.style.color='#4F5866';
 
   var payload={
-    name:nm, src_type:src, src_tables:tbls, kind:kind, cron:cron,
+    connection_id:nmState.connectionId,
+    name:nm, src_type:srcType, src_tables:tbls, kind:kind, cron:cron,
     time_col:timeCol, unique_key:'', grain:grain,
     target_table:tgtTbl, table_type:tt, sql_body:sqlTxt,
   };
@@ -1030,10 +1060,12 @@ function submitModel(mode){
 // BOOT — load real data, auto-refresh every 30 s
 // ═══════════════════════════════════════════════════════════
 (function(){
-  loadModels();
+  loadConnections().then(function(){
+    loadModels();
+    if(location.hash==='#new') openNewModel();
+  });
   setInterval(loadModels, 30000);
   onNmKindChange();
-  if(location.hash==='#new') openNewModel();
 })();
 </script>
 </body>

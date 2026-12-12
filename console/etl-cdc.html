@@ -220,8 +220,8 @@ pre.sql{font-family:ui-monospace,monospace;font-size:12px;background:#0F1117;col
             </select>
           </div>
           <div class="fgroup">
-            <label for="src-conn">Connection catalog</label>
-            <select class="sel" id="src-conn">
+            <label for="src-conn">Source connection</label>
+            <select class="sel" id="src-conn" onchange="onConnChange()">
               <option value="">— select type first —</option>
             </select>
           </div>
@@ -433,11 +433,13 @@ var SOURCE_META = {
 
 // Runtime state
 var PIPELINES   = [];   // loaded from API
+var CONNECTIONS = [];   // loaded from API on boot
 var filterValue = 'all';
 
 var wizState = {
   step:1, srcType:'', schema:'', tables:[], pipeName:'',
   prefix:'', tableType:'native', changeMode:'upsert', editId:null,
+  connectionId: null,
 };
 var detailPipeId = null;
 
@@ -485,6 +487,17 @@ function statusBadge(s) {
 // ═══════════════════════════════════════════════════════════
 // LOAD PIPELINES FROM REAL API
 // ═══════════════════════════════════════════════════════════
+// ═══════════════════════════════════════════════════════════
+// LOAD SOURCE CONNECTIONS FROM API
+// ═══════════════════════════════════════════════════════════
+function loadConnections() {
+  return apiGet('/connections').then(function(data) {
+    CONNECTIONS = data;
+  }).catch(function(err) {
+    console.warn('Could not load connections:', err);
+  });
+}
+
 function loadPipelines() {
   apiGet('/cdc/pipelines').then(function(data) {
     // Normalise API response to match render expectations
@@ -616,35 +629,74 @@ function showWizStep(n) {
 function onSrcTypeChange() {
   var t = document.getElementById('src-type').value;
   wizState.srcType = t;
+  wizState.connectionId = null;
   var connSel = document.getElementById('src-conn');
   var schemaInp = document.getElementById('src-schema');
-  if (!t || !SOURCE_META[t]) {
+  if (!t) {
     connSel.innerHTML = '<option value="">— select type first —</option>';
     schemaInp.value = '';
     return;
   }
-  var meta = SOURCE_META[t];
-  // Show catalog name as connection identifier
-  connSel.innerHTML = '<option value="' + meta.catalog + '">' + meta.catalog + '</option>';
-  schemaInp.value = meta.schema;
-  wizState.schema = meta.schema;
-  if (!document.getElementById('pipe-name').value) {
-    document.getElementById('pipe-name').value = t + '_cache_testing_cdc';
+  // Filter cached connections by db_type matching the selected src_type
+  var matching = CONNECTIONS.filter(function(c) { return c.db_type === t; });
+  if (!matching.length) {
+    connSel.innerHTML = '<option value="">— no connections for ' + t + ' —</option>';
+    schemaInp.value = '';
+    return;
   }
-  // Load tables from real API
-  loadSourceTables(t);
+  connSel.innerHTML = matching.map(function(c) {
+    return '<option value="' + c.id + '">' + c.name + ' (' + c.host + ')</option>';
+  }).join('');
+  // Auto-select first connection
+  onConnChange();
 }
 
-// Load tables from the real introspect API
+function onConnChange() {
+  var connSel = document.getElementById('src-conn');
+  var connId = parseInt(connSel.value, 10);
+  if (!connId) return;
+  var conn = CONNECTIONS.find(function(c) { return c.id === connId; });
+  if (!conn) return;
+  wizState.connectionId = connId;
+  // Schema comes from SOURCE_META fallback or db_type defaults
+  var meta = SOURCE_META[wizState.srcType] || {};
+  var schema = meta.schema || conn.db_type;
+  document.getElementById('src-schema').value = schema;
+  wizState.schema = schema;
+  if (!document.getElementById('pipe-name').value) {
+    document.getElementById('pipe-name').value = conn.name + '_cdc';
+  }
+  // Load tables via connection id
+  loadSourceTablesByConn(connId);
+}
+
+// Load tables via the connection-scoped tables endpoint
 function loadSourceTables(srcType) {
+  // Legacy fallback: find first matching connection and use it
+  var matching = CONNECTIONS.filter(function(c) { return c.db_type === srcType; });
+  if (matching.length) {
+    loadSourceTablesByConn(matching[0].id);
+  } else {
+    var fallback = {
+      oracle:   ['CUSTOMERS','ORDERS','PRODUCTS','ORDER_ITEMS','INVENTORY_EVENTS','PRODUCT_REVIEWS','ACCOUNTS','TRANSACTIONS','PAYMENTS'],
+      mongodb:  ['customers','orders','products','order_items','inventory_events','product_reviews','sessions','carts'],
+      postgres: ['customers','orders','products','order_items','inventory_events','product_reviews','users','addresses'],
+    };
+    wizState._sourceTables = fallback[srcType] || [];
+    renderTableChecklist();
+  }
+}
+
+function loadSourceTablesByConn(connId) {
   var div = document.getElementById('table-checklist');
   div.innerHTML = '<div style="padding:12px;color:#9AA3B0;font:400 13px Inter,sans-serif">Loading tables…</div>';
-  apiGet('/introspect/tables?source=' + encodeURIComponent(srcType))
+  apiGet('/connections/' + connId + '/tables')
     .then(function(tables) {
       wizState._sourceTables = tables.map(function(t){ return t.name || t; });
       renderTableChecklist();
     }).catch(function(err) {
-      // Fall back to static list on API error
+      var conn = CONNECTIONS.find(function(c){ return c.id === connId; });
+      var srcType = conn ? conn.db_type : '';
       var fallback = {
         oracle:   ['CUSTOMERS','ORDERS','PRODUCTS','ORDER_ITEMS','INVENTORY_EVENTS','PRODUCT_REVIEWS','ACCOUNTS','TRANSACTIONS','PAYMENTS'],
         mongodb:  ['customers','orders','products','order_items','inventory_events','product_reviews','sessions','carts'],
@@ -659,12 +711,12 @@ function wizNext(step) {
   if (step === 2) {
     var t = document.getElementById('src-type').value;
     if (!t) { alert('Please select a source type.'); return; }
+    if (!wizState.connectionId) { alert('Please select a source connection.'); return; }
     if (!document.getElementById('pipe-name').value.trim()) { alert('Please enter a pipeline name.'); return; }
     wizState.srcType = t;
     wizState.pipeName = document.getElementById('pipe-name').value.trim();
-    wizState.schema = SOURCE_META[t].schema;
-    // tables loaded async by onSrcTypeChange; also load now if not yet loaded
-    if (!wizState._sourceTables) { loadSourceTables(t); }
+    // tables loaded async by onConnChange; also load now if not yet loaded
+    if (!wizState._sourceTables) { loadSourceTablesByConn(wizState.connectionId); }
     document.getElementById('schema-label2').textContent = wizState.schema;
   }
   if (step === 3) {
@@ -720,8 +772,14 @@ function selectRadio(groupId, el) {
 
 function renderValidation() {
   var src = wizState.srcType;
+  var connName = '';
+  if (wizState.connectionId) {
+    var c = CONNECTIONS.find(function(x){return x.id===wizState.connectionId;});
+    connName = c ? c.name : String(wizState.connectionId);
+  }
   var checks = [
     { ok: !!src,                          label: 'Source type selected: ' + (src||'—') },
+    { ok: !!wizState.connectionId,        label: 'Connection: ' + (connName||'—') },
     { ok: !!wizState.schema,              label: 'Schema resolved: ' + (wizState.schema||'—') },
     { ok: wizState.tables.length > 0,     label: wizState.tables.length + ' table(s) selected' },
     { ok: !!wizState.pipeName,            label: 'Pipeline name: ' + wizState.pipeName },
@@ -741,6 +799,7 @@ function renderValidation() {
   var sqlEl = document.getElementById('preview-sql');
   sqlEl.textContent = '-- Generating SQL from API…';
   apiPost('/cdc/compile-preview', {
+    connection_id: wizState.connectionId,
     src_type:    wizState.srcType,
     tables:      wizState.tables,
     prefix:      wizState.prefix || '',
@@ -774,6 +833,7 @@ function submitPipeline(mode) {
   msg.style.color = '#4F5866';
 
   var payload = {
+    connection_id: wizState.connectionId,
     name: wizState.pipeName,
     src_type: wizState.srcType,
     tables: wizState.tables,
@@ -897,9 +957,11 @@ function detailAction(action) {
 // BOOT — load real data, auto-refresh every 15 s
 // ═══════════════════════════════════════════════════════════
 (function(){
-  loadPipelines();
+  loadConnections().then(function(){
+    loadPipelines();
+    if (location.hash === '#new') openNewPipeline();
+  });
   setInterval(loadPipelines, 15000);
-  if (location.hash === '#new') openNewPipeline();
 })();
 </script>
 </body>
