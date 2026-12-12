@@ -654,30 +654,18 @@ data:
     \   </div>\n  </div>\n</div>\n\n<!-- ══════════════ TOAST ══════════════ -->\n<div
     class=\"toast\" id=\"toast\"></div>\n\n<script>\n// ═══════════════════════════════════════════════════════════════\n//
     DATA\n// ═══════════════════════════════════════════════════════════════\nvar
-    COLS = {\n  ORDERS:    ['ORDER_ID BIGINT','CUSTOMER_ID INT','STATUS VARCHAR','TOTAL_AMOUNT
-    DECIMAL(18,2)','DISCOUNT_AMOUNT DECIMAL(18,2)','TAX_AMOUNT DECIMAL(18,2)','SHIPPING_CITY
-    VARCHAR','SHIPPING_COUNTRY VARCHAR','PAYMENT_METHOD VARCHAR','ORDER_DATE TIMESTAMP(3)','SHIPPED_DATE
-    TIMESTAMP(3)','DELIVERED_DATE TIMESTAMP(3)','UPDATED_AT TIMESTAMP(3)'],\n  CUSTOMERS:
-    ['CUSTOMER_ID INT','FIRST_NAME VARCHAR','LAST_NAME VARCHAR','EMAIL VARCHAR','PHONE
-    VARCHAR','CITY VARCHAR','COUNTRY VARCHAR','CREATED_AT TIMESTAMP(3)'],\n  PRODUCTS:
-    \ ['PRODUCT_ID INT','NAME VARCHAR','CATEGORY VARCHAR','PRICE DECIMAL(10,2)','STOCK_QTY
-    INT','UPDATED_AT TIMESTAMP(3)'],\n  PAYMENTS:  ['PAYMENT_ID INT','ORDER_ID BIGINT','METHOD
-    VARCHAR','AMOUNT DECIMAL(18,2)','STATUS VARCHAR','PAID_AT TIMESTAMP(3)']\n};\nvar
-    PKS = {ORDERS:'ORDER_ID', CUSTOMERS:'CUSTOMER_ID', PRODUCTS:'PRODUCT_ID', PAYMENTS:'PAYMENT_ID'};\nvar
     CONNS = {Oracle:[], PostgreSQL:[], MongoDB:[]};  // populated from /api/etl/connections
-    on load\nvar TABLES = {Oracle:['CACHE_TESTING.ORDERS','CACHE_TESTING.CUSTOMERS','CACHE_TESTING.PRODUCTS','CACHE_TESTING.PAYMENTS'],\n
-    \             PostgreSQL:['CACHE_TESTING.ORDERS','CACHE_TESTING.CUSTOMERS','CACHE_TESTING.PRODUCTS','CACHE_TESTING.PAYMENTS'],\n
-    \             MongoDB:['cache_testing.orders','cache_testing.customers','cache_testing.products']};\nvar
-    NODE_COLORS = {\n  'cdc-oracle':   '#0f7b6c', catalog:'#0f7b6c', files:'#0f7b6c',
-    testdata:'#0f7b6c',\n  columns:'#8a93a3', filter:'#8a93a3', dedup:'#8a93a3', topn:'#8a93a3',
-    running:'#8a93a3',\n  unnest:'#8a93a3', pattern:'#8a93a3', union:'#8a93a3', customsql:'#8a93a3',\n
-    \ lookup:'#6741d9', join:'#6741d9', 'interval-join':'#6741d9', 'temporal-join':'#6741d9',
-    'window-join':'#6741d9',\n  'window-agg':'#1971c2', 'group-agg':'#1971c2', 'window-topn':'#1971c2',
-    'window-dedup':'#1971c2',\n  quality:'#b35c00', rejects:'#b35c00',\n  'doris-upsert':'#3b5bdb',
-    'doris-append':'#3b5bdb',\n  function:'#adb5bd', model:'#adb5bd', vectorize:'#adb5bd',
-    subflow:'#adb5bd', note:'#adb5bd'\n};\nvar NODE_LABELS = {\n  'cdc-oracle':'CDC
-    Source','catalog':'Catalog Source','files':'File Source','testdata':'Test Data',\n
-    \ columns:'Columns',filter:'Filter',dedup:'Deduplicate',topn:'Top-N',running:'Running
+    on load\nvar TABLES = {};  // no longer hardcoded — tables are loaded live from
+    /api/etl/connections/{id}/tables\nvar NODE_COLORS = {\n  'cdc-oracle':   '#0f7b6c',
+    catalog:'#0f7b6c', files:'#0f7b6c', testdata:'#0f7b6c',\n  columns:'#8a93a3',
+    filter:'#8a93a3', dedup:'#8a93a3', topn:'#8a93a3', running:'#8a93a3',\n  unnest:'#8a93a3',
+    pattern:'#8a93a3', union:'#8a93a3', customsql:'#8a93a3',\n  lookup:'#6741d9',
+    join:'#6741d9', 'interval-join':'#6741d9', 'temporal-join':'#6741d9', 'window-join':'#6741d9',\n
+    \ 'window-agg':'#1971c2', 'group-agg':'#1971c2', 'window-topn':'#1971c2', 'window-dedup':'#1971c2',\n
+    \ quality:'#b35c00', rejects:'#b35c00',\n  'doris-upsert':'#3b5bdb', 'doris-append':'#3b5bdb',\n
+    \ function:'#adb5bd', model:'#adb5bd', vectorize:'#adb5bd', subflow:'#adb5bd',
+    note:'#adb5bd'\n};\nvar NODE_LABELS = {\n  'cdc-oracle':'CDC Source','catalog':'Catalog
+    Source','files':'File Source','testdata':'Test Data',\n  columns:'Columns',filter:'Filter',dedup:'Deduplicate',topn:'Top-N',running:'Running
     Calc',\n  unnest:'Unnest',pattern:'Pattern',union:'Union',customsql:'Custom SQL',\n
     \ lookup:'Lookup','join':'Join','interval-join':'Interval Join','temporal-join':'Temporal
     Join','window-join':'Window Join',\n  'window-agg':'Window Aggregate','group-agg':'Group
@@ -857,11 +845,12 @@ data:
     \ var rect=cv.getBoundingClientRect();\n  var nx = x!=null ? x : 60 + Math.random()*300;\n
     \ var ny = y!=null ? y : 60 + Math.random()*150;\n  var id=nextId(type);\n  //
     Pre-populate default data so validation doesn't fire false errors immediately\n
-    \ var defaultData = {};\n  if(type==='cdc-oracle'){\n    defaultData = { dbtype:'Oracle',
-    conn:'oracle_cache_testing', table:'CACHE_TESTING.ORDERS', pk:'ORDER_ID', eventTime:'ORDER_DATE'
-    };\n  }\n  var n={id:id,type:type,x:nx,y:ny,data:defaultData};\n  pushUndo();\n
-    \ nodes.push(n);\n  renderCanvas();\n  selectNode(id);\n  toast('Added '+NODE_LABELS[type]+'
-    — '+id);\n  _actEntry('＋', 'Block added: '+id+' ('+NODE_LABELS[type]+')');\n}\nvar
+    \ var defaultData = {};\n  if(type==='cdc-oracle'){\n    // Pick the first available
+    connection for Oracle (if any) — do NOT hardcode a name\n    var firstOracleConn
+    = (CONNS['Oracle']||[])[0] || '';\n    defaultData = { dbtype:'Oracle', conn:firstOracleConn,
+    table:'', pk:'', eventTime:'' };\n  }\n  var n={id:id,type:type,x:nx,y:ny,data:defaultData};\n
+    \ pushUndo();\n  nodes.push(n);\n  renderCanvas();\n  selectNode(id);\n  toast('Added
+    '+NODE_LABELS[type]+' — '+id);\n  _actEntry('＋', 'Block added: '+id+' ('+NODE_LABELS[type]+')');\n}\nvar
     _dragType=null;\nfunction palDrag(e,type){_dragType=type; e.dataTransfer.effectAllowed='copy';}\ndocument.getElementById('cv').addEventListener('dragover',function(e){e.preventDefault();
     e.dataTransfer.dropEffect='copy';});\ndocument.getElementById('cv').addEventListener('drop',function(e){\n
     \ e.preventDefault();\n  if(!_dragType) return;\n  var rect=e.currentTarget.getBoundingClientRect();\n
@@ -1125,19 +1114,26 @@ data:
     form for this block type yet.</div>';\n  }\n}\nfunction f(label,html){return '<div
     class=\"f\">'+(label?'<label>'+label+'</label>':'')+html+'</div>';}\nfunction
     fh(t){return '<div class=\"fh\" style=\"margin-top:-6px;margin-bottom:8px\">'+t+'</div>';}\n\nfunction
-    buildCdcForm(n){\n  var d=n.data||{};\n  var dbtype=d.dbtype||'Oracle';\n  var
-    connOpts=(CONNS[dbtype]||['oracle_cache_testing']).map(function(c){return '<option'+(c===d.conn?'
-    selected':'')+'>'+c+'</option>';}).join('');\n  var tblOpts=(TABLES[dbtype]||[]).map(function(t){return
-    '<option'+(t===d.table?' selected':'')+'>'+t+'</option>';}).join('');\n  var cols=d.table
-    ? (COLS[(d.table||'').split('.').pop()]||[]) : COLS.ORDERS;\n  var colsText=cols.join('\\n');\n
-    \ var pk=d.pk||'ORDER_ID';\n  var startModeVal=d.startMode||'latest-offset';\n
-    \ var wmDelayVal=d.wmDelay||'2';\n  var evtimeVal=d.eventTime||'ORDER_DATE';\n
-    \ return f('Name','<input class=\"inp\" id=\"f-node-name\" value=\"'+n.id+'\">')+\n
-    \ f('Database type','<select class=\"sel\" id=\"f-dbtype\"><option'+(dbtype==='Oracle'?'
-    selected':'')+'>Oracle</option><option'+(dbtype==='PostgreSQL'?' selected':'')+'>PostgreSQL</option><option'+(dbtype==='MongoDB'?'
-    selected':'')+'>MongoDB</option></select>')+\n  f('Connection','<select class=\"sel\"
-    id=\"f-conn\">'+connOpts+'</select>'+(connOpts?'':'<div class=\"fh\" style=\"color:#c0392b\">No
-    connections for this database type — <a href=\"#\" onclick=\"showPage(\\'connections\\');loadConnectionsPage();return
+    buildCdcForm(n){\n  var d=n.data||{};\n  var dbtype=d.dbtype||'Oracle';\n  //
+    Only use connections that actually exist in the backend — no hardcoded fallback\n
+    \ var connList=CONNS[dbtype]||[];\n  var connOpts=connList.map(function(c){return
+    '<option'+(c===d.conn?' selected':'')+'>'+c+'</option>';}).join('');\n  var tblOpts=(TABLES[dbtype]||[]).map(function(t){return
+    '<option'+(t===d.table?' selected':'')+'>'+t+'</option>';}).join('');\n  // Columns
+    come from the live API fetch (updateCdcCols) stored on node.data.cols\n  var savedCols=d.cols||[];\n
+    \ var colsText=Array.isArray(savedCols)?savedCols.join('\\n'):savedCols;\n  var
+    pk=d.pk||'';\n  var startModeVal=d.startMode||'latest-offset';\n  var wmDelayVal=d.wmDelay||'2';\n
+    \ var evtimeVal=d.eventTime||'';\n  // Event time options: use real columns if
+    available, else empty + None only\n  var evtimeOpts=Array.isArray(savedCols)&&savedCols.length\n
+    \   ? savedCols.map(function(c){var col=c.split(' ')[0]; return '<option'+(col===evtimeVal?'
+    selected':'')+'>'+col+'</option>';}).join('')+'<option'+(evtimeVal==='None'?'
+    selected':'')+'>None</option>'\n    : '<option value=\"\">— select a table first
+    —</option><option'+(evtimeVal==='None'?' selected':'')+'>None</option>';\n  return
+    f('Name','<input class=\"inp\" id=\"f-node-name\" value=\"'+n.id+'\">')+\n  f('Database
+    type','<select class=\"sel\" id=\"f-dbtype\"><option'+(dbtype==='Oracle'?' selected':'')+'>Oracle</option><option'+(dbtype==='PostgreSQL'?'
+    selected':'')+'>PostgreSQL</option><option'+(dbtype==='MongoDB'?' selected':'')+'>MongoDB</option></select>')+\n
+    \ f('Connection','<select class=\"sel\" id=\"f-conn\">'+connOpts+'</select>'+(connOpts?'':'<div
+    class=\"fh\" style=\"color:#c0392b\">No connections for this database type — <a
+    href=\"#\" onclick=\"showPage(\\'connections\\');loadConnectionsPage();return
     false\" style=\"color:#c0392b;text-decoration:underline\">add one</a></div><div
     class=\"fh\">Credentials are stored securely in the backend.</div>')+(connOpts?'<div
     class=\"fh\">Credentials stored securely. <a href=\"#\" onclick=\"showPage(\\'connections\\');loadConnectionsPage();return
@@ -1146,12 +1142,9 @@ data:
     class=\"textarea\" id=\"f-cols\" style=\"min-height:80px;font-size:11px\" readonly>'+colsText+'</textarea>')+\n
     \ f('Primary key','<input class=\"inp\" id=\"f-pk\" value=\"'+pk+'\" readonly
     style=\"background:#fafbfc\">')+\n  f('Event time','<div style=\"display:flex;gap:6px;align-items:center\"><select
-    class=\"sel\" id=\"f-evtime\" style=\"flex:1\"><option'+(evtimeVal==='ORDER_DATE'?'
-    selected':'')+'>ORDER_DATE</option><option'+(evtimeVal==='UPDATED_AT'?' selected':'')+'>UPDATED_AT</option><option'+(evtimeVal==='SHIPPED_DATE'?'
-    selected':'')+'>SHIPPED_DATE</option><option'+(evtimeVal==='None'?' selected':'')+'>None</option></select><span
-    style=\"color:var(--mute);font-size:12px\">· watermark</span><input class=\"inp\"
-    id=\"f-wm-delay\" type=\"number\" value=\"'+wmDelayVal+'\" style=\"width:50px\"
-    min=\"0\"><span style=\"color:var(--mute);font-size:12px\">s</span></div>')+\n
+    class=\"sel\" id=\"f-evtime\" style=\"flex:1\">'+evtimeOpts+'</select><span style=\"color:var(--mute);font-size:12px\">·
+    watermark</span><input class=\"inp\" id=\"f-wm-delay\" type=\"number\" value=\"'+wmDelayVal+'\"
+    style=\"width:50px\" min=\"0\"><span style=\"color:var(--mute);font-size:12px\">s</span></div>')+\n
     \ '<details class=\"adv\"><summary>Advanced options</summary>'+\n  f('Start mode','<select
     class=\"sel\" id=\"f-start-mode\"><option'+(startModeVal==='latest-offset'?' selected':'')+'
     value=\"latest-offset\">latest-offset (stream from now — default)</option><option'+(startModeVal==='initial'?'
@@ -1168,38 +1161,50 @@ data:
     '<option>'+c+'</option>';}).join('');\n  connSel.innerHTML=opts; n.data.conn=connSel.value;\n
     \ updateCdcTables(n);\n}\nfunction updateCdcTables(n){\n  var dbt=document.getElementById('f-dbtype');\n
     \ var connSel=document.getElementById('f-conn');\n  var tblSel=document.getElementById('f-table');\n
-    \ if(!tblSel) return;\n  var dbtype=dbt?dbt.value:(n.data.dbtype||'Oracle');\n
-    \ var connName=connSel?connSel.value:'';\n  // Find the saved connection record
-    by name so we can call /tables on it\n  var connRec=_allConns.find(function(c){return
-    c.name===connName;});\n  if(connRec){\n    tblSel.innerHTML='<option disabled
-    selected>Loading tables…</option>';\n    fetch('/api/etl/connections/'+connRec.id+'/tables')\n
-    \     .then(function(r){\n        if(!r.ok) throw new Error('tables fetch failed:
-    '+r.status);\n        return r.json();\n      })\n      .then(function(list){\n
-    \       // list = [{name, source, schema}]\n        var tables=list.map(function(t){
-    return t.schema+'.'+t.name; });\n        var saved=n.data.table||'';\n        var
-    opts=tables.map(function(t){return '<option'+(t===saved?' selected':'')+'>'+t+'</option>';}).join('');\n
-    \       tblSel.innerHTML=opts||'<option disabled>No tables found</option>';\n
-    \       if(!n.data.table && tables.length) n.data.table=tables[0];\n        updateCdcCols(n);\n
-    \     })\n      .catch(function(){\n        // Fall back to hardcoded list if
-    API not reachable\n        var opts=(TABLES[dbtype]||[]).map(function(t){return
-    '<option'+(t===n.data.table?' selected':'')+'>'+t+'</option>';}).join('');\n        tblSel.innerHTML=opts;
-    n.data.table=tblSel.value;\n        updateCdcCols(n);\n      });\n  } else {\n
-    \   // No saved connection — fall back to hardcoded static list\n    var opts=(TABLES[dbtype]||[]).map(function(t){return
-    '<option'+(t===n.data.table?' selected':'')+'>'+t+'</option>';}).join('');\n    tblSel.innerHTML=opts;
-    n.data.table=tblSel.value;\n    updateCdcCols(n);\n  }\n}\nfunction updateCdcCols(n){\n
+    \ if(!tblSel) return;\n  var connName=connSel?connSel.value:'';\n  // Find the
+    saved connection record by name so we can call /tables on it\n  var connRec=_allConns.find(function(c){return
+    c.name===connName;});\n  if(!connRec){\n    tblSel.innerHTML='<option disabled>Select
+    a connection first</option>';\n    return;\n  }\n  tblSel.innerHTML='<option disabled
+    selected>Loading tables…</option>';\n  fetch('/api/etl/connections/'+connRec.id+'/tables')\n
+    \   .then(function(r){\n      if(!r.ok) throw new Error('tables fetch failed:
+    '+r.status);\n      return r.json();\n    })\n    .then(function(list){\n      //
+    list = [{name, source, schema}]\n      var tables=list.map(function(t){ return
+    t.schema+'.'+t.name; });\n      var saved=n.data.table||'';\n      var opts=tables.map(function(t){return
+    '<option'+(t===saved?' selected':'')+'>'+t+'</option>';}).join('');\n      tblSel.innerHTML=opts||'<option
+    disabled>No tables found</option>';\n      if(!n.data.table && tables.length)
+    n.data.table=tables[0];\n      updateCdcCols(n);\n    })\n    .catch(function(err){\n
+    \     tblSel.innerHTML='<option disabled>Failed to load tables</option>';\n      actLog('error','Tables
+    load failed: '+err);\n    });\n}\nfunction updateCdcCols(n){\n  var connSel=document.getElementById('f-conn');\n
     \ var tblSel=document.getElementById('f-table');\n  var colsTa=document.getElementById('f-cols');\n
     \ var pkInp=document.getElementById('f-pk');\n  if(!tblSel) return;\n  var tbl=tblSel.value;
-    n.data.table=tbl;\n  var key=tbl.split('.').pop().toUpperCase();\n  var cols=COLS[key]||COLS.ORDERS;\n
-    \ if(colsTa) colsTa.value=cols.join('\\n');\n  if(pkInp) {pkInp.value=PKS[key]||'ID';
-    n.data.pk=pkInp.value;}\n  // Note: do NOT call renderCanvas() here — it would
-    cause infinite recursion:\n  // renderCanvas → renderSideForm → updateCdcCols
-    → renderCanvas → ...\n  // The node label updates via renderCanvas() in dtbl.onchange
-    (user-driven only).\n}\nfunction buildFilterForm(n){\n  var d=n.data||{};\n  //
-    Always read the condition from the node label (ground truth) first.\n  // label
-    = \"NodeName\\nCONDITION\" — the second line is always the SQL expression.\n  //
-    d.condition may be stale/empty if the node was restored from localStorage\n  //
-    before the API-fetch decode ran, so the label is the authoritative source.\n  var
-    labelParts = (n.label||'').split('\\n');\n  var condFromLabel = labelParts.length
+    n.data.table=tbl;\n  if(!tbl || tbl===n.data._lastColsTbl) return;  // nothing
+    changed, skip fetch\n  var connName=connSel?connSel.value:'';\n  var connRec=_allConns.find(function(c){return
+    c.name===connName;});\n  if(!connRec){\n    if(colsTa) colsTa.value='';\n    if(pkInp)
+    {pkInp.value=''; n.data.pk='';}\n    return;\n  }\n  // Parse schema.TABLE from
+    the selected value\n  var parts=tbl.split('.');\n  var tableName=parts[parts.length-1];\n
+    \ if(colsTa) colsTa.value='Loading columns…';\n  fetch('/api/etl/connections/'+connRec.id+'/columns?table='+encodeURIComponent(tableName))\n
+    \   .then(function(r){\n      if(!r.ok) throw new Error('columns fetch failed:
+    '+r.status);\n      return r.json();\n    })\n    .then(function(cols){\n      //
+    cols = [{name, type, nullable, key, comment}]\n      var colLines=cols.map(function(c){
+    return c.name+' '+c.type; });\n      if(colsTa) colsTa.value=colLines.join('\\n');\n
+    \     // Persist on the node so getNodeCols() and buildCdcForm() can use them
+    on re-render\n      n.data.cols=colLines;\n      var pk=cols.find(function(c){
+    return c.key; });\n      if(pkInp){ pkInp.value=pk?pk.name:''; n.data.pk=pkInp.value;
+    }\n      // Also update event time dropdown options with the real column names\n
+    \     var evtimeSel=document.getElementById('f-evtime');\n      if(evtimeSel){\n
+    \       var saved=n.data.eventTime||'';\n        evtimeSel.innerHTML=cols.map(function(c){\n
+    \         return '<option'+(c.name===saved?' selected':'')+'>'+c.name+'</option>';\n
+    \       }).join('')+'<option'+(saved==='None'?' selected':'')+'>None</option>';\n
+    \       if(!n.data.eventTime && cols.length) n.data.eventTime=cols[0].name;\n
+    \     }\n      n.data._lastColsTbl=tbl;\n      // Note: do NOT call renderCanvas()
+    here — it would cause infinite recursion\n    })\n    .catch(function(err){\n
+    \     if(colsTa) colsTa.value='Failed to load columns';\n      actLog('error','Columns
+    load failed: '+err);\n    });\n}\nfunction buildFilterForm(n){\n  var d=n.data||{};\n
+    \ // Always read the condition from the node label (ground truth) first.\n  //
+    label = \"NodeName\\nCONDITION\" — the second line is always the SQL expression.\n
+    \ // d.condition may be stale/empty if the node was restored from localStorage\n
+    \ // before the API-fetch decode ran, so the label is the authoritative source.\n
+    \ var labelParts = (n.label||'').split('\\n');\n  var condFromLabel = labelParts.length
     > 1 ? labelParts[1].trim() : '';\n  var cond = condFromLabel || d.condition ||
     '';\n  // Keep data.condition in sync so the oninput handler has the right baseline\n
     \ if(condFromLabel && !d.condition) d.condition = condFromLabel;\n  return f('Name','<input
@@ -1318,8 +1323,8 @@ data:
     \ cols.forEach(function(c){\n    var parts=c.split(' '); html+='<tr><td>'+parts[0]+'</td><td>'+parts.slice(1).join('
     ')+'</td></tr>';\n  });\n  html+='</tbody></table>';\n  document.getElementById('bp-columns').innerHTML=html;\n}\nfunction
     getNodeCols(n){\n  if(n.type==='cdc-oracle'||n.type==='catalog'||n.type==='files'){\n
-    \   if(n.data&&n.data.table){var key=n.data.table.split('.').pop().toUpperCase();
-    return COLS[key]||COLS.ORDERS;}\n    return COLS.ORDERS;\n  }\n  // propagate
+    \   // Return columns that were fetched live from the API and stored on the node\n
+    \   if(n.data&&n.data.cols) return n.data.cols;\n    return [];\n  }\n  // propagate
     from upstream\n  var up=edges.filter(function(e){return e.to===n.id;}).map(function(e){return
     nodes.find(function(x){return x.id===e.from;});}).filter(Boolean);\n  if(up.length)
     return getNodeCols(up[0]);\n  return [];\n}\n\n// ═══════════════════════════════════════════════════════════════\n//
@@ -1385,14 +1390,17 @@ data:
     \   if(!isSrc && !edges.some(function(e){return e.to===n.id;})) probs.push({level:'er',msg:n.id+':
     no upstream connection'});\n    if(!isTgt && n.type!=='note' && !edges.some(function(e){return
     e.from===n.id;})) probs.push({level:'wa',msg:n.id+': no downstream connection'});\n
-    \   if(n.type==='cdc-oracle' && n.data && !n.data.table) probs.push({level:'er',msg:n.id+':
-    no table selected'});\n  });\n  var badge=document.getElementById('prob-badge');\n
-    \ if(badge) badge.textContent=probs.length||'0';\n  var bp=document.getElementById('bp-problems');\n
-    \ if(!bp) return;\n  if(!probs.length){bp.innerHTML='<div style=\"color:var(--ok);font-size:13px\">✓
-    No problems found.</div>'; return;}\n  bp.innerHTML=probs.map(function(p){\n    return
-    '<div class=\"res-row\" style=\"padding:5px 0;border-bottom:1px solid var(--line2)\"><span
-    class=\"res-icon '+p.level+'\">'+(p.level==='er'?'✗':'!')+'</span><span style=\"font-size:13px\">'+p.msg+'</span></div>';\n
-    \ }).join('');\n}\n\n// ═══════════════════════════════════════════════════════════════\n//
+    \   if(n.type==='cdc-oracle' && n.data && !n.data.conn) probs.push({level:'er',msg:n.id+':
+    no source connection selected'});\n    if(n.type==='cdc-oracle' && n.data && n.data.conn
+    && !_allConns.find(function(c){return c.name===n.data.conn;})) probs.push({level:'er',msg:n.id+':
+    connection \"'+n.data.conn+'\" no longer exists — re-select'});\n    if(n.type==='cdc-oracle'
+    && n.data && !n.data.table) probs.push({level:'er',msg:n.id+': no table selected'});\n
+    \ });\n  var badge=document.getElementById('prob-badge');\n  if(badge) badge.textContent=probs.length||'0';\n
+    \ var bp=document.getElementById('bp-problems');\n  if(!bp) return;\n  if(!probs.length){bp.innerHTML='<div
+    style=\"color:var(--ok);font-size:13px\">✓ No problems found.</div>'; return;}\n
+    \ bp.innerHTML=probs.map(function(p){\n    return '<div class=\"res-row\" style=\"padding:5px
+    0;border-bottom:1px solid var(--line2)\"><span class=\"res-icon '+p.level+'\">'+(p.level==='er'?'✗':'!')+'</span><span
+    style=\"font-size:13px\">'+p.msg+'</span></div>';\n  }).join('');\n}\n\n// ═══════════════════════════════════════════════════════════════\n//
     VALIDATE (page 9)\n// ═══════════════════════════════════════════════════════════════\nfunction
     runValidate(){\n  var btn=document.getElementById('val-btn'); if(!btn) return;\n
     \ btn.disabled=true; btn.textContent='⏳ Validating…';\n  _fetchSqlFromBackend(function(sql){\n
@@ -1624,13 +1632,20 @@ data:
     });\n  if(!srcNode || !tgtNode){\n    toast('⚠ Canvas needs a source and a Doris
     target before starting');\n    if(onError) onError('No source or target on canvas');\n
     \   return;\n  }\n  var srcTable    = ((srcNode.data||{}).table||'').split('.').pop()
-    || 'ORDERS';\n  var targetTable = ((tgtNode.data||{}).table||'').split('.').pop()
-    || jobName;\n  var tableType   = tgtNode.type === 'doris-append' ? 'native' :
-    'native';\n\n  var createBody = {\n    name: jobName,\n    src_type: srcNode.type
-    === 'cdc-oracle' ? 'oracle' : (srcNode.type === 'catalog' ? 'oracle' : 'oracle'),\n
-    \   src_table: srcTable,\n    target_table: targetTable,\n    target_db: 'ODS_CACHING',\n
-    \   table_type: tableType,\n    canvas_nodes: nodes.map(function(n){\n      var
-    d = n.data || {};\n      var isSrc = n.type==='cdc-oracle'||n.type==='catalog'||n.type==='files'||n.type==='testdata';\n
+    || '';\n  var targetTable = ((tgtNode.data||{}).table||'').split('.').pop() ||
+    jobName;\n  var tableType   = tgtNode.type === 'doris-append' ? 'native' : 'native';\n\n
+    \ // Resolve the source connection_id from the name stored on the node\n  var
+    srcConnName = (srcNode.data||{}).conn || '';\n  var srcConnRec  = _allConns.find(function(c){
+    return c.name === srcConnName; });\n  if(srcNode.type === 'cdc-oracle' && !srcConnRec){\n
+    \   var msg = srcConnName\n      ? 'Source connection \"'+srcConnName+'\" not
+    found — please re-select it on the canvas'\n      : 'No source connection selected
+    — open the source block and pick a connection';\n    toast('⚠ ' + msg);\n    if(onError)
+    onError(msg);\n    return;\n  }\n\n  var createBody = {\n    name: jobName,\n
+    \   src_type: srcNode.type === 'cdc-oracle' ? 'oracle' : (srcNode.type === 'catalog'
+    ? 'catalog' : 'files'),\n    src_table: srcTable,\n    target_table: targetTable,\n
+    \   target_db: 'ODS_CACHING',\n    table_type: tableType,\n    connection_id:
+    srcConnRec ? srcConnRec.id : null,\n    canvas_nodes: nodes.map(function(n){\n
+    \     var d = n.data || {};\n      var isSrc = n.type==='cdc-oracle'||n.type==='catalog'||n.type==='files'||n.type==='testdata';\n
     \     var isTgt = n.type==='doris-upsert'||n.type==='doris-append';\n      //
     For source/target nodes the label second line is the table name.\n      // For
     transform nodes it is the primary condition/expression so the\n      // sql_generator
@@ -2672,58 +2687,89 @@ data:
     \   .then(function(){\n      closeModal('conn-modal');\n      toast('Connection
     \"'+(body.name)+'\" saved ✓');\n      loadConnections(); // refresh CONNS map\n
     \     loadConnectionsPage();\n    })\n    .catch(function(e){ toast('⚠ '+e.message);
-    })\n    .finally(function(){ btn.disabled=false; btn.textContent='Save'; });\n}\n\n/**
-    Test connection from modal.\n *  Existing connection: save non-password fields
-    first, then /test.\n *  New connection: POST to create, then /test (record is
-    kept; Save won't duplicate).\n */\nfunction testConnModal(){\n  var body = _connModalBody();\n
+    })\n    .finally(function(){ btn.disabled=false; btn.textContent='Save'; });\n}\n\n/**\n
+    * Parse a backend error response (may be JSON {detail:...} or an HTML page\n *
+    returned by nginx/ingress when the pod is unreachable) into a clean string.\n
+    * Also strips Doris internal noise like \"(1105, 'errCode = 2, detailMessage =
+    …')\"\n * down to just the useful part.\n */\nfunction _parseApiError(r, fallback){\n
+    \ return r.text().then(function(txt){\n    var msg = fallback || 'Request failed
+    (HTTP '+r.status+')';\n    // Try JSON first\n    try {\n      var j = JSON.parse(txt);\n
+    \     msg = j.detail || j.error || j.message || msg;\n    } catch(_){\n      //
+    Not JSON — probably an HTML error page from nginx/ingress.\n      // Strip all
+    tags and trim; return first non-empty line.\n      var plain = txt.replace(/<[^>]*>/g,'').replace(/\\s+/g,'
+    ').trim();\n      if(plain && plain.length < 300) msg = plain;\n      else msg
+    = 'Server error (HTTP '+r.status+') — check host/port and try again';\n    }\n
+    \   // Clean up Doris internal error format:\n    // \"(1105, 'errCode = 2, detailMessage
+    = Test FE Connection … ORA-01017: invalid username/password')\"\n    // → \"Invalid
+    username/password\"\n    msg = _cleanDbError(msg);\n    return msg;\n  });\n}\n\n/**\n
+    * Translate raw Doris / JDBC / network error strings into plain English.\n */\nfunction
+    _cleanDbError(msg){\n  if(!msg) return 'Connection failed';\n  var s = String(msg);\n
+    \ // Extract the innermost meaningful clause from Doris detailMessage\n  var dm
+    = s.match(/detailMessage\\s*=\\s*([^\\n'\"]+)/i);\n  if(dm) s = dm[1].trim();\n
+    \ // JDBC connection refused / host unreachable\n  if(/Connection refused|connect
+    timed out|UnknownHostException|nodename nor servname|failed to resolve/i.test(s))\n
+    \   return 'Cannot reach host — check hostname and port';\n  // Wrong password
+    / invalid credentials\n  if(/invalid username\\/password|ORA-01017|logon denied|password
+    authentication failed|28P01/i.test(s))\n    return 'Wrong username or password';\n
+    \ // Wrong database / PDB name\n  if(/ORA-12514|service.*not.*found|database.*does
+    not exist/i.test(s))\n    return 'Database / service name not found — check CDB/PDB
+    name or database field';\n  // Generic JDBC failure\n  if(/Test FE Connection
+    to JDBC Failed/i.test(s)){\n    // Try to find the root cause after the last colon\n
+    \   var parts = s.split(/:\\s*/);\n    var last = parts[parts.length-1].trim();\n
+    \   return last.length > 5 && last.length < 200 ? last : 'JDBC connection failed
+    — check credentials and host';\n  }\n  // Strip leading errCode noise\n  s = s.replace(/^errCode\\s*=\\s*\\d+,\\s*/i,'').trim();\n
+    \ return s.length > 0 && s.length < 300 ? s : 'Connection failed';\n}\n\n/** Test
+    connection from modal.\n *  Existing connection: save non-password fields first,
+    then /test.\n *  New connection: POST to create, then /test (record is kept; Save
+    won't duplicate).\n */\nfunction testConnModal(){\n  var body = _connModalBody();\n
     \ if(!body.name){ toast('⚠ Fill in a name first'); return; }\n  var resEl = document.getElementById('cm-test-result');\n
     \ var btn   = document.getElementById('cm-test-btn');\n  btn.disabled=true; btn.textContent='Testing…';\n
-    \ resEl.style.display='none';\n\n  if(_editConnId){\n    // Save any non-password
-    field changes first (password is preserved server-side\n    // when the client
-    sends empty string — the backend skips blank passwords).\n    // Then run the
-    test against the stored (updated) record.\n    fetch('/api/etl/connections/'+_editConnId,
+    \ resEl.style.display='none';\n\n  if(_editConnId){\n    fetch('/api/etl/connections/'+_editConnId,
     {\n      method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)\n
-    \   }).then(function(r){\n      if(!r.ok) return r.json().then(function(e){ throw
-    new Error(e.detail||'Save failed before test'); });\n      return fetch('/api/etl/connections/'+_editConnId+'/test',
-    {method:'POST'});\n    }).then(function(r){\n      if(!r.ok) return r.json().then(function(e){
-    throw new Error(e.detail||'Test failed'); });\n      return r.json();\n    }).then(function(d){
+    \   }).then(function(r){\n      if(!r.ok) return _parseApiError(r,'Save failed
+    before test').then(function(m){ throw new Error(m); });\n      return fetch('/api/etl/connections/'+_editConnId+'/test',
+    {method:'POST'});\n    }).then(function(r){\n      if(!r.ok) return _parseApiError(r,'Test
+    failed').then(function(m){ throw new Error(m); });\n      return r.json();\n    }).then(function(d){
     _showTestResult(resEl, d); })\n      .catch(function(e){ _showTestResult(resEl,
-    {success:false, error:e.message}); })\n      .finally(function(){ btn.disabled=false;
-    btn.textContent='Test connection'; });\n  } else {\n    // New connection: create
-    first, then test. Record is kept — clicking Save\n    // will PUT (update) instead
-    of creating a duplicate.\n    fetch('/api/etl/connections', {\n      method:'POST',
-    headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)\n    }).then(function(r){\n
-    \     if(!r.ok) return r.json().then(function(e){ throw new Error(e.detail||'Could
-    not save for test'); });\n      return r.json();\n    }).then(function(created){\n
-    \     _editConnId = created.id;\n      document.getElementById('conn-modal-title').textContent='Edit
+    {error: _cleanDbError(e.message)}); })\n      .finally(function(){ btn.disabled=false;
+    btn.textContent='Test connection'; });\n  } else {\n    fetch('/api/etl/connections',
+    {\n      method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)\n
+    \   }).then(function(r){\n      if(!r.ok) return _parseApiError(r,'Could not save
+    connection').then(function(m){ throw new Error(m); });\n      return r.json();\n
+    \   }).then(function(created){\n      _editConnId = created.id;\n      document.getElementById('conn-modal-title').textContent='Edit
     connection';\n      return fetch('/api/etl/connections/'+created.id+'/test', {method:'POST'});\n
-    \   }).then(function(r){\n      if(!r.ok) return r.json().then(function(e){ throw
-    new Error(e.detail||'Test failed'); });\n      return r.json();\n    }).then(function(d){
-    _showTestResult(resEl, d); loadConnections(); })\n      .catch(function(e){ _showTestResult(resEl,
-    {success:false, error:e.message}); })\n      .finally(function(){ btn.disabled=false;
-    btn.textContent='Test connection'; });\n  }\n}\nfunction _showTestResult(el, d){\n
-    \ el.style.display='block';\n  // /test endpoint returns {status:\"connected\",
-    catalog, schema, table_count} on success\n  var ok = d.status==='connected' ||
-    d.success===true;\n  if(ok){\n    el.style.background='#d1fae5'; el.style.color='#065f46';\n
-    \   var extra = d.table_count!=null ? ' — '+d.table_count+' table(s) visible in
-    '+d.schema : '';\n    el.textContent='✓ Connection successful'+extra;\n  } else
-    {\n    el.style.background='#fee2e2'; el.style.color='#991b1b';\n    el.textContent='✗
-    '+(d.detail||d.error||'Connection failed');\n  }\n}\n\n/** Test an existing connection
-    from the connections list */\nfunction testConnById(connId, btn){\n  btn.disabled=true;
+    \   }).then(function(r){\n      if(!r.ok) return _parseApiError(r,'Test failed').then(function(m){
+    throw new Error(m); });\n      return r.json();\n    }).then(function(d){ _showTestResult(resEl,
+    d); loadConnections(); })\n      .catch(function(e){ _showTestResult(resEl, {error:
+    _cleanDbError(e.message)}); })\n      .finally(function(){ btn.disabled=false;
+    btn.textContent='Test connection'; });\n  }\n}\n\nfunction _showTestResult(el,
+    d){\n  el.style.display='block';\n  var ok = d.status==='connected' || d.success===true;\n
+    \ if(ok){\n    el.style.background='#d1fae5'; el.style.color='#065f46';\n    var
+    extra = d.table_count!=null ? ' — '+d.table_count+' table(s) visible in '+d.schema
+    : '';\n    el.textContent='✓ Connection successful'+extra;\n  } else {\n    el.style.background='#fee2e2';
+    el.style.color='#991b1b';\n    el.textContent='✗ '+_cleanDbError(d.detail||d.error||'Connection
+    failed');\n  }\n}\n\n/** Test an existing connection from the connections list
+    (inline Test button) */\nfunction testConnById(connId, btn){\n  btn.disabled=true;
     btn.textContent='Testing…';\n  fetch('/api/etl/connections/'+connId+'/test', {method:'POST'})\n
-    \   .then(function(r){\n      if(!r.ok) return r.json().then(function(e){ throw
-    new Error(e.detail||'Failed'); });\n      return r.json();\n    })\n    .then(function(d){\n
-    \     // /test returns {status:\"connected\", ...} on success\n      var ok =
-    d.status==='connected' || d.success===true;\n      toast(ok ? '✓ Connected — '+d.table_count+'
-    table(s) visible' : '✗ '+(d.error||'Failed'));\n    })\n    .catch(function(e){
-    toast('✗ '+e.message); })\n    .finally(function(){ btn.disabled=false; btn.textContent='Test';
-    });\n}\n\n/** Delete a connection with confirmation */\nfunction deleteConn(connId,
-    name){\n  if(!confirm('Delete connection \"'+name+'\"? Jobs using it will have
-    no connection assigned.')) return;\n  fetch('/api/etl/connections/'+connId, {method:'DELETE'})\n
-    \   .then(function(r){\n      if(r.status===204||r.ok){ toast('Connection \"'+name+'\"
-    deleted'); loadConnections(); loadConnectionsPage(); }\n      else toast('⚠ Delete
-    failed');\n    })\n    .catch(function(){ toast('⚠ Delete failed — could not reach
-    API'); });\n}\n\nfunction esc(s){ return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\"/g,'&quot;');
+    \   .then(function(r){\n      if(!r.ok) return _parseApiError(r,'Failed').then(function(m){
+    throw new Error(m); });\n      return r.json();\n    })\n    .then(function(d){\n
+    \     var ok = d.status==='connected' || d.success===true;\n      toast(ok ? '✓
+    Connected — '+d.table_count+' table(s) visible' : '✗ '+_cleanDbError(d.error||'Failed'));\n
+    \   })\n    .catch(function(e){ toast('✗ '+_cleanDbError(e.message)); })\n    .finally(function(){
+    btn.disabled=false; btn.textContent='Test'; });\n}\n\n/** Delete a connection
+    with confirmation */\nfunction deleteConn(connId, name){\n  if(!confirm(\n    'Delete
+    connection \"'+name+'\"?\\n\\n'+\n    'Any running Flink jobs using this source
+    will be stopped immediately and marked as error.\\n'+\n    'Stopped or draft jobs
+    will also lose their source — they cannot be restarted without re-assigning a
+    connection.\\n\\n'+\n    'The Doris target tables and their data are NOT affected.'\n
+    \ )) return;\n  fetch('/api/etl/connections/'+connId, {method:'DELETE'})\n    .then(function(r){\n
+    \     if(r.status===204||r.ok){\n        toast('Connection \"'+name+'\" deleted
+    — affected jobs have been stopped');\n        loadConnections();\n        loadConnectionsPage();\n
+    \       // Refresh the jobs table so cancelled jobs show their new error status\n
+    \       if(typeof buildAllJobsTable === 'function') buildAllJobsTable();\n      }
+    else {\n        toast('⚠ Delete failed');\n      }\n    })\n    .catch(function(){
+    toast('⚠ Delete failed — could not reach API'); });\n}\n\nfunction esc(s){ return
+    String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\"/g,'&quot;');
     }\n\n// Load connections at startup so CONNS is populated when CDC form opens\nloadConnections();\n\n//
     ── Bottom panel drag-resize ──────────────────────────────────\n(function(){\n
     \ var handle = document.getElementById('bot-resize');\n  var panel  = document.getElementById('bottom-panel');\n
@@ -2738,5 +2784,6 @@ data:
     \   document.body.style.userSelect='';\n  });\n})();\n</script>\n</body>\n</html>\n"
 kind: ConfigMap
 metadata:
+  creationTimestamp: null
   name: etl-flink-html
   namespace: access
