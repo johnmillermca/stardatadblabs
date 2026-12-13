@@ -159,7 +159,8 @@ def oracle_cdc_source_ddl(
   'debezium.database.oracle.jdbc.socket.timeout.ms'  = '120000',
   'debezium.log.mining.session.max.range.size.mb'    = '500',
   'debezium.database.oracle.jdbc.socket.keepAlive'   = 'true',
-  'debezium.database.connectionProperties'           = 'oracle.net.CONNECT_TIMEOUT=120000;oracle.jdbc.ReadTimeout=120000'{extra_block}
+  'debezium.database.oracle.net.CONNECT_TIMEOUT'     = '120000',
+  'debezium.database.oracle.jdbc.ReadTimeout'        = '120000'{extra_block}
 );"""
 
 
