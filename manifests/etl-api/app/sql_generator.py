@@ -38,14 +38,14 @@ PG_PASS = os.getenv("PG_PASS", "")
 # ─────────────────────────────────────────────────────────────────────────────
 
 # mask_text is a pure-Python ScalarFunction (no JVM round-trip).
-# The class is defined in app/udfs/mask.py and deployed inside the Flink Python
-# worker archive.  The CREATE FUNCTION statement is prepended to any canvas SQL
-# that references a mask_text Function node so the UDF is always registered
-# before the INSERT INTO that calls it.
-MASK = (
-    "CREATE FUNCTION IF NOT EXISTS mask_text AS "
-    "'app.udfs.mask.MaskText' LANGUAGE PYTHON;"
-)
+# mask.py is packaged as /opt/flink/lib/mask_udf.zip on every Flink node.
+# The SET statements tell Flink's Python worker where to find the module.
+# The CREATE FUNCTION statement is prepended to any canvas SQL that references
+# a mask_text Function node so the UDF is always registered before the INSERT.
+MASK = "\n".join([
+    "SET 'python.files' = '/opt/flink/lib/mask_udf.zip';",
+    "CREATE FUNCTION IF NOT EXISTS mask_text AS 'mask.MaskText' LANGUAGE PYTHON;",
+])
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Column DDL helpers
