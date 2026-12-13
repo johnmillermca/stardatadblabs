@@ -15,6 +15,15 @@ RUN mkdir -p /tmp/classes/stardata && \
 # ─────────────────────────────────────────────────────────────────────────────
 FROM docker.io/apache/flink:1.20.1-java17
 
+# ── Python support for Flink Python UDFs ─────────────────────────────────────
+# Installs Python 3 + pip + apache-flink (pyflink) so that LANGUAGE PYTHON
+# UDFs (like mask_text) can be executed by PythonEnvUtils.startPythonProcess.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      python3 python3-pip python3-dev \
+    && pip3 install --no-cache-dir apache-flink==1.20.1 \
+    && ln -sf /usr/bin/python3 /usr/bin/python \
+    && rm -rf /var/lib/apt/lists/*
+
 # ── CDC + Kafka + Doris connectors ───────────────────────────────────────────
 # All JARs go into /opt/flink/lib so they are on the classpath for both
 # JobManager, TaskManagers, and the SQL Gateway sidecar.
@@ -37,3 +46,6 @@ COPY jars/flink-connector-mongodb-2.0.0-1.20.0.jar          /opt/flink/lib/
 COPY jars/flink-doris-connector-1.20-26.3.0.jar             /opt/flink/lib/
 COPY jars/ojdbc11.jar                                        /opt/flink/lib/
 COPY --from=builder /tmp/stardata-history.jar                /opt/flink/lib/
+
+# ── mask_text Python UDF archive ─────────────────────────────────────────────
+COPY mask_udf.zip                                            /opt/flink/lib/
