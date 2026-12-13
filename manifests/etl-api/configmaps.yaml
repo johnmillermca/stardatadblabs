@@ -121,6 +121,50 @@ data:
         )
 
 
+    async def _try_resolve_unknown_job_id(j: FlinkJob, session: AsyncSession) -> None:
+        """
+        Self-healing: when flink_job_id is 'unknown' but status is 'running',
+        search /jobs/overview for a job whose name contains the target table name
+        and persist the real ID.  Also updates throughput if the job is RUNNING.
+
+        Called from get_job() and list_jobs() on every detail fetch so any job
+        that ended up with 'unknown' (e.g. because Oracle CDC took >15 s to init)
+        is automatically repaired on the next UI poll without a manual restart.
+        """
+        if j.flink_job_id != "unknown" or j.status != "running":
+            return
+        try:
+            all_jobs = await fc.list_jobs()
+            target = j.target_table.lower()
+            candidates = [
+                jj for jj in all_jobs
+                if jj.get("state") in ("RUNNING", "INITIALIZING", "CREATED")
+                and target in jj.get("name", "").lower()
+            ]
+            if not candidates:
+                return
+            candidates.sort(key=lambda jj: jj.get("start-time", 0), reverse=True)
+            real_id = candidates[0].get("jid", "")
+            if real_id and real_id != "unknown":
+                log.info(
+                    "Self-healed flink_job_id for job %d: 'unknown' → %s (target=%s)",
+                    j.id, real_id, j.target_table,
+                )
+                j.flink_job_id = real_id
+                j.updated_at = datetime.utcnow()
+                # Also refresh throughput if already RUNNING
+                if candidates[0].get("state") == "RUNNING":
+                    try:
+                        metrics = await fc.get_job_metrics(real_id)
+                        rps = metrics.get("records_per_second", 0)
+                        j.throughput = f"{rps:.0f} rows/s" if rps else "< 1 row/s"
+                    except Exception:
+                        pass
+                await session.commit()
+        except Exception as exc:
+            log.debug("_try_resolve_unknown_job_id for job %d failed: %s", j.id, exc)
+
+
     # ─────────────────────────────────────────────────────────────
     # CREATE
     # ─────────────────────────────────────────────────────────────
@@ -269,8 +313,11 @@ data:
                 j.updated_at = datetime.utcnow()
                 await session.commit()
 
+            # Self-heal: resolve 'unknown' job IDs before enriching status
+            await _try_resolve_unknown_job_id(j, session)
+
             # Enrich live status from Flink for running jobs
-            if j.flink_job_id and j.status == "running":
+            if j.flink_job_id and j.flink_job_id != "unknown" and j.status == "running":
                 try:
                     js = await fc.get_job_status(j.flink_job_id)
                     state = js.get("state", "UNKNOWN")
@@ -304,7 +351,9 @@ data:
     ) -> FlinkJobOut:
         j = await _get_or_404(session, job_id)
         # Reconcile live Flink state on every detail fetch — same logic as list_jobs
-        if j.flink_job_id and j.status == "running":
+        # Self-heal first: resolve 'unknown' job ID if the job is still running
+        await _try_resolve_unknown_job_id(j, session)
+        if j.flink_job_id and j.flink_job_id != "unknown" and j.status == "running":
             try:
                 js = await fc.get_job_status(j.flink_job_id)
                 state = js.get("state", "UNKNOWN")
@@ -3918,6 +3967,14 @@ data:
     TIMEOUT = 60.0
     POLL_INTERVAL = 2.0   # seconds between status polls
     POLL_MAX = 60         # max poll iterations (120 s)
+    # REST fallback for job-ID resolution after INSERT submission.
+    # Oracle CDC LogMiner init takes up to ~55 s before the job is visible in
+    # /jobs/overview.  30 attempts × 3 s = 90 s covers that window comfortably.
+    _ID_FALLBACK_ATTEMPTS = 30
+    _ID_FALLBACK_SLEEP    = 3.0
+    # Clock-skew tolerance: accept jobs that started up to this many ms *before*
+    # submit_time_ms in case the Flink cluster clock lags the etl-api pod clock.
+    _ID_FALLBACK_SKEW_MS  = 5_000
 
 
     class FlinkError(Exception):
@@ -4100,8 +4157,8 @@ data:
         _sink_match = _re.search(r'INSERT\s+INTO\s+[`"]?(\w+)[`"]?', statement, _re.IGNORECASE)
         _sink_name = _sink_match.group(1).lower() if _sink_match else ""
 
-        for _attempt in range(5):
-            await asyncio.sleep(3)   # 3 s per attempt → up to 15 s total
+        for _attempt in range(_ID_FALLBACK_ATTEMPTS):
+            await asyncio.sleep(_ID_FALLBACK_SLEEP)
             try:
                 jobs = await list_jobs()
                 active = [
@@ -4117,27 +4174,36 @@ data:
                         by_name.sort(key=lambda j: j.get("start-time", 0), reverse=True)
                         jid = by_name[0].get("jid", "unknown")
                         log.info(
-                            "Flink job ID from REST fallback attempt %d (name match '%s'): %s op=%s",
-                            _attempt + 1, _sink_name, jid, op,
+                            "Flink job ID from REST fallback attempt %d/%d (name match '%s'): %s op=%s",
+                            _attempt + 1, _ID_FALLBACK_ATTEMPTS, _sink_name, jid, op,
                         )
                         return op, jid
 
-                # Strategy B: start-time filter (strict — no lookback window)
-                by_time = [j for j in active if j.get("start-time", 0) >= submit_time_ms]
+                # Strategy B: start-time filter with clock-skew tolerance
+                by_time = [
+                    j for j in active
+                    if j.get("start-time", 0) >= submit_time_ms - _ID_FALLBACK_SKEW_MS
+                ]
                 if by_time:
                     by_time.sort(key=lambda j: j.get("start-time", 0), reverse=True)
                     jid = by_time[0].get("jid", "unknown")
                     log.info(
-                        "Flink job ID from REST fallback attempt %d (start-time filter): %s op=%s",
-                        _attempt + 1, jid, op,
+                        "Flink job ID from REST fallback attempt %d/%d (start-time filter): %s op=%s",
+                        _attempt + 1, _ID_FALLBACK_ATTEMPTS, jid, op,
                     )
                     return op, jid
 
-                log.debug("REST fallback attempt %d: no matching jobs yet, retrying…", _attempt + 1)
+                log.debug(
+                    "REST fallback attempt %d/%d: no matching jobs yet, retrying…",
+                    _attempt + 1, _ID_FALLBACK_ATTEMPTS,
+                )
             except Exception as exc:
                 log.warning("REST fallback attempt %d failed: %s", _attempt + 1, exc)
 
-        log.warning("Could not extract job ID for op=%s after 5 attempts — returning 'unknown'", op)
+        log.warning(
+            "Could not extract job ID for op=%s after %d attempts — returning 'unknown'",
+            op, _ID_FALLBACK_ATTEMPTS,
+        )
         return op, "unknown"
 
 

@@ -107,6 +107,50 @@ def _build_sql(j: FlinkJob, conn=None) -> str:
     )
 
 
+async def _try_resolve_unknown_job_id(j: FlinkJob, session: AsyncSession) -> None:
+    """
+    Self-healing: when flink_job_id is 'unknown' but status is 'running',
+    search /jobs/overview for a job whose name contains the target table name
+    and persist the real ID.  Also updates throughput if the job is RUNNING.
+
+    Called from get_job() and list_jobs() on every detail fetch so any job
+    that ended up with 'unknown' (e.g. because Oracle CDC took >15 s to init)
+    is automatically repaired on the next UI poll without a manual restart.
+    """
+    if j.flink_job_id != "unknown" or j.status != "running":
+        return
+    try:
+        all_jobs = await fc.list_jobs()
+        target = j.target_table.lower()
+        candidates = [
+            jj for jj in all_jobs
+            if jj.get("state") in ("RUNNING", "INITIALIZING", "CREATED")
+            and target in jj.get("name", "").lower()
+        ]
+        if not candidates:
+            return
+        candidates.sort(key=lambda jj: jj.get("start-time", 0), reverse=True)
+        real_id = candidates[0].get("jid", "")
+        if real_id and real_id != "unknown":
+            log.info(
+                "Self-healed flink_job_id for job %d: 'unknown' → %s (target=%s)",
+                j.id, real_id, j.target_table,
+            )
+            j.flink_job_id = real_id
+            j.updated_at = datetime.utcnow()
+            # Also refresh throughput if already RUNNING
+            if candidates[0].get("state") == "RUNNING":
+                try:
+                    metrics = await fc.get_job_metrics(real_id)
+                    rps = metrics.get("records_per_second", 0)
+                    j.throughput = f"{rps:.0f} rows/s" if rps else "< 1 row/s"
+                except Exception:
+                    pass
+            await session.commit()
+    except Exception as exc:
+        log.debug("_try_resolve_unknown_job_id for job %d failed: %s", j.id, exc)
+
+
 # ─────────────────────────────────────────────────────────────
 # CREATE
 # ─────────────────────────────────────────────────────────────
@@ -255,8 +299,11 @@ async def list_jobs(
             j.updated_at = datetime.utcnow()
             await session.commit()
 
+        # Self-heal: resolve 'unknown' job IDs before enriching status
+        await _try_resolve_unknown_job_id(j, session)
+
         # Enrich live status from Flink for running jobs
-        if j.flink_job_id and j.status == "running":
+        if j.flink_job_id and j.flink_job_id != "unknown" and j.status == "running":
             try:
                 js = await fc.get_job_status(j.flink_job_id)
                 state = js.get("state", "UNKNOWN")
@@ -290,7 +337,9 @@ async def get_job(
 ) -> FlinkJobOut:
     j = await _get_or_404(session, job_id)
     # Reconcile live Flink state on every detail fetch — same logic as list_jobs
-    if j.flink_job_id and j.status == "running":
+    # Self-heal first: resolve 'unknown' job ID if the job is still running
+    await _try_resolve_unknown_job_id(j, session)
+    if j.flink_job_id and j.flink_job_id != "unknown" and j.status == "running":
         try:
             js = await fc.get_job_status(j.flink_job_id)
             state = js.get("state", "UNKNOWN")

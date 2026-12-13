@@ -26,6 +26,14 @@ FLINK_REST = os.getenv(
 TIMEOUT = 60.0
 POLL_INTERVAL = 2.0   # seconds between status polls
 POLL_MAX = 60         # max poll iterations (120 s)
+# REST fallback for job-ID resolution after INSERT submission.
+# Oracle CDC LogMiner init takes up to ~55 s before the job is visible in
+# /jobs/overview.  30 attempts × 3 s = 90 s covers that window comfortably.
+_ID_FALLBACK_ATTEMPTS = 30
+_ID_FALLBACK_SLEEP    = 3.0
+# Clock-skew tolerance: accept jobs that started up to this many ms *before*
+# submit_time_ms in case the Flink cluster clock lags the etl-api pod clock.
+_ID_FALLBACK_SKEW_MS  = 5_000
 
 
 class FlinkError(Exception):
@@ -208,8 +216,8 @@ async def submit_insert(
     _sink_match = _re.search(r'INSERT\s+INTO\s+[`"]?(\w+)[`"]?', statement, _re.IGNORECASE)
     _sink_name = _sink_match.group(1).lower() if _sink_match else ""
 
-    for _attempt in range(5):
-        await asyncio.sleep(3)   # 3 s per attempt → up to 15 s total
+    for _attempt in range(_ID_FALLBACK_ATTEMPTS):
+        await asyncio.sleep(_ID_FALLBACK_SLEEP)
         try:
             jobs = await list_jobs()
             active = [
@@ -225,27 +233,36 @@ async def submit_insert(
                     by_name.sort(key=lambda j: j.get("start-time", 0), reverse=True)
                     jid = by_name[0].get("jid", "unknown")
                     log.info(
-                        "Flink job ID from REST fallback attempt %d (name match '%s'): %s op=%s",
-                        _attempt + 1, _sink_name, jid, op,
+                        "Flink job ID from REST fallback attempt %d/%d (name match '%s'): %s op=%s",
+                        _attempt + 1, _ID_FALLBACK_ATTEMPTS, _sink_name, jid, op,
                     )
                     return op, jid
 
-            # Strategy B: start-time filter (strict — no lookback window)
-            by_time = [j for j in active if j.get("start-time", 0) >= submit_time_ms]
+            # Strategy B: start-time filter with clock-skew tolerance
+            by_time = [
+                j for j in active
+                if j.get("start-time", 0) >= submit_time_ms - _ID_FALLBACK_SKEW_MS
+            ]
             if by_time:
                 by_time.sort(key=lambda j: j.get("start-time", 0), reverse=True)
                 jid = by_time[0].get("jid", "unknown")
                 log.info(
-                    "Flink job ID from REST fallback attempt %d (start-time filter): %s op=%s",
-                    _attempt + 1, jid, op,
+                    "Flink job ID from REST fallback attempt %d/%d (start-time filter): %s op=%s",
+                    _attempt + 1, _ID_FALLBACK_ATTEMPTS, jid, op,
                 )
                 return op, jid
 
-            log.debug("REST fallback attempt %d: no matching jobs yet, retrying…", _attempt + 1)
+            log.debug(
+                "REST fallback attempt %d/%d: no matching jobs yet, retrying…",
+                _attempt + 1, _ID_FALLBACK_ATTEMPTS,
+            )
         except Exception as exc:
             log.warning("REST fallback attempt %d failed: %s", _attempt + 1, exc)
 
-    log.warning("Could not extract job ID for op=%s after 5 attempts — returning 'unknown'", op)
+    log.warning(
+        "Could not extract job ID for op=%s after %d attempts — returning 'unknown'",
+        op, _ID_FALLBACK_ATTEMPTS,
+    )
     return op, "unknown"
 
 
