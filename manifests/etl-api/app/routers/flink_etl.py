@@ -560,6 +560,13 @@ async def start_job(
     startup_mode = body.startup_mode
     savepoint_path: str | None = body.savepoint_path or j.savepoint_path
 
+    # For fresh-start modes (snapshot / latest-offset / initial / never) discard any
+    # stored savepoint.  Restoring an old savepoint would bring back a stale Oracle CDC
+    # SCN, causing LogMiner to fail opening archived redo logs that no longer exist.
+    # Only "resume" and "timestamp" / "specific-offset" should restore from a savepoint.
+    if startup_mode not in ("resume", "timestamp", "specific-offset"):
+        savepoint_path = None
+
     if startup_mode == "resume":
         if not savepoint_path:
             # No savepoint available — fall back to "never" to avoid snapshot replay
