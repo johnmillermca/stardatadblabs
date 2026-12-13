@@ -237,6 +237,9 @@ spec:
             - name: etl-api-sqlmesh-router
               mountPath: /app/app/routers/sqlmesh_etl.py
               subPath: sqlmesh_etl.py
+            - name: etl-api-mask-udf
+              mountPath: /app/app/udfs/mask.py
+              subPath: mask.py
 
           readinessProbe:
             httpGet:
@@ -302,6 +305,9 @@ spec:
         - name: etl-api-sqlmesh-router
           configMap:
             name: etl-api-sqlmesh-router
+        - name: etl-api-mask-udf
+          configMap:
+            name: etl-api-mask-udf
 
 ---
 apiVersion: v1

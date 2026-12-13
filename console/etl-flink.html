@@ -1710,7 +1710,7 @@ function buildForm(n){
     case 'rejects': return f('Name','<input class="inp" id="f-node-name" value="'+n.id+'">')+f('Doris table','<select class="sel"><option>ODS_CACHING.orders_rejects</option><option>ODS_CACHING.rejects</option><option>+ New…</option></select>')+f('','<div class="chk" onclick="toggleChk(this)"><span class="chk-box on"></span>Create if missing</div>')+f('Extra columns added automatically','<div style="font-family:var(--mono);font-size:12px;color:var(--mute);background:#fafbfc;border:1px solid var(--line2);border-radius:5px;padding:6px">reject_reason STRING<br>rejected_at TIMESTAMP(3)</div>');
     case 'doris-upsert': return buildDorisForm(n,'upsert');
     case 'doris-append': return buildDorisForm(n,'append');
-    case 'function': return f('Name','<input class="inp" id="f-node-name" value="'+n.id+'">')+f('Function','<select class="sel"><option>mask_pii (java)</option><option>parse_json (python)</option><option>geo_distance (java)</option></select>')+f('Input column','<input class="inp" value="EMAIL">');
+    case 'function': return buildFunctionForm(n);
     case 'model': return f('Name','<input class="inp" id="f-node-name" value="'+n.id+'">')+f('Model','<select class="sel"><option>text-embedding-3-small</option><option>bge-large-zh</option></select>')+fh('Flink 2.1+ required');
     case 'vectorize': return f('Name','<input class="inp" id="f-node-name" value="'+n.id+'">')+f('Text column','<input class="inp" value="NAME">')+f('Model','<select class="sel"><option>text-embedding-3-small</option><option>bge-large-zh</option></select>')+f('Output column','<input class="inp" value="name_embedding">')+fh('⚠ Every row is one model call. Check cost and latency.');
     case 'subflow': return f('Name','<input class="inp" id="f-node-name" value="'+n.id+'">')+f('Subflow','<select class="sel"><option>normalize_address_v2</option><option>validate_customer_v1</option></select>');
@@ -1720,6 +1720,79 @@ function buildForm(n){
 }
 function f(label,html){return '<div class="f">'+(label?'<label>'+label+'</label>':'')+html+'</div>';}
 function fh(t){return '<div class="fh" style="margin-top:-6px;margin-bottom:8px">'+t+'</div>';}
+
+function buildFunctionForm(n){
+  var d=n.data||{};
+  var curFn=d.fn||'mask_text';
+  var curCol=d.col||'EMAIL';
+  var curMtype=d.mask_type||'full';
+
+  // UDF dropdown — mask_text (python) is first / default; legacy Java UDFs kept for reference
+  var fnOpts=[
+    {v:'mask_text',      lbl:'mask_text (python)'},
+    {v:'parse_json',     lbl:'parse_json (python)'},
+    {v:'geo_distance',   lbl:'geo_distance (java)'}
+  ].map(function(o){
+    return '<option value="'+o.v+'"'+(curFn===o.v?' selected':'')+'>'+o.lbl+'</option>';
+  }).join('');
+
+  // Mask strategy options — only relevant when fn === mask_text
+  var mtypeOpts=[
+    {v:'full',    lbl:'full — replace with ***'},
+    {v:'partial', lbl:'partial — keep first & last 2 chars'},
+    {v:'email',   lbl:'email — a***@domain.com'},
+    {v:'phone',   lbl:'phone — ***-***-1234'},
+    {v:'hash',    lbl:'hash — SHA-256 (for joins)'}
+  ].map(function(o){
+    return '<option value="'+o.v+'"'+(curMtype===o.v?' selected':'')+'>'+o.lbl+'</option>';
+  }).join('');
+
+  var html=
+    f('Name','<input class="inp" id="f-node-name" value="'+n.id+'">')+
+    f('Function','<select class="sel" id="fn-sel" onchange="fnSelChange(this,\''+n.id+'\')">'+fnOpts+'</select>')+
+    '<div id="fn-mask-opts" style="'+(curFn==='mask_text'?'':'display:none')+'">'+
+      f('Input column','<input class="inp" id="fn-col" value="'+curCol+'" oninput="fnDataChange(\''+n.id+'\')">')+
+      f('Mask strategy','<select class="sel" id="fn-mtype" onchange="fnDataChange(\''+n.id+'\')">'+mtypeOpts+'</select>')+
+      fh('Generated SQL: mask_text(`'+curCol+'`, \''+curMtype+'\') AS `'+curCol+'`')+
+    '</div>'+
+    '<div id="fn-generic-opts" style="'+(curFn==='mask_text'?'display:none':'')+'>'+
+      f('Input column','<input class="inp" id="fn-col-g" value="'+curCol+'" oninput="fnDataChange(\''+n.id+'\')">')+
+    '</div>';
+  return html;
+}
+
+function fnSelChange(sel, nodeId){
+  var isMask = sel.value === 'mask_text';
+  document.getElementById('fn-mask-opts').style.display  = isMask ? '' : 'none';
+  document.getElementById('fn-generic-opts').style.display = isMask ? 'none' : '';
+  fnDataChange(nodeId);
+}
+
+function fnDataChange(nodeId){
+  var nn = nodes.find(function(x){return x.id===nodeId;});
+  if(!nn) return;
+  if(!nn.data) nn.data={};
+  var fnSel = document.getElementById('fn-sel');
+  var fn = fnSel ? fnSel.value : 'mask_text';
+  nn.data.fn = fn;
+  if(fn === 'mask_text'){
+    var colEl = document.getElementById('fn-col');
+    var mtEl  = document.getElementById('fn-mtype');
+    nn.data.col        = colEl  ? colEl.value  : 'EMAIL';
+    nn.data.mask_type  = mtEl   ? mtEl.value   : 'full';
+    // Update the hint line
+    var hints = document.querySelectorAll('#fn-mask-opts .fh');
+    if(hints.length){
+      hints[0].textContent = 'Generated SQL: mask_text(`'+nn.data.col+"`, '"+nn.data.mask_type+"`) AS `"+nn.data.col+'`';
+    }
+  } else {
+    var colElG = document.getElementById('fn-col-g');
+    nn.data.col = colElG ? colElG.value : 'EMAIL';
+  }
+  saveState();
+}
+
+
 
 function buildCdcForm(n){
   var d=n.data||{};
