@@ -152,7 +152,7 @@ def oracle_cdc_source_ddl(
   'schema-name'        = '{schema}',
   'table-name'         = '{table_name}',
   'scan.startup.mode'  = '{startup_mode}',
-  'debezium.log.mining.strategy'                     = 'redo_log_catalog',
+  'debezium.log.mining.strategy'                     = 'online_catalog',
   'debezium.database.history'                        = 'stardata.SchemalessHistory',
   'debezium.database.history.skip.unparseable.ddl'   = 'true',
   'debezium.database.history.store.only.monitored.tables.ddl' = 'true'{extra_block}
