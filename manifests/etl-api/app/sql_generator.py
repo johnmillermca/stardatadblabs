@@ -155,7 +155,9 @@ def oracle_cdc_source_ddl(
   'debezium.log.mining.strategy'                     = 'online_catalog',
   'debezium.database.history'                        = 'stardata.SchemalessHistory',
   'debezium.database.history.skip.unparseable.ddl'   = 'true',
-  'debezium.database.history.store.only.monitored.tables.ddl' = 'true'{extra_block}
+  'debezium.database.history.store.only.monitored.tables.ddl' = 'true',
+  'debezium.database.oracle.jdbc.socket.timeout.ms'  = '120000',
+  'debezium.log.mining.session.max.range.size.mb'    = '500'{extra_block}
 );"""
 
 
