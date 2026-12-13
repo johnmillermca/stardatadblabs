@@ -44,7 +44,7 @@ PG_PASS = os.getenv("PG_PASS", "")
 # a mask_text Function node so the UDF is always registered before the INSERT.
 MASK = "\n".join([
     "SET 'python.files' = '/opt/flink/lib/mask_udf.zip';",
-    "CREATE FUNCTION IF NOT EXISTS mask_text AS 'mask.MaskText' LANGUAGE PYTHON;",
+    "CREATE FUNCTION IF NOT EXISTS mask_text AS 'mask.mask_text' LANGUAGE PYTHON;",
 ])
 
 # ─────────────────────────────────────────────────────────────────────────────

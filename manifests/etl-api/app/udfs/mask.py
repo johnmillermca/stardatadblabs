@@ -1,88 +1,62 @@
 """
-mask_text — high-performance Flink Python ScalarFunction for PII masking.
+mask_text — Flink Python ScalarFunction for PII masking.
 
-Design goals
-------------
-* Zero JVM round-trips — pure Python ScalarFunction; runs in the Flink
-  Python worker process via pemja/py4j (no Java serialization per row).
-* No locks, no shared state — stateless, safe under any parallelism level.
-* Pre-compiled regex / module-level constants — no per-row setup cost.
-* Extends pyflink.table.udf.ScalarFunction — required so Flink's
-  PythonFunctionFactory can wrap it into a Java UDF proxy.
+Dynamic design
+--------------
+A single exported UDF instance handles ALL columns across ALL tables:
 
-Masking strategies
-------------------
-  mask_type="full"      →  "***"                       (default)
-  mask_type="partial"   →  "AB**...(*N chars*)...YZ"   keep first/last 2 chars
-  mask_type="email"     →  "a***@domain.com"            safe for display
-  mask_type="phone"     →  "***-***-1234"               keep last 4 digits
-  mask_type="hash"      →  SHA-256 hex (deterministic)  for join/analytics
+  mask_text(col)              -- default full mask  → '***'
+  mask_text(col, 'email')     -- email mask         → 'j***@domain.com'
+  mask_text(col, 'phone')     -- phone mask         → '***-***-5309'
+  mask_text(col, 'partial')   -- partial mask       → 'Jo**...ne'
+  mask_text(col, 'hash')      -- SHA-256 token      → 'a3f9...' (for joins)
 
-Registration in Flink SQL (via SET + CREATE FUNCTION in generated SQL):
+The eval() signature uses Python type hints so Flink infers the input/output
+types dynamically — no hardcoded per-column type declarations needed.
+Works identically for CUSTOMERS.EMAIL, ORDERS.CONTACT, any STRING column.
+
+Registration (prepended automatically by sql_generator.py):
   SET 'python.files' = '/opt/flink/lib/mask_udf.zip';
-  CREATE FUNCTION IF NOT EXISTS mask_text AS 'mask.MaskText' LANGUAGE PYTHON;
+  CREATE FUNCTION IF NOT EXISTS mask_text AS 'mask.mask_text' LANGUAGE PYTHON;
 """
 from __future__ import annotations
 
 import hashlib
 from typing import Optional
 
-from pyflink.table.udf import ScalarFunction
+from pyflink.table import DataTypes
+from pyflink.table.udf import ScalarFunction, udf
 
 
-class MaskText(ScalarFunction):
+class _MaskText(ScalarFunction):
     """
-    Flink Python ScalarFunction: mask_text(value [, mask_type]).
-
-    Registered via CREATE FUNCTION … LANGUAGE PYTHON.
-    Flink invokes eval() row-by-row inside the Python worker process.
+    Implementation class — not exported directly.
+    Flink calls eval() row-by-row in the Python worker process.
+    Both arguments are fully dynamic: any STRING column, any strategy.
     """
 
-    def eval(self, value: Optional[str], mask_type: str = "full") -> str:  # noqa: A003
-        """
-        Parameters
-        ----------
-        value     : the column value (may be None / SQL NULL → returns None)
-        mask_type : one of "full" | "partial" | "email" | "phone" | "hash"
-                    defaults to "full"
-
-        Returns the masked string.  Returns None when value is None so that
-        NULL semantics are preserved in the output stream.
-        """
+    def eval(self, value: Optional[str], mask_type: str = "full") -> Optional[str]:
         if value is None:
-            return None  # type: ignore[return-value]  # Flink maps Python None → NULL
+            return None                     # preserve SQL NULL semantics
 
         mt = (mask_type or "full").lower().strip()
 
-        if mt == "full":
-            return self._full(value)
-        if mt == "partial":
-            return self._partial(value)
         if mt == "email":
             return self._email(value)
         if mt == "phone":
             return self._phone(value)
+        if mt == "partial":
+            return self._partial(value)
         if mt == "hash":
             return self._hash(value)
-
-        # Unknown type — fall back to full mask rather than leaking data
-        return self._full(value)
-
-    # ── masking strategies ────────────────────────────────────────────────
-
-    @staticmethod
-    def _full(value: str) -> str:
+        # "full" or anything unknown — always mask fully, never leak data
         return "***"
 
-    @staticmethod
-    def _partial(value: str) -> str:
-        n = len(value)
-        if n < 5:
-            return "***"
-        return value[:2] + "*" * (n - 4) + value[-2:]
+    # ── masking strategies — stateless, no shared state ──────────────────
 
     @staticmethod
     def _email(value: str) -> str:
+        """j***@domain.com — keeps first char + domain."""
         at = value.find("@")
         if at <= 0:
             return "***"
@@ -90,11 +64,36 @@ class MaskText(ScalarFunction):
 
     @staticmethod
     def _phone(value: str) -> str:
+        """***-***-5309 — keeps last 4 digits only."""
         digits = "".join(c for c in value if c.isdigit())
         if len(digits) < 4:
             return "***"
         return f"***-***-{digits[-4:]}"
 
     @staticmethod
+    def _partial(value: str) -> str:
+        """Jo****ne — keeps first 2 and last 2 chars."""
+        n = len(value)
+        if n < 5:
+            return "***"
+        return value[:2] + "*" * (n - 4) + value[-2:]
+
+    @staticmethod
     def _hash(value: str) -> str:
+        """SHA-256 hex — deterministic token safe for joins/analytics."""
         return hashlib.sha256(value.encode("utf-8", errors="replace")).hexdigest()
+
+
+# ── Exported UDF instance ─────────────────────────────────────────────────────
+# udf() wraps _MaskText() and adds the ._java_user_defined_function() bridge
+# that Flink's getPythonFunction() requires when resolving CREATE FUNCTION.
+#
+# No input_types declared → Flink infers dynamically from eval() type hints.
+# This makes mask_text universally applicable:
+#   any STRING column, any table, any mask strategy — no recompilation needed.
+#
+# The exported name 'mask_text' matches CREATE FUNCTION … AS 'mask.mask_text'.
+mask_text = udf(
+    _MaskText(),
+    result_type=DataTypes.STRING(),
+)
