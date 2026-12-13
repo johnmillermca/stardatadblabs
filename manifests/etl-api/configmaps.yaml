@@ -3240,6 +3240,35 @@ data:
         async with factory() as session:
             for j in running_jobs:
                 if not j.flink_job_id or j.flink_job_id == "unknown":
+                    # Try to recover the real job ID from Flink before giving up.
+                    # The ID can be 'unknown' when Oracle CDC takes >15 s to init and
+                    # the REST fallback window was exhausted during submission.
+                    try:
+                        all_flink_jobs = await fc.list_jobs()
+                        target = (j.target_table or "").lower()
+                        candidates = [
+                            jj for jj in all_flink_jobs
+                            if jj.get("state") in ("RUNNING", "INITIALIZING", "CREATED")
+                            and target and target in jj.get("name", "").lower()
+                        ]
+                        if candidates:
+                            candidates.sort(key=lambda jj: jj.get("start-time", 0), reverse=True)
+                            real_id = candidates[0].get("jid", "")
+                            if real_id and real_id != "unknown":
+                                j.flink_job_id = real_id
+                                j.status = "running"
+                                j.error_msg = None
+                                j.updated_at = datetime.utcnow()
+                                session.add(j)
+                                reconciled += 1
+                                log.info(
+                                    "Job %d (%s): recovered flink_job_id=%s via name match at startup",
+                                    j.id, j.name, real_id,
+                                )
+                                continue
+                    except Exception as _exc:
+                        log.debug("Job %d (%s): name-based recovery failed: %s", j.id, j.name, _exc)
+
                     j.status = "error"
                     j.error_msg = "No Flink job ID recorded — job never submitted successfully"
                     j.updated_at = datetime.utcnow()
