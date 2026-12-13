@@ -699,8 +699,34 @@ def generate_canvas_sql(
             custom_sql_expr = data.get("sql") or condition
 
     # Build final SELECT
+    # For function/map nodes that produce "expr AS `col`", substitute the
+    # original column in-place so the SELECT width stays identical to the sink.
+    # e.g. mask_text(`EMAIL`, 'email') AS `EMAIL` replaces `EMAIL` — not appends.
     if computed_cols:
-        select_expr += ", " + ", ".join(computed_cols)
+        # Build a dict of col_name → replacement expression for in-place substitution
+        import re as _re
+        _replacements: dict[str, str] = {}
+        _extra: list[str] = []
+        for _expr in computed_cols:
+            # Match "... AS `col_name`" or "... AS col_name" at end of expression
+            _m = _re.search(r'\bAS\s+`?(\w+)`?\s*$', _expr, _re.IGNORECASE)
+            if _m:
+                _col = _m.group(1).upper()
+                _replacements[_col] = _expr
+            else:
+                _extra.append(_expr)   # no alias — just append as before
+
+        # Rebuild select_expr substituting masked expressions in-place
+        _col_parts = []
+        for c in cols:
+            _up = c['name'].upper()
+            if _up in _replacements:
+                _col_parts.append(_replacements[_up])
+            else:
+                _col_parts.append(f"`{c['name']}`")
+        select_expr = ", ".join(_col_parts)
+        if _extra:
+            select_expr += ", " + ", ".join(_extra)
 
     where_str = ""
     if where_clauses:
