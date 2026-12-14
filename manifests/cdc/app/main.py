@@ -69,6 +69,7 @@ app.add_middleware(
 
 # ─── Routers ───────────────────────────────────────────────────
 app.include_router(connections.router)
+app.include_router(connections.doris_router)
 app.include_router(sources.router)
 app.include_router(collections.router)
 app.include_router(releases.router)

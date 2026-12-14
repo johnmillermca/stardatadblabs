@@ -15,6 +15,7 @@ Endpoints:
 from __future__ import annotations
 
 import logging
+import os
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -23,11 +24,42 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_session
-from app.models import Connection
+from app.models import Connection, Tenant
 from app.source_check import get_source_check
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/cdc/connections", tags=["connections"])
+
+# ── Doris target connections ──────────────────────────────────────────────────
+# A separate mini-router under /api/cdc/doris-connections so the UI can
+# populate the "Doris target → Connection" dropdown in Setup Step 3.
+doris_router = APIRouter(prefix="/api/cdc/doris-connections", tags=["doris-connections"])
+
+
+@doris_router.get("")
+async def list_doris_connections(session: AsyncSession = Depends(get_session)):
+    """
+    Return a list of configured Doris target connections.
+
+    For now StarData runs a single Doris cluster (the platform's own Apache
+    Doris / StarRocks FE).  We read the host/port from the Tenant row (seeded
+    from env vars CDC_DORIS_HOST / CDC_DORIS_PORT at startup) and compose a
+    friendly name.  User / password come from the env vars
+    CDC_DORIS_USER / CDC_DORIS_PASSWORD.
+    """
+    tenant = await session.get(Tenant, 1)
+    host   = (tenant.doris_host if tenant else None) or os.getenv("CDC_DORIS_HOST", "stardata-fe.prod.svc.cluster.local")
+    port   = (tenant.doris_port if tenant else None) or int(os.getenv("CDC_DORIS_PORT", "9030"))
+    user   = os.getenv("CDC_DORIS_USER", "root")
+    return [
+        {
+            "id":   1,
+            "name": f"StarData (Doris) · {host}:{port}",
+            "host": host,
+            "port": port,
+            "user": user,
+        }
+    ]
 
 
 class ConnectionIn(BaseModel):

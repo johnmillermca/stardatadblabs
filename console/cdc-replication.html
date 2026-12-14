@@ -474,42 +474,88 @@ table.t tbody tr:hover td{background:#fafbfc;cursor:pointer}
   <div id="s3" style="display:none">
     <h2 style="font-size:22px">Where do collections land, and how are changes written?</h2>
     <p class="sub" style="margin:4px 0 18px">Defaults apply to every collection. Override per collection in the list below.</p>
-    <div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin-bottom:16px">
+    <div style="display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:14px;margin-bottom:16px">
+
+      <!-- ── Doris target ── -->
       <div class="card" style="padding:14px 16px">
         <b>Doris target</b>
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:8px 0">
-          <div class="f"><label>Connection</label><select class="sel" id="s3-doris-conn"><option value="">— loading —</option></select></div>
-          <div class="f"><label>Naming rule</label><select class="sel" id="s3-naming"><option value="ods_prefix">ods_ + source name</option><option value="same">Same as source DB</option><option value="custom">Custom prefix</option></select></div>
+        <div class="f" style="margin-top:8px"><label>Connection</label>
+          <select class="sel" id="s3-doris-conn"><option value="">— loading —</option></select>
+        </div>
+        <div class="f"><label>Database naming</label>
+          <select class="sel" id="s3-naming" onchange="s3NamingChange(this.value)">
+            <option value="ods_prefix">ods_ + source name</option>
+            <option value="same">Same as source DB</option>
+            <option value="custom">Custom prefix</option>
+          </select>
         </div>
         <div class="f" id="s3-custom-prefix-wrap" style="display:none"><label>Custom prefix</label><input class="inp" id="s3-custom-prefix" placeholder="e.g. cdc_"></div>
-        <div class="f"><label>Table names</label><select class="sel" id="s3-tbl-names"><option value="same">Same as collection</option><option value="prefix">Add a prefix</option></select></div>
-        <label class="ck"><i class="on"></i> Create missing Doris tables automatically</label>
+        <div class="f"><label>Table names</label>
+          <select class="sel" id="s3-tbl-names">
+            <option value="same">Same as collection</option>
+            <option value="lower">Lowercase</option>
+            <option value="prefix">Add a prefix</option>
+          </select>
+        </div>
+        <label class="ck" id="s3-auto-create-ck" style="margin-top:8px;display:flex;align-items:center;gap:7px;cursor:pointer" onclick="toggleCk(this)">
+          <i style="width:15px;height:15px;border:1.5px solid var(--acc);border-radius:4px;display:grid;place-items:center;font-style:normal;font-size:10px;color:#fff;background:var(--acc);flex-shrink:0">✓</i>
+          Create missing Doris tables automatically
+        </label>
       </div>
+
+      <!-- ── Write mode ── -->
       <div class="card" style="padding:14px 16px">
-        <b>Write mode</b> <span class="sub">· default</span>
+        <b>Write mode</b> <span class="sub" id="s3-write-mode-sub">· current state</span>
         <div class="og" style="margin-top:8px" id="write-mode-og">
-          <div class="opt on" onclick="optPick(this)"><i></i><div><b>Current state</b><span>One row per document, updated in place</span></div></div>
-          <div class="opt" onclick="optPick(this)"><i></i><div><b>Current state + history</b><span>Plus every version in <code>_history</code></span></div></div>
-          <div class="opt" onclick="optPick(this)"><i></i><div><b>Append every change</b><span>Insert only; each event is a new row</span></div></div>
+          <div class="opt on"><i></i><div><b>Current state</b><span>One row per document, updated in place</span></div></div>
+          <div class="opt"><i></i><div><b>Current state + history</b><span>Keeps every version in <code>_cdc_history</code></span></div></div>
+          <div class="opt"><i></i><div><b>Append every change</b><span>Insert only; each event is a new row</span></div></div>
         </div>
       </div>
+
+      <!-- ── Deletes ── -->
       <div class="card" style="padding:14px 16px">
-        <b>Deletes</b> <span class="sub">· current state only</span>
+        <b>Deletes</b> <span class="sub" id="s3-delete-sub">· mark deleted</span>
         <div class="og" style="margin-top:8px" id="delete-og">
-          <div class="opt" onclick="optPick(this)"><i></i><div><b>Delete in Doris</b><span>Row disappears</span></div></div>
-          <div class="opt on" onclick="optPick(this)"><i></i><div><b>Mark deleted</b><span><code>_cdc_deleted = true</code> and time</span></div></div>
-          <div class="opt" onclick="optPick(this)"><i></i><div><b>Ignore deletes</b><span>Row stays, nothing marked</span></div></div>
+          <div class="opt"><i></i><div><b>Delete in Doris</b><span>Row disappears</span></div></div>
+          <div class="opt on"><i></i><div><b>Mark deleted</b><span><code>_cdc_deleted = true</code> and time</span></div></div>
+          <div class="opt"><i></i><div><b>Ignore deletes</b><span>Row stays, nothing marked</span></div></div>
         </div>
       </div>
+
+      <!-- ── New fields ── -->
       <div class="card" style="padding:14px 16px">
         <b>New fields</b>
-        <div class="og" style="margin-top:8px">
-          <div class="opt on" onclick="optPick(this)"><i></i><div><b>Keep in _extra</b><span>Promote to column later</span></div></div>
-          <div class="opt" onclick="optPick(this)"><i></i><div><b>Add as columns</b><span>When in ≥ 5% of new documents</span></div></div>
-          <div class="opt" onclick="optPick(this)"><i></i><div><b>Ask me</b><span>Every new field opens an alert</span></div></div>
+        <div class="og" style="margin-top:8px" id="new-fields-og">
+          <div class="opt on"><i></i><div><b>Keep in _extra</b><span>Promote to column later</span></div></div>
+          <div class="opt"><i></i><div><b>Add as columns</b><span>When in ≥ 5% of new documents</span></div></div>
+          <div class="opt"><i></i><div><b>Ask me</b><span>Every new field opens an alert</span></div></div>
         </div>
-        <label class="ck" style="margin-top:10px"><i class="on"></i> Hold sensitive-looking new fields</label>
+        <label class="ck" id="s3-hold-sensitive-ck" style="margin-top:10px;display:flex;align-items:center;gap:7px;cursor:pointer" onclick="toggleCk(this)">
+          <i style="width:15px;height:15px;border:1.5px solid var(--acc);border-radius:4px;display:grid;place-items:center;font-style:normal;font-size:10px;color:#fff;background:var(--acc);flex-shrink:0">✓</i>
+          Hold sensitive-looking new fields
+        </label>
       </div>
+
+      <!-- ── History tracking ── -->
+      <div class="card" style="padding:14px 16px">
+        <b>History tracking</b>
+        <p class="sub" style="margin:4px 0 8px;font-size:12px">Keep a full change history for every row in a sidecar <code>_cdc_history</code> table. Useful for audits and time-travel queries.</p>
+        <label class="ck" id="s3-history-ck" style="display:flex;align-items:center;gap:7px;cursor:pointer;margin-bottom:10px" onclick="toggleCk(this);s3HistoryChange()">
+          <i style="width:15px;height:15px;border:1.5px solid #9aa3b2;border-radius:4px;display:grid;place-items:center;font-style:normal;font-size:10px;color:#fff;flex-shrink:0"><!-- unchecked --></i>
+          Enable history tracking
+        </label>
+        <div id="s3-history-opts" style="display:none">
+          <div class="f"><label>Retention (days)</label>
+            <input class="inp" id="s3-history-days" type="number" min="1" max="3650" value="400" placeholder="400">
+          </div>
+          <div class="og" style="margin-top:8px" id="s3-history-og">
+            <div class="opt on"><i></i><div><b>All tables</b><span>Track history for every selected table</span></div></div>
+            <div class="opt"><i></i><div><b>Selected tables only</b><span>Tick per table in Step 2</span></div></div>
+          </div>
+        </div>
+      </div>
+
     </div>
     <div style="display:flex;justify-content:space-between;margin-top:18px">
       <button class="btn" onclick="gotoStep(2)">← Back</button>
@@ -1543,13 +1589,41 @@ function loadFieldsForTable(schema, tableName){
 }
 
 // ═══════════════════════════════════════════════════════════
-// SETUP — Step 3: load Doris connections dynamically
+// SETUP — Step 3 helpers
 // ═══════════════════════════════════════════════════════════
+
 function loadDorisConns(){
   var sel = document.getElementById('s3-doris-conn'); if(!sel) return;
   apiGet('/doris-connections', function(list){
-    sel.innerHTML = list.map(function(c){ return '<option value="'+c.id+'">'+esc(c.name)+'</option>'; }).join('') || '<option value="">No Doris connections</option>';
-  }, function(){ sel.innerHTML='<option value="">Could not load</option>'; });
+    sel.innerHTML = list.map(function(c){
+      return '<option value="'+c.id+'">'+esc(c.name)+'</option>';
+    }).join('') || '<option value="">No Doris connections found</option>';
+  }, function(){
+    sel.innerHTML='<option value="">⚠ Could not load — check CDC_DORIS_HOST</option>';
+  });
+}
+
+// Show / hide custom prefix input when naming rule changes
+function s3NamingChange(val){
+  document.getElementById('s3-custom-prefix-wrap').style.display = val==='custom' ? '' : 'none';
+}
+
+// Show / hide history retention options when the toggle changes
+function s3HistoryChange(){
+  var ck  = document.getElementById('s3-history-ck');
+  var on  = ck && ck.querySelector('i').textContent === '✓';
+  document.getElementById('s3-history-opts').style.display = on ? '' : 'none';
+}
+
+// Generic inline checkbox toggle for Step 3 explicit <label> checkboxes
+// (not the global .ck handler — these have direct onclick to avoid conflicts)
+function toggleCk(label){
+  var i = label.querySelector('i');
+  if(!i) return;
+  var checked = i.textContent === '✓';
+  i.textContent      = checked ? '' : '✓';
+  i.style.background = checked ? '' : 'var(--acc)';
+  i.style.borderColor= checked ? '#9aa3b2' : 'var(--acc)';
 }
 
 // ═══════════════════════════════════════════════════════════

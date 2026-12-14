@@ -82,7 +82,7 @@ spec:
         # MAIN: cdc-api  —  FastAPI CDC console backend
         # ════════════════════════════════════════════════════════════
         - name: cdc-api
-          image: 192.168.1.50:30500/cdc-api:v20261214-215000
+          image: 192.168.1.50:30500/cdc-api:v20261214-231900
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 8010
@@ -214,7 +214,7 @@ spec:
         # via the same CDC Flink REST service.
         # ════════════════════════════════════════════════════════════
         - name: cdc-monitor
-          image: 192.168.1.50:30500/cdc-api:v20261214-215000
+          image: 192.168.1.50:30500/cdc-api:v20261214-231900
           imagePullPolicy: IfNotPresent
           command:
             - python
