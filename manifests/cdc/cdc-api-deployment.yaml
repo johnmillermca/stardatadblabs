@@ -82,7 +82,7 @@ spec:
         # MAIN: cdc-api  —  FastAPI CDC console backend
         # ════════════════════════════════════════════════════════════
         - name: cdc-api
-          image: 192.168.1.50:30500/cdc-api:v20261214-090000
+          image: 192.168.1.50:30500/cdc-api:v20261214-215000
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 8010
@@ -194,6 +194,11 @@ spec:
             periodSeconds: 30
             timeoutSeconds: 5
 
+          volumeMounts:
+            - name: metrics-fix
+              mountPath: /app/app/routers/metrics.py
+              subPath: metrics.py
+
           resources:
             requests:
               cpu: "250m"
@@ -209,7 +214,7 @@ spec:
         # via the same CDC Flink REST service.
         # ════════════════════════════════════════════════════════════
         - name: cdc-monitor
-          image: 192.168.1.50:30500/cdc-api:v20261214-090000
+          image: 192.168.1.50:30500/cdc-api:v20261214-215000
           imagePullPolicy: IfNotPresent
           command:
             - python
@@ -250,6 +255,11 @@ spec:
             - name: LOG_LEVEL
               value: "INFO"
 
+          volumeMounts:
+            - name: metrics-fix
+              mountPath: /app/app/routers/metrics.py
+              subPath: metrics.py
+
           resources:
             requests:
               cpu: "100m"
@@ -257,6 +267,11 @@ spec:
             limits:
               cpu: "400m"
               memory: "512Mi"
+
+      volumes:
+        - name: metrics-fix
+          configMap:
+            name: cdc-api-metrics-fix
 
 ---
 apiVersion: v1

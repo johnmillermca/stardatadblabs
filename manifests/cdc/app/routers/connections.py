@@ -10,6 +10,7 @@ Endpoints:
   POST /api/cdc/connections/{id}/test     — test connectivity
   GET  /api/cdc/connections/{id}/databases — list source databases
   GET  /api/cdc/connections/{id}/tables   — list tables/collections in a database
+  GET  /api/cdc/connections/{id}/columns  — introspect columns for a table
 """
 from __future__ import annotations
 
@@ -144,6 +145,61 @@ async def list_tables(
     checker = get_source_check(conn)
     tables = await checker.list_tables(database)
     return {"database": database, "tables": tables}
+
+
+@router.get("/{conn_id}/columns")
+async def list_columns(
+    conn_id: int,
+    table: str,
+    database: Optional[str] = None,
+    schema: Optional[str] = None,
+    session: AsyncSession = Depends(get_session),
+):
+    """
+    Introspect columns for a single table.
+
+    For RDBMS sources the ``table`` param is the bare table name and
+    ``schema`` / ``database`` narrow the lookup.  For MongoDB ``table`` is
+    the collection name and ``database`` is the db name.
+
+    Returns a list of:
+      {name, type, pct, sample, key, sensitive}
+    """
+    conn = await session.get(Connection, conn_id)
+    if not conn:
+        raise HTTPException(404, "Connection not found")
+
+    # Resolve the database to pass to sample_collection.
+    # Priority: explicit query param > conn.database
+    db = database or schema or conn.database or ""
+
+    checker = get_source_check(conn)
+
+    # For Oracle the schema is the database concept; pass it correctly.
+    # sample_collection(database, collection) for all checker types.
+    collection = f"{schema}.{table}" if schema and conn.source_type.lower() == "postgresql" else table
+
+    try:
+        raw = await checker.sample_collection(db, collection)
+    except Exception as exc:
+        log.warning("columns introspection failed conn=%s table=%s: %s", conn_id, table, exc)
+        raise HTTPException(500, f"Could not introspect table: {exc}") from exc
+
+    # Normalise the varying field names returned by each checker implementation
+    # into the shape the UI expects: {name, type, pct, sample, key, sensitive}
+    result = []
+    for r in raw:
+        name = r.get("field_name") or r.get("name") or ""
+        typ  = r.get("bson_types") or r.get("type") or ""
+        pct  = r.get("presence_pct") if r.get("presence_pct") is not None else r.get("pct")
+        samp = r.get("sample_value") or r.get("sample") or ""
+        key  = bool(r.get("key", False))
+        # Heuristic: flag fields whose name suggests PII
+        _PII = {"email", "phone", "ssn", "password", "secret", "token", "card", "dob", "birth"}
+        sensitive = any(p in name.lower() for p in _PII)
+        result.append({"name": name, "type": typ, "pct": pct, "sample": samp,
+                        "key": key, "sensitive": sensitive})
+    return result
 
 
 @router.post("/{conn_id}/check-prerequisites")

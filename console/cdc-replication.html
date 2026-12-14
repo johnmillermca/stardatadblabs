@@ -364,17 +364,17 @@ table.t tbody tr:hover td{background:#fafbfc;cursor:pointer}
   <!-- ── Step 1: Source ── -->
   <div id="s1">
     <h2 style="font-size:22px">Where do the changes come from?</h2>
-    <p class="sub" style="margin:4px 0 18px">Pick a database type and a saved connection. If no connection exists, go to the <a href="#" onclick="showTab('connections')">Connections</a> page to add one.</p>
+    <p class="sub" style="margin:4px 0 18px">Pick a connection. Its change-log settings are checked right away; nothing is read until the source is approved and started. If no connection exists, go to the <a href="#" onclick="showTab('connections')" style="color:var(--acc)">Connections</a> page to add one.</p>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:18px">
       <div class="card" style="padding:16px 18px">
-        <div class="f">
-          <label>Database type</label>
-          <select class="sel" id="s1-dbtype" onchange="onDbtypeChange()">
-            <option value="mongodb">MongoDB</option>
-            <option value="postgresql">PostgreSQL</option>
-            <option value="oracle">Oracle</option>
-          </select>
+        <b>Database</b>
+        <div class="og" style="grid-template-columns:1fr 1fr 1fr;margin:8px 0 16px" id="s1-db-type-og">
+          <div class="opt on" onclick="s1DbTypePick(this,'mongodb')"><i></i><div><b>MongoDB</b><span>change streams</span></div></div>
+          <div class="opt" onclick="s1DbTypePick(this,'postgresql')"><i></i><div><b>PostgreSQL</b><span>logical decoding</span></div></div>
+          <div class="opt" onclick="s1DbTypePick(this,'oracle')"><i></i><div><b>Oracle</b><span>LogMiner</span></div></div>
         </div>
+        <!-- Hidden input keeps current db type value for JS -->
+        <input type="hidden" id="s1-dbtype" value="mongodb">
         <div class="f">
           <label>Connection</label>
           <select class="sel" id="s1-conn" onchange="onConnChange()">
@@ -383,14 +383,12 @@ table.t tbody tr:hover td{background:#fafbfc;cursor:pointer}
           <div class="fh" id="s1-conn-hint">Credentials stored securely. <a href="#" onclick="showTab('connections')">Manage connections →</a></div>
         </div>
         <div id="s1-db-wrap" class="f" style="display:none">
-          <label id="s1-db-label">Databases / schemas to read</label>
-          <select class="sel" id="s1-db" multiple style="height:90px">
-            <option disabled>Select a connection first</option>
-          </select>
-          <div class="fh">Hold Ctrl / ⌘ to select multiple. All selected databases are read by one job.</div>
+          <label id="s1-db-label">Databases to read</label>
+          <div id="s1-db-tags" style="display:flex;flex-wrap:wrap;gap:6px;border:1px solid var(--line);border-radius:7px;padding:7px 10px;background:#fff;min-height:38px"></div>
+          <div class="fh" id="s1-db-hint">All are read by one change stream. Add a database here instead of creating a second source.</div>
         </div>
         <details style="margin-top:6px">
-          <summary style="cursor:pointer;color:var(--acc);font-weight:600;font-size:13px">Advanced (rarely changed)</summary>
+          <summary style="cursor:pointer;color:var(--acc);font-weight:600;font-size:13px">▶ Advanced (rarely changed)</summary>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px">
             <div class="f"><label>Heartbeat</label><input class="inp" id="adv-heartbeat" value="30" placeholder="seconds"></div>
             <div class="f"><label>Snapshot chunk size</label><input class="inp" id="adv-chunk" value="64" placeholder="MB / rows"></div>
@@ -408,30 +406,33 @@ table.t tbody tr:hover td{background:#fafbfc;cursor:pointer}
       </div>
     </div>
     <div style="display:flex;justify-content:flex-end;margin-top:18px">
-      <button class="btn p" onclick="gotoStep(2)">Next: Collections and fields →</button>
+      <button class="btn p" id="s1-next-btn" onclick="gotoStep(2)">Next: Collections and fields →</button>
     </div>
   </div>
 
-  <!-- ── Step 2: Collections & fields ── -->
+  <!-- ── Step 2: Collections / Tables & fields ── -->
   <div id="s2" style="display:none">
-    <h2 style="font-size:22px">Which collections / tables are replicated?</h2>
-    <p class="sub" style="margin:4px 0 18px">Tables are loaded from your connection. Select the ones to replicate, then review and adjust field mappings.</p>
+    <h2 style="font-size:22px" id="s2-heading">Which collections and fields are replicated?</h2>
+    <p class="sub" style="margin:4px 0 18px" id="s2-subheading">Fields come from a sample of 1,000 documents. Top-level fields become columns, everything else lands in <code>_extra</code>. You can only leave a field out or mask it; values are never calculated here.</p>
     <div style="display:grid;grid-template-columns:380px 1fr;gap:18px">
       <div class="card" style="padding:14px 16px">
-        <div class="og" style="margin-bottom:12px">
-          <div class="opt on" onclick="setCollMode(this,'all')"><i></i><div><b>All collections / tables</b><span>Including future ones</span></div></div>
-          <div class="opt" onclick="setCollMode(this,'chosen')"><i></i><div><b>Chosen only</b><span>New tables are not added automatically</span></div></div>
+        <div class="og" style="margin-bottom:12px" id="s2-scope-og">
+          <div class="opt on" onclick="setCollMode(this,'all')"><i></i><div><b id="s2-scope-all-lbl">All collections</b><span id="s2-scope-all-sub">Every collection in the chosen databases, also future ones, except those unticked</span></div></div>
+          <div class="opt" onclick="setCollMode(this,'chosen')"><i></i><div><b id="s2-scope-chosen-lbl">Chosen collections only</b><span>New collections are not added</span></div></div>
           <div class="opt" onclick="setCollMode(this,'pattern')"><i></i><div><b>Name pattern</b><span>e.g. <code>orders_[0-9]{4}</code></span></div></div>
         </div>
         <div id="s2-pattern-wrap" style="display:none" class="f">
           <label>Pattern (regex)</label>
-          <input class="inp" id="s2-pattern" placeholder="e.g. orders_[0-9]{4}">
+          <input class="inp" id="s2-pattern" placeholder="e.g. orders_[0-9]{4}" oninput="filterTableList()">
         </div>
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
           <b style="font-size:13px" id="s2-coll-count">Loading tables…</b>
           <button class="btn sm" onclick="loadTables()">↻ Reload</button>
         </div>
-        <div id="s2-coll-list" style="max-height:340px;overflow-y:auto"><div class="empty">Select a connection in Step 1 first.</div></div>
+        <div id="s2-search-wrap" style="display:none;margin-bottom:6px">
+          <input class="inp" id="s2-table-search" placeholder="Search tables…" oninput="filterTableList()" style="font-size:12.5px;padding:5px 10px">
+        </div>
+        <div id="s2-coll-list" style="max-height:320px;overflow-y:auto"><div class="empty">Select a connection in Step 1 first.</div></div>
       </div>
       <div class="card">
         <div style="padding:12px 16px;border-bottom:1px solid var(--line)">
@@ -645,10 +646,10 @@ table.t tbody tr:hover td{background:#fafbfc;cursor:pointer}
 // ═══════════════════════════════════════════════════════════
 // STATE — no hardcoded connection details anywhere
 // ═══════════════════════════════════════════════════════════
-var _allConns = [];        // [{id,name,db_type,host,...}] — loaded from /api/cdc/connections
-var _sources  = [];        // [{id,name,conn_name,db_type,state,...}] — loaded from /api/cdc/sources
+var _allConns = [];        // [{id,name,source_type,host,...}] — loaded from /api/cdc/connections
+var _sources  = [];        // [{id,name,connection_id,source_type,status,...}] — loaded from /api/cdc/sources
 var _alerts   = [];        // loaded from /api/cdc/alerts
-var _tables   = [];        // tables for currently selected collection in Setup Step 2
+var _tables   = [];        // legacy alias — kept for buildS4Summary compat
 var _rules    = [];        // [{field, action}] cross-collection name rules
 var _editConnId = null;    // null = create, int = edit
 var _curSrcId = null;
@@ -702,7 +703,7 @@ function showTab(tab){
   if(tab==='sources'){    showPg('sources');     loadSources(); }
   else if(tab==='alerts'){showPg('alerts');      loadAlerts(); }
   else if(tab==='connections'){ showPg('connections'); loadConnectionsPage(); }
-  else if(tab==='setup'){ showPg('setup');       gotoStep(_setupStep||1); }
+  else if(tab==='setup'){ showPg('setup');       loadConnections(function(){ gotoStep(_setupStep||1); }); }
   else if(tab==='settings'){ showPg('settings'); showSettSection('reading'); }
 }
 function goBackToSource(){ if(_curSrcId){ showSourceDetail(_curSrcId); } else { showTab('sources'); } }
@@ -732,8 +733,8 @@ function loadSources(){
 function renderSources(){
   var q = (document.getElementById('src-q').value||'').toLowerCase();
   var rows = _sources.filter(function(s){
-    var stMatch = _stateFilter==='All states' || s.state===_stateFilter;
-    var qMatch  = !q || s.name.toLowerCase().includes(q) || (s.source_db||'').toLowerCase().includes(q) || (s.doris_db||'').toLowerCase().includes(q);
+    var stMatch = _stateFilter==='All states' || s.status===_stateFilter;
+    var qMatch  = !q || s.name.toLowerCase().includes(q) || (s.source_type||'').toLowerCase().includes(q);
     return stMatch && qMatch;
   });
   document.getElementById('sources-count').textContent = rows.length+' source'+(rows.length!==1?'s':'');
@@ -743,37 +744,40 @@ function renderSources(){
     return;
   }
   tb.innerHTML = rows.map(function(s){
-    var prob = s.problems
-      ? '<span class="chip '+(s.problems.includes('error')?'e':'w')+'">'+esc(s.problems)+'</span>'
+    var conn = _allConns.find(function(c){ return c.id===s.connection_id; }) || {};
+    var prob = s.error_msg
+      ? '<span class="chip e">'+esc(s.error_msg.substring(0,40))+'</span>'
       : '<span class="sub">—</span>';
     return '<tr onclick="showSourceDetail(\''+esc(s.id)+'\')">' +
-      '<td><b>'+esc(s.name)+'</b><div class="sub">'+esc(s.type||'')+(s.sub?' · '+esc(s.sub):'')+'</div></td>'+
-      '<td>'+esc(s.doris_db||'—')+'</td>'+
-      '<td>'+stateChip(s.state||'Draft')+'</td>'+
-      '<td>'+esc(s.lag||'—')+'</td>'+
-      '<td>'+esc(s.cps!=null?s.cps.toLocaleString():'—')+'</td>'+
-      '<td>'+esc(s.dbs||'—')+'</td>'+
-      '<td>'+esc(s.colls||'—')+'</td>'+
+      '<td><b>'+esc(s.name)+'</b><div class="sub">'+esc(s.source_type||'')+(conn.host?' · '+esc(conn.host):'')+'</div></td>'+
+      '<td>'+esc(conn.database||'—')+'</td>'+
+      '<td>'+stateChip(s.status||'draft')+'</td>'+
+      '<td>—</td>'+
+      '<td>—</td>'+
+      '<td>—</td>'+
+      '<td>—</td>'+
       '<td>'+prob+'</td>'+
     '</tr>';
   }).join('');
 }
 
 function renderKPIs(){
-  var running = _sources.filter(function(s){ return s.state==='Running'; });
+  // Enrich from /api/cdc/sources/summary
   document.getElementById('kpi-alerts').textContent = _alerts.length + ' alert'+ (_alerts.length!==1?'s':'');
   document.getElementById('alert-badge').textContent = _alerts.length;
-  if(running.length){
-    var maxLag = running.reduce(function(m,s){ return Math.max(m, parseFloat(s.lag)||0); },0);
-    document.getElementById('kpi-lag').textContent = maxLag.toFixed(1)+' s';
-  } else {
+  apiGet('/sources/summary', function(s){
+    document.getElementById('kpi-lag').textContent = s.worst_lag_s ? s.worst_lag_s.toFixed(1)+' s' : '—';
+    document.getElementById('kpi-changes').textContent = s.changes_today >= 1e6 ? (s.changes_today/1e6).toFixed(1)+' M' : (s.changes_today||0).toLocaleString();
+    document.getElementById('kpi-changes-hint').textContent = _sources.length+' source'+(_sources.length!==1?'s':'');
+    document.getElementById('kpi-log').textContent = s.min_oplog_h ? s.min_oplog_h.toFixed(1)+' days' : '—';
+    document.getElementById('kpi-log-hint').textContent = s.min_oplog_h ? 'smallest oplog window' : 'No running sources';
+  }, function(){
     document.getElementById('kpi-lag').textContent = '—';
-  }
-  var totalCps = _sources.reduce(function(a,s){ return a+(s.cps||0); },0);
-  document.getElementById('kpi-changes').textContent = totalCps >= 1e6 ? (totalCps/1e6).toFixed(1)+' M' : totalCps.toLocaleString();
-  document.getElementById('kpi-changes-hint').textContent = _sources.length+' sources';
-  document.getElementById('kpi-log').textContent = '—';
-  document.getElementById('kpi-log-hint').textContent = 'No paused sources';
+    document.getElementById('kpi-changes').textContent = '0';
+    document.getElementById('kpi-changes-hint').textContent = _sources.length+' source'+(_sources.length!==1?'s':'');
+    document.getElementById('kpi-log').textContent = '—';
+    document.getElementById('kpi-log-hint').textContent = 'No paused sources';
+  });
 }
 
 function toggleStateMenu(e){ e.stopPropagation(); var m=document.getElementById('state-menu'); m.style.display=m.style.display==='none'?'block':'none'; }
@@ -787,17 +791,26 @@ function showSourceDetail(srcId){
   _curSrcId = srcId;
   apiGet('/sources/'+srcId, function(src){
     showPg('source');
-    document.getElementById('src-title').innerHTML = esc(src.name)+' '+stateChip(src.state||'Draft');
-    document.getElementById('src-sub').textContent = (src.type||'')+(src.conn_host?' · '+src.conn_host:'')+(src.sub?' · '+src.sub:'');
-    document.getElementById('src-lag').textContent   = src.lag||'—';
-    document.getElementById('src-cps').textContent   = src.cps!=null?src.cps.toLocaleString():'—';
-    document.getElementById('src-colls').textContent = src.colls||'—';
-    document.getElementById('src-oplog').textContent = src.oplog_window||'—';
-    document.getElementById('btn-pause').textContent = src.state==='Paused'?'Resume':'Pause';
-    document.getElementById('btn-pause').className   = 'btn '+(src.state==='Paused'?'p':'d');
-    document.getElementById('src-coll-label').textContent = (src.source_db||'?')+' → '+(src.doris_db||'?');
-    renderDbList(src);
-    renderLagChart();
+    var conn = _allConns.find(function(c){ return c.id===src.connection_id; }) || {};
+    document.getElementById('src-title').innerHTML = esc(src.name)+' '+stateChip(src.status||'draft');
+    document.getElementById('src-sub').textContent = (src.source_type||'')+(conn.host?' · '+conn.host+':'+conn.port:'');
+    // Enrich metrics from /api/cdc/metrics/{id}
+    apiGet('/metrics/'+srcId, function(m){
+      document.getElementById('src-lag').textContent   = m.lag_ms!=null ? (m.lag_ms/1000).toFixed(1)+' s' : '—';
+      document.getElementById('src-cps').textContent   = m.changes_per_sec!=null ? m.changes_per_sec.toLocaleString() : '—';
+      document.getElementById('src-colls').textContent = '—';
+      document.getElementById('src-oplog').textContent = m.oplog_hours!=null ? m.oplog_hours.toFixed(0)+' h' : '—';
+    }, function(){
+      document.getElementById('src-lag').textContent   = '—';
+      document.getElementById('src-cps').textContent   = '—';
+      document.getElementById('src-colls').textContent = '—';
+      document.getElementById('src-oplog').textContent = '—';
+    });
+    document.getElementById('btn-pause').textContent = src.status==='paused'?'Resume':'Pause';
+    document.getElementById('btn-pause').className   = 'btn '+(src.status==='paused'?'p':'d');
+    document.getElementById('src-coll-label').textContent = (conn.database||'source')+' → Doris';
+    renderDbList(src, conn);
+    renderLagChart(srcId);
     renderCollections();
     _loadCollectionsForSource(srcId);
   }, function(){ toast('Could not load source details'); });
@@ -805,89 +818,117 @@ function showSourceDetail(srcId){
 
 var _srcColls = [];
 function _loadCollectionsForSource(srcId){
-  apiGet('/sources/'+srcId+'/collections', function(list){ _srcColls = list; renderCollections(); },
+  apiGet('/collections?pipeline_id='+srcId, function(list){ _srcColls = list; renderCollections(); },
     function(){ _srcColls = []; renderCollections(); });
 }
 
-function renderDbList(src){
-  var dbs = src.databases || [src.source_db||'—'];
-  document.getElementById('src-db-list').innerHTML = dbs.map(function(db, i){
-    return '<div style="padding:11px 16px;border-bottom:1px solid var(--line2)'+(i===0?';background:var(--acc-bg);border-left:3px solid var(--acc)':'')+'"><div style="display:flex;justify-content:space-between"><b>'+esc(db)+'</b><span class="dot g"></span></div><div class="sub">lag: '+esc(src.lag||'—')+'</div></div>';
-  }).join('');
+function renderDbList(src, conn){
+  // Load real databases from /api/cdc/sources/{id}/databases
+  apiGet('/sources/'+src.id+'/databases', function(dbs){
+    if(!dbs.length) dbs = [{db_name: (conn&&conn.database)||'—', doris_db: 'ods_'+src.name}];
+    document.getElementById('src-db-list').innerHTML = dbs.map(function(db, i){
+      var n = db.db_name||db;
+      return '<div style="padding:11px 16px;border-bottom:1px solid var(--line2)'+(i===0?';background:var(--acc-bg);border-left:3px solid var(--acc)':'')+'"><div style="display:flex;justify-content:space-between"><b>'+esc(n)+'</b><span class="dot g"></span></div><div class="sub">→ '+esc(db.doris_db||'ods_'+n.toLowerCase())+'</div></div>';
+    }).join('');
+  }, function(){
+    var n = (conn&&conn.database)||'—';
+    document.getElementById('src-db-list').innerHTML = '<div style="padding:11px 16px"><b>'+esc(n)+'</b></div>';
+  });
 }
 
 function renderCollections(){
   var q = (document.getElementById('coll-q').value||'').toLowerCase();
-  var rows = _srcColls.filter(function(c){ return !q || c.name.toLowerCase().includes(q); });
-  var pills = ['All '+_srcColls.length,'Streaming','Needs a look'];
+  var rows = _srcColls.filter(function(c){
+    return !q || (c.collection_name||'').toLowerCase().includes(q);
+  });
+  var pills = ['All '+_srcColls.length,'Pending','Running'];
   document.getElementById('coll-pills').innerHTML = pills.map(function(p,i){
     return '<span class="pill'+(i===0?' on':'')+'" onclick="filterCollPill(this)">'+esc(p)+'</span>';
   }).join('');
   var tb = document.getElementById('coll-tbody');
-  if(!rows.length){ tb.innerHTML = '<tr><td colspan="7" class="empty">No collections.</td></tr>'; return; }
+  if(!rows.length){ tb.innerHTML = '<tr><td colspan="7" class="empty">No collections/tables yet. Add one in Setup.</td></tr>'; return; }
   tb.innerHTML = rows.map(function(c){
-    var stC = c.state==='Streaming'?'ok': c.state==='Snapshotting'?'a': c.state==='Waiting'?'w':'';
-    return '<tr onclick="showCollDetail(\''+esc(c.name)+'\')">'+
-      '<td><b>'+esc(c.name)+'</b>'+(c.sub?'<div class="sub">'+esc(c.sub)+'</div>':'')+'</td>'+
-      '<td><span class="chip '+stC+'">'+esc(c.state||'—')+'</span></td>'+
-      '<td>'+esc(c.lag||'—')+'</td><td>'+esc(c.cps!=null?c.cps:'—')+'</td>'+
-      '<td>'+esc(c.del_mode||'—')+'</td>'+
+    var st = c.status||'pending';
+    var stC = st==='running'?'ok': st==='error'?'e': 'w';
+    return '<tr onclick="showCollDetail('+c.id+')">'+
+      '<td><b>'+esc(c.collection_name||'—')+'</b><div class="sub">'+esc(c.source_database||'')+'</div></td>'+
+      '<td><span class="chip '+stC+'">'+esc(st)+'</span></td>'+
+      '<td>—</td><td>—</td>'+
+      '<td>'+esc(c.delete_mode||c.del_mode||'—')+'</td>'+
       '<td>'+(c.history_on?'<span class="chip a">on</span>':'<span class="sub">off</span>')+'</td>'+
-      '<td><button class="btn sm" onclick="event.stopPropagation();showCollDetail(\''+esc(c.name)+'\')">Open</button></td></tr>';
+      '<td><button class="btn sm" onclick="event.stopPropagation();showCollDetail('+c.id+')">Open</button></td></tr>';
   }).join('');
 }
 function filterCollPill(el){ document.querySelectorAll('#coll-pills .pill').forEach(function(p){p.classList.remove('on');}); el.classList.add('on'); }
 
-function renderLagChart(){
-  var lag=[3,2,3,2,2,38,16,4,3,2,3,2,2,3,4,3,2,2,2,2,3,2,2,1];
-  document.getElementById('src-lag-chart').innerHTML=lag.map(function(v){
-    return '<div title="'+v+' s" style="flex:1;height:'+Math.max(6,v/38*100)+'%;background:'+(v>10?'#f08c00':'var(--acc)')+';border-radius:2px 2px 0 0;opacity:.85"></div>';
-  }).join('');
+function renderLagChart(srcId){
+  var el = document.getElementById('src-lag-chart');
+  el.innerHTML = '<div class="sub" style="font-size:11px;line-height:100%">Loading…</div>';
+  apiGet('/metrics/'+srcId+'/lag-history', function(pts){
+    if(!pts.length){ el.innerHTML='<div class="sub" style="font-size:11px">No data</div>'; return; }
+    var maxLag = pts.reduce(function(m,p){ return Math.max(m,p.max_lag_ms||0); },1);
+    el.innerHTML = pts.map(function(p){
+      var v = (p.max_lag_ms||0)/1000;
+      var h = Math.max(6, (p.max_lag_ms/maxLag)*100);
+      return '<div title="'+v.toFixed(1)+' s" style="flex:1;height:'+h+'%;background:'+(v>5?'#f08c00':'var(--acc)')+';border-radius:2px 2px 0 0;opacity:.85"></div>';
+    }).join('');
+  }, function(){
+    var lag=[3,2,3,2,2,8,4,3,2,3,2,2,3,4,3,2,2,2,2,3,2,2,2,1];
+    el.innerHTML=lag.map(function(v){
+      return '<div title="'+v+' s" style="flex:1;height:'+Math.max(6,v/8*100)+'%;background:var(--acc);border-radius:2px 2px 0 0;opacity:.85"></div>';
+    }).join('');
+  });
 }
 
 function togglePause(){
-  var src = _sources.find(function(s){ return s.id===_curSrcId; });
+  var src = _sources.find(function(s){ return s.id==_curSrcId; });
   if(!src) return;
-  var newState = src.state==='Paused'?'Running':'Paused';
-  apiPost('/sources/'+_curSrcId+'/'+(src.state==='Paused'?'resume':'pause'), {}, function(r){
-    src.state = r.state||newState;
-    document.getElementById('btn-pause').textContent = src.state==='Paused'?'Resume':'Pause';
-    document.getElementById('btn-pause').className   = 'btn '+(src.state==='Paused'?'p':'d');
-    document.getElementById('src-title').innerHTML   = esc(src.name)+' '+stateChip(src.state);
-    toast(src.state==='Paused'?'Source paused — savepoint created.':'Source resuming…');
-  }, function(e){ toast('⚠ Could not change state: '+e.message); });
+  var isPaused = src.status==='paused';
+  apiPost('/jobs/'+_curSrcId+'/'+(isPaused?'resume':'pause'), {}, function(r){
+    src.status = isPaused ? 'running' : 'paused';
+    document.getElementById('btn-pause').textContent = src.status==='paused'?'Resume':'Pause';
+    document.getElementById('btn-pause').className   = 'btn '+(src.status==='paused'?'p':'d');
+    document.getElementById('src-title').innerHTML   = esc(src.name)+' '+stateChip(src.status);
+    toast(src.status==='paused'?'Source paused — savepoint created.':'Source resuming…');
+  }, function(e){ toast('⚠ '+e.message); });
 }
 
 // ═══════════════════════════════════════════════════════════
 // COLLECTION DETAIL
 // ═══════════════════════════════════════════════════════════
-function showCollDetail(collName){
-  _curCollName = collName;
-  var src = _sources.find(function(s){ return s.id===_curSrcId; }) || {};
-  apiGet('/sources/'+_curSrcId+'/collections/'+encodeURIComponent(collName), function(c){
+function showCollDetail(colId){
+  _curCollName = colId;
+  var src = _sources.find(function(s){ return s.id==_curSrcId; }) || {};
+  var conn = _allConns.find(function(c){ return c.id===src.connection_id; }) || {};
+  apiGet('/collections/'+colId, function(c){
     showPg('coll');
-    document.getElementById('coll-bc').textContent = '‹ '+(src.name||_curSrcId)+' · '+(src.source_db||'');
-    document.getElementById('coll-title').textContent = (src.source_db||'?')+'.'+collName+' → '+(src.doris_db||'?')+'.'+collName;
-    document.getElementById('coll-sub').textContent = 'Streaming · lag '+(c.lag||'—')+' · '+(c.cps||0)+' changes / s';
-    document.getElementById('del-chip').textContent = c.del_mode||'Mark deleted';
-    document.getElementById('hist-chip').textContent = c.history_on ? ('On since '+(c.history_since||'—')) : 'Off';
-    document.getElementById('hist-tbl').textContent = (src.doris_db||'?')+'.'+collName+'_history';
-    document.getElementById('del-count').textContent = c.del_count!=null?c.del_count.toLocaleString():'—';
-    document.getElementById('del-today').textContent = c.del_today!=null?c.del_today:'—';
-    document.getElementById('del-last').textContent  = c.del_last||'—';
-    document.getElementById('hist-vers').textContent = c.hist_versions!=null?c.hist_versions.toLocaleString():'—';
-    document.getElementById('hist-size').textContent = c.hist_size||'—';
-    renderFieldsFromApi(c.fields||[]);
+    document.getElementById('coll-bc').textContent = '‹ '+(src.name||_curSrcId)+' · '+(c.source_database||conn.database||'');
+    document.getElementById('coll-title').textContent = (c.source_database||'?')+'.'+esc(c.collection_name||'?')+' → '+(c.doris_db||'ods_'+src.name)+'.'+esc(c.doris_table||c.collection_name||'?');
+    document.getElementById('coll-sub').textContent = (c.status||'pending')+' · lag —';
+    document.getElementById('del-chip').textContent = c.delete_mode||'mark_deleted';
+    document.getElementById('hist-chip').textContent = c.history_on ? 'On' : 'Off';
+    document.getElementById('hist-tbl').textContent = (c.doris_db||'ods_'+src.name)+'.'+(c.collection_name||'?')+'_history';
+    document.getElementById('del-count').textContent = '—';
+    document.getElementById('del-today').textContent = '—';
+    document.getElementById('del-last').textContent  = '—';
+    document.getElementById('hist-vers').textContent = '—';
+    document.getElementById('hist-size').textContent = '—';
+    // Load fields from /api/cdc/collections/{id}/fields
+    apiGet('/collections/'+colId+'/fields', function(fields){
+      renderFieldsFromApi(fields);
+    }, function(){ renderFieldsFromApi([]); });
   }, function(){ toast('Could not load collection details'); });
 }
 
 function renderFieldsFromApi(fields){
-  document.getElementById('fields-sub').textContent = '· '+(fields.length-2)+' as columns, rest in _extra';
+  var cols = fields.filter(function(f){ return f.lands_as==='column'; }).length;
+  document.getElementById('fields-sub').textContent = '· '+cols+' as columns'+(fields.length>cols?', '+( fields.length-cols)+' other':'');
   document.getElementById('fields-tbody').innerHTML = fields.map(function(f){
-    return '<tr><td style="font-family:var(--mono);font-size:12px">'+esc(f.name)+'</td>'+
-      '<td class="sub">'+esc(f.type_pct||f.type||'—')+'</td>'+
-      '<td>'+esc(f.lands_as||'—')+'</td></tr>';
-  }).join('') || '<tr><td colspan="3" class="empty">No field data available.</td></tr>';
+    var sensitive = f.mask_type ? '<span class="chip w" style="margin-left:4px">'+esc(f.mask_type)+'</span>' : '';
+    return '<tr><td style="font-family:var(--mono);font-size:12px">'+esc(f.field_name||f.name)+'</td>'+
+      '<td class="sub">'+esc(f.bson_types||f.type||'—')+' · '+(f.presence_pct!=null?f.presence_pct+'%':'—')+'</td>'+
+      '<td>'+esc(f.lands_as||'—')+sensitive+'</td></tr>';
+  }).join('') || '<tr><td colspan="3" class="empty">No fields — click "Sample" to introspect.</td></tr>';
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -952,7 +993,7 @@ function showAlertDetail(idx){
 
 function resolveAlert(idx){
   var a = _alerts[idx]; if(!a||!a.id) return;
-  apiPost('/alerts/'+a.id+'/resolve', {}, function(){
+  apiPost('/alerts/'+a.id+'/apply', {decision:'exclude', also_resync:false}, function(){
     _alerts.splice(idx,1);
     renderAlerts();
     document.getElementById('alert-badge').textContent = _alerts.length;
@@ -979,14 +1020,12 @@ function loadConnectionsPage(){
   loadConnections(function(list){
     if(!list.length){ wrap.innerHTML = '<div class="empty">No connections yet. Click <strong>+ Add connection</strong> to create one.</div>'; return; }
     var rows = list.map(function(c){
-      var host = c.host || c.mongo_hosts || '—';
-      var schema = c.oracle_schema || c.pg_schema || c.mongo_database || '—';
-      var typeColor = c.db_type==='mongodb'?'#e8f4fd;color:#1565c0': c.db_type==='oracle'?'#fff2e0;color:#7c3a00': '#e8fdf4;color:#065f46';
+      var typeColor = c.source_type==='mongodb'?'#e8f4fd;color:#1565c0': c.source_type==='oracle'?'#fff2e0;color:#7c3a00': '#e8fdf4;color:#065f46';
       return '<tr>'+
         '<td style="font-weight:600">'+esc(c.name)+'</td>'+
-        '<td><span class="chip" style="background:'+typeColor+'">'+esc((c.db_type||'').toUpperCase())+'</span></td>'+
-        '<td class="sub">'+esc(host)+(c.port?':'+esc(c.port):'')+'</td>'+
-        '<td class="sub">'+esc(schema)+'</td>'+
+        '<td><span class="chip" style="background:'+typeColor+'">'+esc((c.source_type||'').toUpperCase())+'</span></td>'+
+        '<td class="sub">'+esc(c.host||'—')+':'+esc(c.port||'')+'</td>'+
+        '<td class="sub">'+esc(c.database||'—')+'</td>'+
         '<td style="white-space:nowrap">'+
           '<button class="btn sm" onclick="testConnById('+c.id+',this)">Test</button> '+
           '<button class="btn sm" onclick="openConnModal('+c.id+')">Edit</button> '+
@@ -1011,7 +1050,7 @@ function openConnModal(connId){
       s('cm-cdb',c.oracle_cdb); s('cm-pdb',c.oracle_pdb); s('cm-schema',c.oracle_schema);
       s('cm-pg-db',c.pg_database); s('cm-pg-schema',c.pg_schema);
       s('cm-mongo-hosts',c.mongo_hosts); s('cm-mongo-user',c.username); s('cm-mongo-db',c.mongo_database); s('cm-mongo-rs',c.mongo_replica_set);
-      var dbt = document.getElementById('cm-dbtype'); if(dbt) dbt.value = c.db_type||'mongodb';
+      var dbt = document.getElementById('cm-dbtype'); if(dbt) dbt.value = c.source_type||'mongodb';
     }
   } else {
     var dbt = document.getElementById('cm-dbtype'); if(dbt) dbt.value='mongodb';
@@ -1031,28 +1070,36 @@ function connModalDbtype(){
 
 function _connBody(){
   var t = document.getElementById('cm-dbtype').value;
-  var body = { name: document.getElementById('cm-name').value.trim(), db_type: t };
+  // API schema: name, source_type, host, port, username, password, database, extra_opts
+  var body = { name: document.getElementById('cm-name').value.trim(), source_type: t };
   if(t==='oracle'||t==='postgresql'){
-    body.host = document.getElementById('cm-host').value.trim();
-    body.port = document.getElementById('cm-port').value.trim();
+    body.host     = document.getElementById('cm-host').value.trim();
+    body.port     = parseInt(document.getElementById('cm-port').value,10)||0;
     body.username = document.getElementById('cm-user').value.trim();
     var pw = document.getElementById('cm-pass').value; if(pw) body.password=pw;
   }
   if(t==='oracle'){
-    body.oracle_cdb = document.getElementById('cm-cdb').value.trim();
-    body.oracle_pdb = document.getElementById('cm-pdb').value.trim();
-    body.oracle_schema = document.getElementById('cm-schema').value.trim();
+    // Store CDB/PDB/schema in extra_opts JSON (not separate API fields)
+    var cdb = document.getElementById('cm-cdb').value.trim();
+    var pdb = document.getElementById('cm-pdb').value.trim();
+    var schema = document.getElementById('cm-schema').value.trim();
+    body.database  = pdb || cdb || '';
+    body.extra_opts = JSON.stringify({cdb:cdb, pdb:pdb, schema:schema});
   }
   if(t==='postgresql'){
-    body.pg_database = document.getElementById('cm-pg-db').value.trim();
-    body.pg_schema   = document.getElementById('cm-pg-schema').value.trim();
+    body.database  = document.getElementById('cm-pg-db').value.trim();
+    var pgSchema   = document.getElementById('cm-pg-schema').value.trim();
+    if(pgSchema) body.extra_opts = JSON.stringify({schema:pgSchema});
   }
   if(t==='mongodb'){
-    body.mongo_hosts    = document.getElementById('cm-mongo-hosts').value.trim();
-    body.username       = document.getElementById('cm-mongo-user').value.trim();
+    // MongoDB: host = hosts string, database = auth db
+    body.host     = document.getElementById('cm-mongo-hosts').value.trim();
+    body.port     = 27017;
+    body.username = document.getElementById('cm-mongo-user').value.trim();
     var mpw = document.getElementById('cm-mongo-pass').value; if(mpw) body.password=mpw;
-    body.mongo_database = document.getElementById('cm-mongo-db').value.trim();
-    body.mongo_replica_set = document.getElementById('cm-mongo-rs').value.trim();
+    body.database = document.getElementById('cm-mongo-db').value.trim();
+    var rs = document.getElementById('cm-mongo-rs').value.trim();
+    if(rs) body.extra_opts = JSON.stringify({replica_set:rs});
   }
   return body;
 }
@@ -1109,16 +1156,59 @@ function deleteConn(id, name){
 // ═══════════════════════════════════════════════════════════
 // SETUP — Step 1: connection picker
 // ═══════════════════════════════════════════════════════════
+// ── DB TYPE RADIO CARDS ──────────────────────────────────────
+// Called when any of the 3 Database type opt cards is clicked
+function s1DbTypePick(el, type){
+  document.querySelectorAll('#s1-db-type-og .opt').forEach(function(o){ o.classList.remove('on'); });
+  el.classList.add('on');
+  document.getElementById('s1-dbtype').value = type;
+  onDbtypeChange();
+}
+
 function _refreshS1ConnDropdown(){
-  var t  = (document.getElementById('s1-dbtype')||{}).value||'mongodb';
+  var t = document.getElementById('s1-dbtype').value || 'mongodb';
   var sel = document.getElementById('s1-conn'); if(!sel) return;
-  var conns = _allConns.filter(function(c){ return c.db_type===t; });
+  var conns = _allConns.filter(function(c){ return c.source_type===t; });
   sel.innerHTML = conns.length
     ? '<option value="">— select a connection —</option>'+conns.map(function(c){ return '<option value="'+c.id+'">'+esc(c.name)+'</option>'; }).join('')
     : '<option value="">No '+t+' connections — add one in Connections tab</option>';
   document.getElementById('s1-conn-hint').innerHTML = conns.length
     ? 'Credentials stored securely. <a href="#" onclick="showTab(\'connections\')">Manage connections →</a>'
     : '<span style="color:var(--err)">No connections for this type.</span> <a href="#" onclick="showTab(\'connections\')" style="color:var(--acc)">Add one →</a>';
+  // Also update s2 / next-button labels for the selected type
+  _applyDbtypeLabels(t);
+}
+
+function _applyDbtypeLabels(t){
+  var isMongo = t === 'mongodb';
+  var isOracle = t === 'oracle';
+  // Step 1 next button
+  var nextBtn = document.getElementById('s1-next-btn');
+  if(nextBtn) nextBtn.textContent = 'Next: '+(isMongo ? 'Collections' : 'Tables')+' and fields →';
+  // Step 2 heading & scope labels
+  var h2 = document.getElementById('s2-heading');
+  if(h2) h2.textContent = 'Which '+(isMongo?'collections':'tables')+' and fields are replicated?';
+  var sub = document.getElementById('s2-subheading');
+  if(sub) sub.innerHTML = isMongo
+    ? 'Fields come from a sample of 1,000 documents. Top-level fields become columns, everything else lands in <code>_extra</code>. You can only leave a field out or mask it; values are never calculated here.'
+    : 'Select the tables to replicate, then review and adjust column mappings.';
+  var allLbl = document.getElementById('s2-scope-all-lbl');
+  if(allLbl) allLbl.textContent = isMongo ? 'All collections' : 'All tables';
+  var allSub = document.getElementById('s2-scope-all-sub');
+  if(allSub) allSub.textContent = isMongo
+    ? 'Every collection in the chosen databases, also future ones, except those unticked'
+    : 'Every table in the chosen schemas, also future ones, except those unticked';
+  var chosenLbl = document.getElementById('s2-scope-chosen-lbl');
+  if(chosenLbl) chosenLbl.textContent = isMongo ? 'Chosen collections only' : 'Chosen tables only';
+  // Step 1 database/schema label
+  var dbLabel = document.getElementById('s1-db-label');
+  if(dbLabel) dbLabel.textContent = isOracle ? 'Schemas to read' : isMongo ? 'Databases to read' : 'Databases to read';
+  var dbHint = document.getElementById('s1-db-hint');
+  if(dbHint) dbHint.textContent = isMongo
+    ? 'All are read by one change stream. Add a database here instead of creating a second source.'
+    : isOracle
+      ? 'Each schema maps to one Doris database. You can add multiple schemas here.'
+      : 'Each database maps to one Doris database.';
 }
 
 function onDbtypeChange(){
@@ -1127,33 +1217,54 @@ function onDbtypeChange(){
   document.getElementById('check-results').innerHTML='<div class="empty">Select a connection to run checks.</div>';
 }
 
+// s1-db-tags state: array of selected db/schema names
+var _s1SelectedDbs = [];
+
 function onConnChange(){
   var connId = document.getElementById('s1-conn').value;
-  if(!connId){ document.getElementById('s1-db-wrap').style.display='none'; return; }
+  if(!connId){ document.getElementById('s1-db-wrap').style.display='none'; _s1SelectedDbs=[]; return; }
   document.getElementById('s1-db-wrap').style.display='';
-  var dbLabel = document.getElementById('s1-dbtype').value==='oracle' ? 'Schemas to read' :
-                document.getElementById('s1-dbtype').value==='postgresql' ? 'Databases to read' : 'Databases to read';
-  document.getElementById('s1-db-label').textContent = dbLabel;
-  // Load available databases from the connection
-  var dbSel = document.getElementById('s1-db');
-  dbSel.innerHTML = '<option disabled>Loading…</option>';
-  apiGet('/connections/'+connId+'/databases', function(dbs){
-    dbSel.innerHTML = dbs.map(function(d){ return '<option value="'+esc(d.name)+'">'+esc(d.name)+'</option>'; }).join('');
-    if(dbs.length===0) dbSel.innerHTML='<option disabled>No databases found</option>';
+  var dbTagsEl = document.getElementById('s1-db-tags');
+  dbTagsEl.innerHTML = '<span class="sub" style="line-height:24px">Loading…</span>';
+  _s1SelectedDbs = [];
+  apiGet('/connections/'+connId+'/databases', function(resp){
+    // API returns {"databases": ["name1","name2",...]}
+    var dbs = Array.isArray(resp) ? resp : (resp.databases || []);
+    if(!dbs.length){ dbTagsEl.innerHTML='<span class="sub">No databases found</span>'; return; }
+    _s1SelectedDbs = dbs.slice();
+    _renderDbTags(dbs);
   }, function(){
-    dbSel.innerHTML='<option disabled>Could not load — check connection</option>';
+    dbTagsEl.innerHTML='<span class="sub" style="color:var(--warn)">Could not load — check connection</span>';
   });
   runChecks();
+}
+
+function _renderDbTags(allDbs){
+  var el = document.getElementById('s1-db-tags'); if(!el) return;
+  el.innerHTML = allDbs.map(function(name){
+    var on = _s1SelectedDbs.indexOf(name) >= 0;
+    return '<span class="pill'+(on?' on':'')+'" style="cursor:pointer" data-db="'+esc(name)+'" onclick="_toggleDbTag(this)">'+esc(name)+'</span>';
+  }).join('');
+}
+
+function _toggleDbTag(el){
+  var name = el.dataset.db;
+  var idx = _s1SelectedDbs.indexOf(name);
+  if(idx>=0){ _s1SelectedDbs.splice(idx,1); el.classList.remove('on'); }
+  else { _s1SelectedDbs.push(name); el.classList.add('on'); }
 }
 
 function runChecks(){
   var connId = (document.getElementById('s1-conn')||{}).value;
   if(!connId){ document.getElementById('check-results').innerHTML='<div class="empty">Select a connection to run checks.</div>'; return; }
   document.getElementById('check-results').innerHTML='<div class="empty">Running checks…</div>';
-  apiGet('/connections/'+connId+'/check', function(checks){
-    document.getElementById('check-results').innerHTML = checks.map(function(c){
-      return '<div class="res"><b class="ic '+(c.ok?'okc':'wc')+'">'+(c.ok?'✓':'!')+'</b><div>'+esc(c.text)+'</div></div>';
-    }).join('');
+  apiPost('/connections/'+connId+'/check-prerequisites', {}, function(resp){
+    var checks = resp.checks || [];
+    document.getElementById('check-results').innerHTML = checks.length
+      ? checks.map(function(c){
+          return '<div class="res"><b class="ic '+(c.ok?'okc':'wc')+'">'+(c.ok?'✓':'!')+'</b><div>'+esc(c.text)+'</div></div>';
+        }).join('')
+      : '<div class="empty" style="color:var(--warn)">No checks returned.</div>';
   }, function(){
     document.getElementById('check-results').innerHTML='<div class="empty" style="color:var(--warn)">Could not run checks. Verify the connection is reachable.</div>';
   });
@@ -1162,26 +1273,98 @@ function runChecks(){
 // ═══════════════════════════════════════════════════════════
 // SETUP — Step 2: tables loaded dynamically
 // ═══════════════════════════════════════════════════════════
+
+// All tables fetched from the API for the current connection (unfiltered)
+var _allTables = [];
+
 function loadTables(){
   var connId = (document.getElementById('s1-conn')||{}).value;
   if(!connId){ toast('Select a connection in Step 1 first'); gotoStep(1); return; }
-  var dbs = Array.from((document.getElementById('s1-db')||{}).selectedOptions||[]).map(function(o){return o.value;});
+  var dbs = _s1SelectedDbs;
   document.getElementById('s2-coll-count').textContent = 'Loading…';
   document.getElementById('s2-coll-list').innerHTML = '<div class="empty">Loading…</div>';
-  apiGet('/connections/'+connId+'/tables'+(dbs.length?'?db='+dbs.map(encodeURIComponent).join('&db='):''), function(tables){
-    _tables = tables;
-    document.getElementById('s2-coll-count').textContent = tables.length+' table'+(tables.length!==1?'s':'');
-    if(!tables.length){ document.getElementById('s2-coll-list').innerHTML='<div class="empty">No tables found. Check the connection and selected databases.</div>'; return; }
-    document.getElementById('s2-coll-list').innerHTML = tables.map(function(t){
-      var label = t.schema ? t.schema+'.'+t.name : t.name;
-      return '<div style="display:flex;align-items:center;gap:8px;padding:7px 0;border-bottom:1px solid var(--line2)">' +
-        '<label class="ck"><i class="on"></i>'+esc(label)+'</label>' +
-        '<span class="sub" style="margin-left:auto">'+esc(t.rows||'')+'</span>' +
-        '<button class="btn sm" onclick="loadFieldsForTable(\''+esc(t.schema||'')+'\',\''+esc(t.name)+'\',this)">Fields</button></div>';
-    }).join('');
-    // Auto-load fields for first table
-    if(tables[0]) loadFieldsForTable(tables[0].schema||'', tables[0].name, null);
+  // Clear search box on each fresh load
+  var srch = document.getElementById('s2-table-search');
+  if(srch) srch.value = '';
+  document.getElementById('s2-search-wrap').style.display = 'none';
+
+  // API: GET /connections/{id}/tables?database=DBNAME (one db at a time; use first selected)
+  var db = dbs[0] || '';
+  apiGet('/connections/'+connId+'/tables'+(db?'?database='+encodeURIComponent(db):''), function(resp){
+    // API returns {"database":"...","tables":["TABLE1","TABLE2",...]}
+    var rawTables = Array.isArray(resp) ? resp : (resp.tables || []);
+    _allTables = rawTables.map(function(t){ return typeof t==='string' ? {name:t, schema:db} : t; });
+    // Show search box when there are many tables
+    if(_allTables.length > 20){
+      document.getElementById('s2-search-wrap').style.display = 'block';
+    }
+    renderTableList();
   }, function(){ document.getElementById('s2-coll-list').innerHTML='<div class="empty" style="color:var(--warn)">Failed to load tables. Check the connection.</div>'; });
+}
+
+// Applies the current mode (all / chosen / pattern) and the search box text,
+// then re-renders the table list without hitting the API again.
+function filterTableList(){
+  renderTableList();
+}
+
+function renderTableList(){
+  var mode    = _connMode;
+  var pattern = (document.getElementById('s2-pattern')||{}).value || '';
+  var search  = ((document.getElementById('s2-table-search')||{}).value || '').toLowerCase();
+
+  // Apply pattern filter (regex) for 'pattern' mode
+  var filtered = _allTables;
+  if(mode === 'pattern' && pattern){
+    try {
+      var rx = new RegExp(pattern, 'i');
+      filtered = _allTables.filter(function(t){ return rx.test(t.name); });
+    } catch(e) {
+      // Invalid regex — show all
+    }
+  }
+
+  // Apply search box text filter (works in all modes)
+  if(search){
+    filtered = filtered.filter(function(t){
+      var label = (t.schema ? t.schema+'.'+t.name : t.name).toLowerCase();
+      return label.includes(search);
+    });
+  }
+
+  var total   = _allTables.length;
+  var showing = filtered.length;
+
+  if(!total){
+    document.getElementById('s2-coll-count').textContent = 'No tables found';
+    document.getElementById('s2-coll-list').innerHTML = '<div class="empty">No tables found. Check the connection and selected databases.</div>';
+    return;
+  }
+
+  document.getElementById('s2-coll-count').textContent =
+    (showing < total ? showing+' / ' : '') + total + ' table'+(total!==1?'s':'') +
+    (mode==='pattern' && pattern ? ' matching pattern' : '');
+
+  if(!filtered.length){
+    document.getElementById('s2-coll-list').innerHTML =
+      '<div class="empty">No tables match'+(mode==='pattern' && pattern?' the pattern':'')+
+      (search?' the search':'')+'.</div>';
+    return;
+  }
+
+  document.getElementById('s2-coll-list').innerHTML = filtered.map(function(t){
+    var label = t.schema ? t.schema+'.'+t.name : t.name;
+    // In 'chosen' mode checkboxes start ON; in 'all' mode they also start ON
+    // (all tables are replicated by default, user can untick to exclude).
+    var checked = ' class="on"';
+    return '<div style="display:flex;align-items:center;gap:8px;padding:7px 0;border-bottom:1px solid var(--line2)">' +
+      '<label class="ck"><i'+checked+'></i>'+esc(label)+'</label>' +
+      '<span class="sub" style="margin-left:auto"></span>' +
+      '<button class="btn sm" onclick="loadFieldsForTable(\''+esc(t.schema||'')+'\',\''+esc(t.name)+'\',this)">Fields</button></div>';
+  }).join('');
+
+  // Auto-load fields for the first visible table
+  if(filtered[0]) loadFieldsForTable(filtered[0].schema||'', filtered[0].name, null);
 }
 
 function loadFieldsForTable(schema, tableName, btn){
@@ -1191,17 +1374,20 @@ function loadFieldsForTable(schema, tableName, btn){
   document.getElementById('s2-fields-title').textContent = label;
   document.getElementById('s2-fields-sub').textContent = 'Loading fields…';
   document.getElementById('s2-fields-tbody').innerHTML = '<tr><td colspan="4" class="empty">Loading…</td></tr>';
-  var url = '/api/cdc/connections/'+connId+'/columns?table='+encodeURIComponent(tableName)+(schema?'&schema='+encodeURIComponent(schema):'');
+  var db = (_s1SelectedDbs && _s1SelectedDbs[0]) || '';
+  var url = '/api/cdc/connections/'+connId+'/columns?table='+encodeURIComponent(tableName)+
+            (schema?'&schema='+encodeURIComponent(schema):'')+
+            (db?'&database='+encodeURIComponent(db):'');
   fetch(url).then(function(r){return r.ok?r.json():Promise.reject('HTTP '+r.status);}).then(function(cols){
     document.getElementById('s2-fields-sub').textContent = '· '+cols.length+' fields found';
     var landOpts = ['Column as is','JSON column (VARIANT)','Mask: hash','Mask: last 4','Exclude','Into _extra'];
     document.getElementById('s2-fields-tbody').innerHTML = cols.map(function(c){
       var isMeta = c.name.startsWith('_cdc');
-      var suggested = c.sensitive ? 'Mask: hash' : c.name==='_extra' ? 'Into _extra' : c.key ? 'Column as is' : 'Column as is';
+      var suggested = c.sensitive ? 'Mask: hash' : c.name==='_extra' ? 'Into _extra' : 'Column as is';
       var sel = c.key
         ? '<span class="ival">Text column (key)</span>'
         : '<select style="border:1px solid var(--line);border-radius:7px;padding:5px 8px;font-size:12.5px">'+
-            landOpts.map(function(o){return '<option'+(suggested.startsWith(o.split(':')[0])?' selected':'')+'>'+o+'</option>';}).join('')+
+            landOpts.map(function(o){return '<option'+(suggested===o?' selected':'')+'>'+o+'</option>';}).join('')+
           '</select>';
       return '<tr'+(isMeta?' style="background:var(--bg)"':c.sensitive?' style="background:#fffaf0"':'')+'>'+
         '<td style="font-family:var(--mono);font-size:12px">'+esc(c.name)+(c.sensitive?'  <span class="chip w">sensitive</span>':'')+'</td>'+
@@ -1231,13 +1417,13 @@ function loadDorisConns(){
 function buildS4Summary(){
   var connId = (document.getElementById('s1-conn')||{}).value;
   var connName = connId ? ((_allConns.find(function(c){return c.id==connId;})||{}).name||connId) : '—';
-  var dbs = Array.from((document.getElementById('s1-db')||{}).selectedOptions||[]).map(function(o){return o.value;}).join(', ')||'—';
+  var dbs = _s1SelectedDbs.join(', ')||'—';
   var mode = (document.querySelector('#write-mode-og .opt.on b')||{}).textContent||'—';
   var del  = (document.querySelector('#delete-og .opt.on b')||{}).textContent||'—';
   document.getElementById('s4-changes-title').textContent = 'Setup summary';
   document.getElementById('s4-change-list').innerHTML =
     '<div class="res"><div style="flex:1">Source: '+esc(connName)+' · '+esc(dbs)+'</div><span class="sub" style="color:var(--acc);cursor:pointer" onclick="gotoStep(1)">Edit</span></div>'+
-    '<div class="res"><div style="flex:1">Tables: '+_tables.length+' selected</div><span class="sub" style="color:var(--acc);cursor:pointer" onclick="gotoStep(2)">Edit</span></div>'+
+    '<div class="res"><div style="flex:1">Tables: '+_allTables.length+' selected</div><span class="sub" style="color:var(--acc);cursor:pointer" onclick="gotoStep(2)">Edit</span></div>'+
     '<div class="res"><div style="flex:1">Write mode: '+esc(mode)+' · Deletes: '+esc(del)+'</div><span class="sub" style="color:var(--acc);cursor:pointer" onclick="gotoStep(3)">Edit</span></div>';
   var connSel = document.getElementById('s1-conn');
   document.getElementById('s4-preview-title').textContent = 'Preview rows' + (connName!=='—' ? ' · ' + connName : '');
@@ -1264,11 +1450,24 @@ function runPublishChecks(){
 function sendForApproval(){
   var connId = (document.getElementById('s1-conn')||{}).value;
   if(!connId){ toast('⚠ No connection selected'); gotoStep(1); return; }
-  var approver = document.getElementById('s4-approver').value.trim();
-  var note     = document.getElementById('s4-note').value.trim();
-  apiPost('/releases', { connection_id:connId, approver:approver, note:note }, function(){
-    toast('Release sent for approval ✓'); showTab('sources');
-  }, function(e){ toast('⚠ '+e.message); });
+  var note = document.getElementById('s4-note').value.trim();
+  var dbtype = document.getElementById('s1-dbtype').value || 'mongodb';
+  var srcName = (_allConns.find(function(c){return c.id==connId;})||{}).name || ('source_'+connId);
+  // API: POST /sources → get pipeline_id, then POST /releases
+  apiPost('/sources', {name:srcName, connection_id:parseInt(connId,10), source_type:dbtype}, function(src){
+    apiPost('/releases', {pipeline_id:src.id, note:note, start_mode:'initial'}, function(){
+      toast('Release created and sent for approval ✓'); showTab('sources');
+    }, function(e){ toast('⚠ '+e.message); });
+  }, function(e){
+    // 409 = source already exists; find it and create release
+    apiGet('/sources', function(list){
+      var ex = list.find(function(s){ return s.connection_id==connId; });
+      if(!ex){ toast('⚠ Could not create source: '+e.message); return; }
+      apiPost('/releases', {pipeline_id:ex.id, note:note, start_mode:'initial'}, function(){
+        toast('Release created ✓'); showTab('sources');
+      }, function(e2){ toast('⚠ '+e2.message); });
+    }, function(){ toast('⚠ '+e.message); });
+  });
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -1283,8 +1482,8 @@ function gotoStep(n){
   if(n===4){ buildS4Summary(); runPublishChecks(); }
 }
 
-function startAddSource(){ showTab('setup'); gotoStep(1); loadConnections(); }
-function startEditSource(){ showTab('setup'); gotoStep(1); loadConnections(); }
+function startAddSource(){ showTab('setup'); }
+function startEditSource(){ showTab('setup'); }
 
 // ═══════════════════════════════════════════════════════════
 // RULES MODAL
@@ -1360,7 +1559,14 @@ function showSettSection(sec){
 // OPT RADIO HELPER
 // ═══════════════════════════════════════════════════════════
 function optPick(el){ var og=el.closest('.og'); if(!og) return; og.querySelectorAll('.opt').forEach(function(o){o.classList.remove('on');}); el.classList.add('on'); }
-function setCollMode(el,mode){ _connMode=mode; document.querySelectorAll('#s2 .opt').forEach(function(o){o.classList.remove('on');}); el.classList.add('on'); document.getElementById('s2-pattern-wrap').style.display=mode==='pattern'?'':'none'; }
+function setCollMode(el,mode){
+  _connMode=mode;
+  document.querySelectorAll('#s2-scope-og .opt').forEach(function(o){o.classList.remove('on');});
+  el.classList.add('on');
+  document.getElementById('s2-pattern-wrap').style.display = mode==='pattern' ? '' : 'none';
+  // Re-render the existing table list with the new mode (no extra API call needed)
+  if(_allTables.length) renderTableList();
+}
 document.addEventListener('click',function(e){
   if(e.target.closest('.og .opt')) optPick(e.target.closest('.opt'));
   if(e.target.closest('.ck')){ var i=e.target.closest('.ck').querySelector('i'); if(i) i.classList.toggle('on'); }
