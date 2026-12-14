@@ -1358,14 +1358,16 @@ function renderTableList(){
     return;
   }
 
-  // Render left-panel rows; clicking anywhere on the row selects it
+  // Render left-panel rows.
+  // The <i> checkbox has its own direct onclick — purely toggles checked state, no row-select.
+  // The text <span> has onclick="selectTable()" — loads fields for that table in the right panel.
   document.getElementById('s2-coll-list').innerHTML = filtered.map(function(t, idx){
     var label = t.schema ? t.schema+'.'+t.name : t.name;
     var isActive = idx === _activeTableIdx;
-    return '<div id="s2-trow-'+idx+'" onclick="selectTable('+idx+')" style="display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid var(--line2);cursor:pointer;border-radius:6px;transition:background .12s'+(isActive?';background:var(--acc-bg)':'')+'">' +
-      '<label class="ck" onclick="event.stopPropagation()"><i class="on"></i></label>' +
-      '<span style="font-size:13px;flex:1;'+(isActive?'color:var(--acc);font-weight:600':'')+'">'+esc(label)+'</span>' +
-      (isActive ? '<span class="chip" style="background:var(--acc);color:#fff;font-size:11px">viewing</span>' : '') +
+    return '<div id="s2-trow-'+idx+'" style="display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid var(--line2);border-radius:6px;'+(isActive?'background:var(--acc-bg)':'')+'">' +
+      '<i onclick="toggleTableRow(this)" style="width:16px;height:16px;border:1.5px solid var(--acc);border-radius:4px;display:grid;place-items:center;font-style:normal;font-size:10px;color:#fff;flex-shrink:0;cursor:pointer;background:var(--acc);user-select:none">✓</i>' +
+      '<span class="s2-trow-lbl" onclick="selectTable('+idx+')" style="font-size:13px;flex:1;padding:4px 2px;cursor:pointer;'+(isActive?'color:var(--acc);font-weight:600':'')+'">'+esc(label)+'</span>' +
+      (isActive ? '<span class="chip s2-view-chip" style="background:var(--acc);color:#fff;font-size:11px;pointer-events:none">viewing</span>' : '') +
       '</div>';
   }).join('');
 
@@ -1376,21 +1378,27 @@ function renderTableList(){
   _selectTableAt(_activeTableIdx, /*scrollLeft=*/true);
 }
 
-// Called when user clicks a row in the left panel
+// Toggle a table row's checkbox (include/exclude the table)
+function toggleTableRow(el){
+  var checked = el.textContent === '✓';
+  el.textContent  = checked ? '' : '✓';
+  el.style.background   = checked ? '' : 'var(--acc)';
+  el.style.borderColor  = checked ? 'var(--line)' : 'var(--acc)';
+}
+
+// Called when user clicks the table name — loads fields for that table
 function selectTable(idx){
   _activeTableIdx = idx;
-  // Highlight the clicked row without re-rendering entire list
   document.querySelectorAll('#s2-coll-list > div').forEach(function(el, i){
     var active = i === idx;
     el.style.background = active ? 'var(--acc-bg)' : '';
-    var lbl = el.querySelector('span');
+    var lbl = el.querySelector('.s2-trow-lbl');
     if(lbl){ lbl.style.color = active ? 'var(--acc)' : ''; lbl.style.fontWeight = active ? '600' : ''; }
-    // show/hide "viewing" chip
-    var chip = el.querySelector('.chip');
+    var chip = el.querySelector('.s2-view-chip');
     if(active && !chip){
       var c = document.createElement('span');
-      c.className = 'chip';
-      c.style.cssText = 'background:var(--acc);color:#fff;font-size:11px';
+      c.className = 'chip s2-view-chip';
+      c.style.cssText = 'background:var(--acc);color:#fff;font-size:11px;pointer-events:none';
       c.textContent = 'viewing';
       el.appendChild(c);
     } else if(!active && chip){ chip.remove(); }
@@ -1439,12 +1447,12 @@ function navTable(delta){
   document.querySelectorAll('#s2-coll-list > div').forEach(function(el, i){
     var active = i === next;
     el.style.background = active ? 'var(--acc-bg)' : '';
-    var lbl = el.querySelector('span');
+    var lbl = el.querySelector('.s2-trow-lbl');
     if(lbl){ lbl.style.color = active ? 'var(--acc)' : ''; lbl.style.fontWeight = active ? '600' : ''; }
-    var chip = el.querySelector('.chip');
+    var chip = el.querySelector('.s2-view-chip');
     if(active && !chip){
-      var c = document.createElement('span'); c.className='chip';
-      c.style.cssText='background:var(--acc);color:#fff;font-size:11px'; c.textContent='viewing';
+      var c = document.createElement('span'); c.className='chip s2-view-chip';
+      c.style.cssText='background:var(--acc);color:#fff;font-size:11px;pointer-events:none'; c.textContent='viewing';
       el.appendChild(c);
     } else if(!active && chip){ chip.remove(); }
   });
