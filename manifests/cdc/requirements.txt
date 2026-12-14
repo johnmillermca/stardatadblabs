@@ -8,4 +8,3 @@ python-multipart==0.0.9
 aiomysql==0.2.0
 oracledb==2.4.1
 pymongo==4.10.1
-motor==3.5.1

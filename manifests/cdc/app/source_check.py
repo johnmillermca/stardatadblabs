@@ -60,12 +60,18 @@ class MongoDBSourceCheck(SourceCheck):
         auth = f"{c.username}:{c.password}@" if c.username else ""
         return f"mongodb://{auth}{c.host}:{c.port}/"
 
+    def _client(self, timeout_ms: int = 5000):
+        import pymongo
+        return pymongo.MongoClient(self._uri(), serverSelectionTimeoutMS=timeout_ms)
+
     async def test_connection(self) -> dict:
         try:
-            from motor.motor_asyncio import AsyncIOMotorClient
-            client = AsyncIOMotorClient(self._uri(), serverSelectionTimeoutMS=5000)
-            await client.admin.command("ping")
-            client.close()
+            import asyncio
+            def _run():
+                client = self._client(5000)
+                client.admin.command("ping")
+                client.close()
+            await asyncio.get_event_loop().run_in_executor(None, _run)
             return {"ok": True, "message": "Connected to MongoDB"}
         except Exception as e:
             return {"ok": False, "message": str(e)}
@@ -73,15 +79,28 @@ class MongoDBSourceCheck(SourceCheck):
     async def check_prerequisites(self) -> list[dict]:
         checks = []
         try:
-            from motor.motor_asyncio import AsyncIOMotorClient
-            client = AsyncIOMotorClient(self._uri(), serverSelectionTimeoutMS=8000)
+            import asyncio
+            def _run():
+                client = self._client(8000)
+                result = {}
+                result["ping"] = client.admin.command("ping")
+                result["hello"] = client.admin.command("hello")
+                result["buildInfo"] = client.admin.command("buildInfo")
+                try:
+                    oplog = client.local["oplog.rs"]
+                    first = oplog.find_one(sort=[("ts", 1)])
+                    last  = oplog.find_one(sort=[("ts", -1)])
+                    if first and last:
+                        result["oplog_h"] = (last["ts"].time - first["ts"].time) / 3600.0
+                except Exception:
+                    pass
+                client.close()
+                return result
+            r = await asyncio.get_event_loop().run_in_executor(None, _run)
 
-            # Can connect
-            await client.admin.command("ping")
             checks.append({"ok": True, "text": "Can connect to MongoDB"})
 
-            # Replica set or sharded cluster
-            hello = await client.admin.command("hello")
+            hello = r.get("hello", {})
             if hello.get("setName"):
                 checks.append({"ok": True, "text": f"Replica set {hello['setName']!r} — change streams supported"})
             elif hello.get("msg") == "isdbgrid":
@@ -89,17 +108,14 @@ class MongoDBSourceCheck(SourceCheck):
             else:
                 checks.append({"ok": False, "text": "Not a replica set or sharded cluster — change streams require one"})
 
-            # Version
-            bi = await client.admin.command("buildInfo")
-            version = bi.get("version", "")
+            version = r.get("buildInfo", {}).get("version", "")
             major = int(version.split(".")[0]) if version else 0
             if major >= 6:
                 checks.append({"ok": True, "text": f"MongoDB {version} — pre/post-images available"})
             else:
                 checks.append({"warn": True, "ok": False, "text": f"MongoDB {version} — upgrade to 6.0+ for pre/post-images"})
 
-            # Oplog window
-            oplog_h = await self._oplog_hours(client)
+            oplog_h = r.get("oplog_h")
             if oplog_h and oplog_h < 12:
                 checks.append({"ok": False, "text": f"Oplog window is {oplog_h:.1f} h — minimum 12 h required"})
             elif oplog_h and oplog_h < 72:
@@ -107,46 +123,37 @@ class MongoDBSourceCheck(SourceCheck):
             elif oplog_h:
                 checks.append({"ok": True, "text": f"Oplog window is {oplog_h:.1f} h"})
 
-            client.close()
         except Exception as e:
             checks.append({"ok": False, "text": f"Connection error: {e}"})
         return checks
 
-    async def _oplog_hours(self, client) -> float | None:
-        try:
-            oplog = client.local["oplog.rs"]
-            first = await oplog.find_one(sort=[("ts", 1)])
-            last  = await oplog.find_one(sort=[("ts", -1)])
-            if first and last:
-                t0 = first["ts"].time
-                t1 = last["ts"].time
-                return (t1 - t0) / 3600.0
-        except Exception:
-            pass
-        return None
-
     async def list_databases(self) -> list[str]:
-        from motor.motor_asyncio import AsyncIOMotorClient
-        client = AsyncIOMotorClient(self._uri(), serverSelectionTimeoutMS=8000)
-        dbs = await client.list_database_names()
-        client.close()
-        return [d for d in dbs if d not in ("admin", "local", "config")]
+        import asyncio
+        def _run():
+            client = self._client(8000)
+            dbs = client.list_database_names()
+            client.close()
+            return [d for d in dbs if d not in ("admin", "local", "config")]
+        return await asyncio.get_event_loop().run_in_executor(None, _run)
 
     async def list_tables(self, database: str) -> list[str]:
-        from motor.motor_asyncio import AsyncIOMotorClient
-        client = AsyncIOMotorClient(self._uri(), serverSelectionTimeoutMS=8000)
-        db = client[database]
-        collections = await db.list_collection_names()
-        client.close()
-        return [c for c in collections if not c.startswith("system.")]
+        import asyncio
+        def _run():
+            client = self._client(8000)
+            cols = client[database].list_collection_names()
+            client.close()
+            return [c for c in cols if not c.startswith("system.")]
+        return await asyncio.get_event_loop().run_in_executor(None, _run)
 
     async def sample_collection(self, database: str, collection: str) -> list[dict]:
-        from motor.motor_asyncio import AsyncIOMotorClient
-        import bson
-        client = AsyncIOMotorClient(self._uri(), serverSelectionTimeoutMS=8000)
-        col = client[database][collection]
-        docs = await col.aggregate([{"$sample": {"size": 1000}}]).to_list(length=1000)
-        client.close()
+        import asyncio
+        def _run():
+            client = self._client(8000)
+            col  = client[database][collection]
+            docs = list(col.aggregate([{"$sample": {"size": 1000}}]))
+            client.close()
+            return docs
+        docs = await asyncio.get_event_loop().run_in_executor(None, _run)
 
         field_data: dict[str, dict] = {}
         for doc in docs:
