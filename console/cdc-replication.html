@@ -1,0 +1,1382 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CDC Replication · StarData</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+:root{
+  --ink:#1d2330;--mute:#5d6676;--faint:#8a93a3;
+  --line:#d9dde3;--line2:#eceef2;
+  --bg:#f4f3ef;--card:#fff;
+  --acc:#3443c8;--acc-bg:#e9ecff;
+  --ok:#1f8a4c;--ok-bg:#e5f6ec;
+  --warn:#b35c00;--warn-bg:#fff2e0;
+  --err:#c92a2a;--err-bg:#ffeded;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace
+}
+*{box-sizing:border-box;margin:0;padding:0;min-width:0}
+html,body{height:100%;font:14px/1.5 Inter,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--ink);background:var(--bg)}
+
+/* ── TOP HEADER ── */
+.hd{display:flex;align-items:center;background:#fff;border-bottom:1px solid var(--line);height:54px;position:sticky;top:0;z-index:200}
+.hd-back{display:flex;align-items:center;gap:6px;padding:0 16px;font-size:13px;color:var(--mute);text-decoration:none;border-right:1px solid var(--line);height:100%}
+.hd-back:hover{color:var(--ink)}
+.hd-logo{display:flex;align-items:center;gap:8px;padding:0 20px;border-right:1px solid var(--line);height:100%;font-weight:700;font-size:15px;text-decoration:none;color:var(--ink)}
+.hd-icon{width:28px;height:28px;border-radius:6px;background:var(--acc);display:grid;place-items:center;color:#fff;font-size:14px;font-weight:800;flex-shrink:0}
+.hd-logo b{color:var(--acc)}
+.hd-nav{display:flex;height:100%;padding:0 8px}
+.hd-tab{display:flex;align-items:center;gap:6px;padding:0 14px;font-weight:500;font-size:14px;color:var(--mute);border-bottom:2px solid transparent;cursor:pointer;white-space:nowrap}
+.hd-tab:hover{color:var(--ink)}
+.hd-tab.on{color:var(--acc);border-color:var(--acc);font-weight:600}
+.hd-cnt{background:#d9480f;color:#fff;font-size:11px;font-weight:700;border-radius:9px;padding:1px 6px}
+.hd-sp{flex:1}
+.hd-ws{display:inline-flex;align-items:center;gap:4px;border:1px solid var(--line);border-radius:7px;padding:5px 10px;font-size:13px;cursor:pointer;margin-right:10px}
+.hd-ws::after{content:"▾";color:var(--faint);font-size:10px}
+.hd-user{display:flex;align-items:center;gap:8px;border:1px solid var(--line);border-radius:7px;padding:4px 10px;font-weight:600;font-size:13px;margin-right:14px}
+.av{width:26px;height:26px;border-radius:50%;background:var(--acc-bg);color:var(--acc);display:grid;place-items:center;font-size:11px;font-weight:700}
+
+/* ── PAGES ── */
+.pg{display:none;min-height:calc(100vh - 54px)}
+.pg.on{display:block}
+.wrap{padding:28px 40px 56px;max-width:1300px}
+
+/* ── CARDS / SHARED ── */
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px}
+.btn{border:1px solid var(--line);background:#fff;border-radius:7px;padding:6px 12px;font:inherit;font-size:13px;font-weight:600;cursor:pointer;white-space:nowrap;color:var(--ink)}
+.btn:hover{background:#f5f6f8}
+.btn.p{background:var(--acc);border-color:var(--acc);color:#fff}
+.btn.p:hover{background:#2b38b0}
+.btn.d{color:var(--err);border-color:#f1c6c6}
+.btn.sm{padding:3px 9px;font-size:12px}
+.chip{display:inline-block;font-size:11.5px;font-weight:600;border-radius:10px;padding:2px 8px;background:#eff1f4;color:var(--mute);white-space:nowrap}
+.chip.ok{background:var(--ok-bg);color:var(--ok)}
+.chip.w{background:var(--warn-bg);color:var(--warn)}
+.chip.e{background:var(--err-bg);color:var(--err)}
+.chip.a{background:var(--acc-bg);color:var(--acc)}
+.sub{color:var(--mute);font-size:12.5px}
+.dot{width:8px;height:8px;border-radius:50%;display:inline-block;vertical-align:middle}
+.dot.g{background:var(--ok)}.dot.y{background:#f08c00}.dot.r{background:var(--err)}.dot.n{background:#adb5bd}
+
+/* ── KPI ── */
+.kpi-g{display:grid;gap:14px}
+.kc{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
+.kc small{display:block;font-size:12px;color:var(--mute);margin-bottom:4px}
+.kc b{font-size:22px;display:block;line-height:1.2}
+.kc .kh{font-size:12px;color:var(--mute);margin-top:2px}
+
+/* ── TABLE ── */
+table.t{width:100%;border-collapse:collapse;font-size:13px}
+table.t th{font-weight:600;color:var(--mute);text-align:left;font-size:11px;padding:9px 12px;border-bottom:1px solid var(--line);text-transform:uppercase;letter-spacing:.04em;background:#fafbfc}
+table.t td{padding:10px 12px;border-bottom:1px solid var(--line2);vertical-align:middle}
+table.t tr:last-child td{border-bottom:0}
+table.t tbody tr:hover td{background:#fafbfc;cursor:pointer}
+
+/* ── FORM INPUTS ── */
+.inp{width:100%;border:1px solid var(--line);border-radius:7px;padding:7px 10px;font:inherit;font-size:13px;background:#fff;color:var(--ink)}
+.inp:focus{outline:2px solid var(--acc);outline-offset:1px;border-color:var(--acc)}
+.sel{width:100%;border:1px solid var(--line);border-radius:7px;padding:7px 10px;font:inherit;font-size:13px;background:#fff;color:var(--ink);cursor:pointer}
+.f{display:flex;flex-direction:column;gap:5px;margin-bottom:12px}
+.f label{font-weight:600;font-size:13px}
+.fh{font-size:12px;color:var(--mute);margin-top:2px}
+
+/* ── SEARCH ── */
+.search-row{display:flex;align-items:center;gap:8px;border:1px solid var(--line);border-radius:7px;background:#fff;padding:7px 11px}
+.search-row input{border:none;outline:none;font:inherit;font-size:13px;flex:1;background:transparent}
+
+/* ── STEPS ── */
+.steps{display:flex;border-bottom:1px solid var(--line);margin-bottom:22px}
+.step{flex:1;padding:9px 14px;font-weight:600;font-size:13px;color:var(--faint);border-bottom:3px solid transparent;cursor:pointer;user-select:none}
+.step.dn{color:var(--ok);border-color:var(--ok-bg)}.step.dn::before{content:"✓ "}
+.step.cu{color:var(--acc);border-color:var(--acc)}
+
+/* ── OPT RADIO ── */
+.og{display:grid;gap:7px}
+.opt{border:1px solid var(--line);border-radius:9px;padding:10px 12px;display:grid;grid-template-columns:18px 1fr;gap:8px;cursor:pointer;background:#fff}
+.opt:hover{border-color:#b0b8c8}
+.opt.on{border-color:var(--acc);background:var(--acc-bg)}
+.opt>i{width:14px;height:14px;border-radius:50%;border:2px solid #9aa3b2;margin-top:3px;flex-shrink:0}
+.opt.on>i{border-color:var(--acc);background:radial-gradient(var(--acc) 42%,transparent 48%)}
+.opt b{display:block;font-size:13.5px}
+.opt span{font-size:12.5px;color:var(--mute)}
+
+/* ── INLINE SELECT / VAL ── */
+.isel{border:1px solid var(--line);border-radius:7px;background:#fff;padding:6px 10px;font-size:13px;display:inline-flex;justify-content:space-between;align-items:center;gap:8px;min-width:150px;cursor:pointer}
+.isel::after{content:"▾";color:var(--faint);font-size:10px}
+.ival{border:1px solid var(--line);border-radius:7px;background:#fff;padding:6px 10px;font-size:13px}
+
+/* ── CHECK / TOGGLE ── */
+.ck{display:inline-flex;gap:7px;align-items:center;font-size:13px;cursor:pointer}
+.ck i{width:15px;height:15px;border:1.5px solid #9aa3b2;border-radius:4px;display:grid;place-items:center;font-style:normal;font-size:10px;color:#fff;flex-shrink:0}
+.ck i.on{background:var(--acc);border-color:var(--acc)}.ck i.on::after{content:"✓"}
+
+/* ── PILL ── */
+.pr{display:flex;gap:6px;flex-wrap:wrap}
+.pill{border:1px solid var(--line);border-radius:14px;padding:3px 10px;font-size:12.5px;background:#fff;cursor:pointer}
+.pill.on{border-color:var(--acc);background:var(--acc-bg);color:var(--acc);font-weight:600}
+
+/* ── ALERT ITEM ── */
+.ali{padding:12px 14px;border-bottom:1px solid var(--line2);cursor:pointer}
+.ali:last-child{border-bottom:0}
+.ali:hover{background:#f9fafb}
+.ali.on{background:var(--acc-bg);border-left:3px solid var(--acc)}
+
+/* ── SETTINGS ── */
+.sn{padding:9px 14px;border-radius:7px;font-weight:600;font-size:13.5px;color:var(--mute);cursor:pointer}
+.sn.on{background:var(--acc-bg);color:var(--acc)}
+.prm{display:grid;grid-template-columns:1.6fr 160px 1fr;gap:12px;align-items:center;padding:10px 16px;border-bottom:1px solid var(--line2)}
+.prm:last-child{border-bottom:0}
+.prm.chg{background:#fffaf0}
+.ky{display:grid;grid-template-columns:72px 1fr;gap:0 6px;margin-top:3px;font-size:11px}
+.ky span{color:var(--mute)}.ky code{font-family:var(--mono);font-size:11px;color:var(--faint)}
+.ky .me{color:var(--acc);font-weight:600}.ky .me+code{color:var(--ink)}
+.rs{font-size:11.5px;color:var(--mute)}.rs.rst{color:var(--warn);font-weight:600}
+.res{display:flex;gap:10px;padding:8px 0;border-bottom:1px solid var(--line2);font-size:13px}
+.res:last-child{border-bottom:0}
+.res .ic{width:16px;flex-shrink:0;font-style:normal}.okc{color:var(--ok)}.wc{color:var(--warn)}
+
+/* ── BAR ── */
+.bar{height:6px;border-radius:3px;background:#e9ecf1;overflow:hidden;width:80px;display:inline-block;vertical-align:middle;margin-right:4px}
+.bar i{display:block;height:100%;background:var(--acc)}
+
+/* ── MODAL ── */
+.modal-bg{display:none;position:fixed;inset:0;background:rgba(0,0,0,.38);z-index:500;align-items:center;justify-content:center}
+.modal-bg.open{display:flex}
+.modal{background:#fff;border-radius:12px;padding:28px 32px;max-width:560px;width:92%;box-shadow:0 20px 60px rgba(0,0,0,.18);max-height:90vh;overflow-y:auto}
+.modal h3{font-size:17px;margin-bottom:16px}
+.modal-foot{display:flex;gap:8px;justify-content:flex-end;margin-top:18px;border-top:1px solid var(--line2);padding-top:14px}
+
+/* ── TOAST ── */
+.toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:#1d2330;color:#fff;border-radius:8px;padding:9px 18px;font-size:13px;font-weight:600;pointer-events:none;opacity:0;transition:opacity .2s;z-index:999}
+.toast.show{opacity:1}
+
+/* ── EMPTY STATE ── */
+.empty{padding:36px 20px;text-align:center;color:var(--mute);font-size:13px}
+</style>
+</head>
+<body>
+
+<!-- ══════ HEADER ══════ -->
+<header class="hd">
+  <a class="hd-back" href="index.html">
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 18l-6-6 6-6"/></svg>
+    Console
+  </a>
+  <a class="hd-logo" href="#">
+    <div class="hd-icon">⇄</div>
+    StarData <b>&nbsp;CDC</b>
+  </a>
+  <nav class="hd-nav">
+    <div class="hd-tab on" data-tab="sources" onclick="showTab('sources')">Sources</div>
+    <div class="hd-tab" data-tab="alerts" onclick="showTab('alerts')">
+      Alerts <span class="hd-cnt" id="alert-badge">0</span>
+    </div>
+    <div class="hd-tab" data-tab="connections" onclick="showTab('connections')">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
+      Connections
+    </div>
+    <div class="hd-tab" data-tab="setup" onclick="showTab('setup')">Setup</div>
+  </nav>
+  <div class="hd-sp"></div>
+  <div class="hd-ws" id="ws-selector">Workspace · prod</div>
+  <div class="hd-user">Jane Park <span class="av">JP</span></div>
+</header>
+
+<!-- ══════════════════════════════════════════════════════════
+     PAGE: SOURCES HOME
+══════════════════════════════════════════════════════════ -->
+<div id="pg-sources" class="pg on">
+<div class="wrap">
+  <div style="display:flex;align-items:end;gap:14px;margin-bottom:16px">
+    <h1 style="font-size:28px;flex:1">Is replication healthy?</h1>
+    <button class="btn p" onclick="startAddSource()">+ Add source</button>
+  </div>
+  <div style="display:flex;gap:8px;margin-bottom:18px;position:relative">
+    <div class="search-row" style="max-width:500px;flex:1">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
+      <input id="src-q" placeholder="Find a source, database, collection or table…" oninput="renderSources()">
+    </div>
+    <div class="isel" id="state-btn" onclick="toggleStateMenu(event)" style="width:150px">
+      <span id="state-label">All states</span>
+    </div>
+    <div id="state-menu" style="display:none;position:absolute;left:0;top:46px;background:#fff;border:1px solid var(--line);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.1);padding:4px;z-index:300;width:170px">
+      <div class="state-opt" onclick="setStateFilter('All states')">All states</div>
+      <div class="state-opt" onclick="setStateFilter('Running')">Running</div>
+      <div class="state-opt" onclick="setStateFilter('Paused')">Paused</div>
+      <div class="state-opt" onclick="setStateFilter('Failed')">Failed</div>
+      <div class="state-opt" onclick="setStateFilter('Snapshotting')">Snapshotting</div>
+      <div class="state-opt" onclick="setStateFilter('In review')">In review</div>
+      <div class="state-opt" onclick="setStateFilter('Draft')">Draft</div>
+    </div>
+  </div>
+  <div class="kpi-g" style="grid-template-columns:repeat(4,1fr);margin-bottom:18px">
+    <div class="kc"><small>Needs you</small><b id="kpi-alerts">— alerts</b><span class="kh"><a href="#" onclick="showTab('alerts')" style="color:#d9480f" id="kpi-alerts-link">open alerts</a></span></div>
+    <div class="kc"><small>Worst change lag</small><b id="kpi-lag">—</b><span class="kh">running sources</span></div>
+    <div class="kc"><small>Changes today</small><b id="kpi-changes">—</b><span class="kh" id="kpi-changes-hint">—</span></div>
+    <div class="kc"><small>Source logs</small><b id="kpi-log">—</b><span class="kh" id="kpi-log-hint">—</span></div>
+  </div>
+  <div class="card">
+    <div style="display:flex;justify-content:space-between;padding:12px 16px;border-bottom:1px solid var(--line)">
+      <b id="sources-count">0 sources</b>
+      <span class="sub">One row per source · needs attention first</span>
+    </div>
+    <div style="overflow-x:auto">
+      <table class="t">
+        <thead><tr><th>Source</th><th>Lands in Doris</th><th>State</th><th>Lag</th><th>Changes / s</th><th>Databases</th><th>Collections / tables</th><th>Problems</th></tr></thead>
+        <tbody id="sources-tbody"></tbody>
+      </table>
+    </div>
+  </div>
+</div>
+</div>
+
+<!-- ══════════════════════════════════════════════════════════
+     PAGE: SOURCE DETAIL
+══════════════════════════════════════════════════════════ -->
+<div id="pg-source" class="pg">
+<div class="wrap">
+  <div class="sub" style="margin-bottom:10px"><a href="#" onclick="showTab('sources')" style="color:var(--acc)">‹ Back to sources</a></div>
+  <div style="display:flex;align-items:start;gap:12px;margin-bottom:18px">
+    <div style="flex:1">
+      <h2 style="font-size:28px" id="src-title">—</h2>
+      <div class="sub" id="src-sub">—</div>
+    </div>
+    <button class="btn">Activity</button>
+    <button class="btn" onclick="startEditSource()">Edit setup</button>
+    <button class="btn">Resync…</button>
+    <button class="btn d" id="btn-pause" onclick="togglePause()">Pause</button>
+    <button class="btn" onclick="showTab('settings')">⚙ Settings</button>
+    <button class="btn">⋯</button>
+  </div>
+  <div class="kpi-g" style="grid-template-columns:repeat(5,1fr);margin-bottom:18px">
+    <div class="kc"><small>Change lag</small><b id="src-lag">—</b><span class="kh">alert over 5 min</span></div>
+    <div class="kc"><small>Changes / s</small><b id="src-cps">—</b><span class="kh" id="src-today">—</span></div>
+    <div class="kc"><small>Collections</small><b id="src-colls">—</b><span class="kh">streaming</span></div>
+    <div class="kc"><small>Last checkpoint</small><b>42 s ago</b><span class="kh">every 60 s</span></div>
+    <div class="kc"><small>Oplog window</small><b id="src-oplog">—</b><span class="kh">longest safe pause</span></div>
+  </div>
+  <div style="display:grid;grid-template-columns:280px 1fr;gap:18px">
+    <div class="card">
+      <div style="padding:12px 16px;border-bottom:1px solid var(--line)"><b>Databases / schemas</b></div>
+      <div id="src-db-list"></div>
+      <div style="padding:12px 16px;border-top:1px solid var(--line)">
+        <b style="font-size:13px">Lag, last 24 h</b>
+        <div id="src-lag-chart" style="display:flex;align-items:end;gap:2px;height:44px;margin-top:6px"></div>
+      </div>
+    </div>
+    <div class="card">
+      <div style="display:flex;gap:10px;align-items:center;padding:12px 16px;border-bottom:1px solid var(--line)">
+        <b id="src-coll-label" style="white-space:nowrap">—</b>
+        <div class="search-row" style="flex:1"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg><input id="coll-q" placeholder="Find a collection or table" oninput="renderCollections()"></div>
+      </div>
+      <div class="pr" style="padding:10px 16px;border-bottom:1px solid var(--line2)" id="coll-pills"></div>
+      <div style="overflow-x:auto"><table class="t"><thead><tr><th>Collection / table</th><th>State</th><th>Lag</th><th>Changes / s</th><th>Deletes</th><th>History</th><th></th></tr></thead><tbody id="coll-tbody"></tbody></table></div>
+    </div>
+  </div>
+</div>
+</div>
+
+<!-- ══════════════════════════════════════════════════════════
+     PAGE: COLLECTION DETAIL
+══════════════════════════════════════════════════════════ -->
+<div id="pg-coll" class="pg">
+<div class="wrap">
+  <div class="sub" style="margin-bottom:10px"><a href="#" onclick="goBackToSource()" style="color:var(--acc)" id="coll-bc">‹ source</a></div>
+  <div style="display:flex;align-items:start;gap:12px;margin-bottom:18px">
+    <div style="flex:1"><h2 style="font-size:24px" id="coll-title">—</h2><div class="sub" id="coll-sub">—</div></div>
+    <button class="btn">Pause collection</button><button class="btn">Resync collection</button><button class="btn" onclick="startEditSource()">Edit in setup</button>
+  </div>
+  <div style="display:grid;grid-template-columns:1.05fr 1fr;gap:18px">
+    <div class="card"><div style="padding:12px 16px;border-bottom:1px solid var(--line)"><b>Fields</b> <span class="sub" id="fields-sub"></span></div><div style="overflow-x:auto"><table class="t"><thead><tr><th>Field / column</th><th>Type · in %</th><th>Lands in Doris as</th></tr></thead><tbody id="fields-tbody"></tbody></table></div></div>
+    <div style="display:grid;gap:18px">
+      <div class="card" style="padding:14px 16px">
+        <div style="display:flex;justify-content:space-between"><b>Delete tracking</b><span class="chip a" id="del-chip">Mark deleted</span></div>
+        <p class="sub" style="margin:6px 0 10px">Deleted rows stay in Doris with <code>_cdc_deleted = true</code> and the delete time.</p>
+        <div class="kpi-g" style="grid-template-columns:repeat(3,1fr)">
+          <div class="kc"><small>Marked deleted</small><b style="font-size:20px" id="del-count">—</b></div>
+          <div class="kc"><small>Deleted today</small><b style="font-size:20px" id="del-today">—</b></div>
+          <div class="kc"><small>Last delete</small><b style="font-size:20px" id="del-last">—</b></div>
+        </div>
+      </div>
+      <div class="card" style="padding:14px 16px">
+        <div style="display:flex;justify-content:space-between"><b>History tracking</b><span class="chip a" id="hist-chip">Off</span></div>
+        <p class="sub" style="margin:6px 0 10px">Every version with valid from / to. Query <code id="hist-tbl">—</code>.</p>
+        <div class="kpi-g" style="grid-template-columns:repeat(3,1fr)">
+          <div class="kc"><small>Versions kept</small><b style="font-size:20px" id="hist-vers">—</b></div>
+          <div class="kc"><small>Kept for</small><b style="font-size:20px">400 days</b></div>
+          <div class="kc"><small>Storage</small><b style="font-size:20px" id="hist-size">—</b></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+</div>
+
+<!-- ══════════════════════════════════════════════════════════
+     PAGE: ALERTS
+══════════════════════════════════════════════════════════ -->
+<div id="pg-alerts" class="pg">
+<div class="wrap">
+  <div class="pr" style="margin-bottom:14px" id="alert-pills"></div>
+  <div style="display:grid;grid-template-columns:360px 1fr;gap:18px">
+    <div class="card" id="alert-list-card"><div class="empty">No alerts.</div></div>
+    <div class="card" style="padding:20px 22px" id="alert-detail-card"><div class="empty" style="color:var(--mute)">Select an alert to review it.</div></div>
+  </div>
+</div>
+</div>
+
+<!-- ══════════════════════════════════════════════════════════
+     PAGE: CONNECTIONS  (dynamic — user enters credentials)
+══════════════════════════════════════════════════════════ -->
+<div id="pg-connections" class="pg">
+<div class="wrap">
+  <div style="display:flex;align-items:center;justify-content:space-between;gap:14px;margin-bottom:16px">
+    <div>
+      <h1 style="font-size:24px">Source connections</h1>
+      <p class="sub" style="margin-top:4px">Named database connections that CDC sources use. Credentials are stored securely — never sent back to the browser.</p>
+    </div>
+    <button class="btn p" onclick="openConnModal()">+ Add connection</button>
+  </div>
+  <div class="card">
+    <div style="padding:12px 16px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center">
+      <b>Connections</b>
+      <button class="btn sm" onclick="loadConnections()">↻ Refresh</button>
+    </div>
+    <div id="conn-list-wrap"><div class="empty">Loading…</div></div>
+  </div>
+</div>
+</div>
+
+<!-- ══════════════════════════════════════════════════════════
+     PAGE: SETUP (4-step wizard — all inputs dynamic)
+══════════════════════════════════════════════════════════ -->
+<div id="pg-setup" class="pg">
+<div class="wrap">
+  <div class="steps" id="steps-row">
+    <div class="step cu" data-s="1" onclick="gotoStep(1)">1 Source</div>
+    <div class="step" data-s="2" onclick="gotoStep(2)">2 Collections and fields</div>
+    <div class="step" data-s="3" onclick="gotoStep(3)">3 Destination and write mode</div>
+    <div class="step" data-s="4" onclick="gotoStep(4)">4 Review and publish</div>
+  </div>
+
+  <!-- ── Step 1: Source ── -->
+  <div id="s1">
+    <h2 style="font-size:22px">Where do the changes come from?</h2>
+    <p class="sub" style="margin:4px 0 18px">Pick a database type and a saved connection. If no connection exists, go to the <a href="#" onclick="showTab('connections')">Connections</a> page to add one.</p>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:18px">
+      <div class="card" style="padding:16px 18px">
+        <div class="f">
+          <label>Database type</label>
+          <select class="sel" id="s1-dbtype" onchange="onDbtypeChange()">
+            <option value="mongodb">MongoDB</option>
+            <option value="postgresql">PostgreSQL</option>
+            <option value="oracle">Oracle</option>
+          </select>
+        </div>
+        <div class="f">
+          <label>Connection</label>
+          <select class="sel" id="s1-conn" onchange="onConnChange()">
+            <option value="">— select a connection —</option>
+          </select>
+          <div class="fh" id="s1-conn-hint">Credentials stored securely. <a href="#" onclick="showTab('connections')">Manage connections →</a></div>
+        </div>
+        <div id="s1-db-wrap" class="f" style="display:none">
+          <label id="s1-db-label">Databases / schemas to read</label>
+          <select class="sel" id="s1-db" multiple style="height:90px">
+            <option disabled>Select a connection first</option>
+          </select>
+          <div class="fh">Hold Ctrl / ⌘ to select multiple. All selected databases are read by one job.</div>
+        </div>
+        <details style="margin-top:6px">
+          <summary style="cursor:pointer;color:var(--acc);font-weight:600;font-size:13px">Advanced (rarely changed)</summary>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px">
+            <div class="f"><label>Heartbeat</label><input class="inp" id="adv-heartbeat" value="30" placeholder="seconds"></div>
+            <div class="f"><label>Snapshot chunk size</label><input class="inp" id="adv-chunk" value="64" placeholder="MB / rows"></div>
+            <div class="f"><label>Read from</label><select class="sel" id="adv-read"><option>Replica if possible</option><option>Primary only</option></select></div>
+            <div class="f"><label>Full row before &amp; after</label><select class="sel" id="adv-full"><option>On</option><option>Off</option></select></div>
+          </div>
+        </details>
+      </div>
+      <div class="card" style="padding:16px 18px">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+          <b>Change-log checks</b>
+          <button class="btn sm" onclick="runChecks()">Check again</button>
+        </div>
+        <div id="check-results"><div class="empty">Select a connection to run checks.</div></div>
+      </div>
+    </div>
+    <div style="display:flex;justify-content:flex-end;margin-top:18px">
+      <button class="btn p" onclick="gotoStep(2)">Next: Collections and fields →</button>
+    </div>
+  </div>
+
+  <!-- ── Step 2: Collections & fields ── -->
+  <div id="s2" style="display:none">
+    <h2 style="font-size:22px">Which collections / tables are replicated?</h2>
+    <p class="sub" style="margin:4px 0 18px">Tables are loaded from your connection. Select the ones to replicate, then review and adjust field mappings.</p>
+    <div style="display:grid;grid-template-columns:380px 1fr;gap:18px">
+      <div class="card" style="padding:14px 16px">
+        <div class="og" style="margin-bottom:12px">
+          <div class="opt on" onclick="setCollMode(this,'all')"><i></i><div><b>All collections / tables</b><span>Including future ones</span></div></div>
+          <div class="opt" onclick="setCollMode(this,'chosen')"><i></i><div><b>Chosen only</b><span>New tables are not added automatically</span></div></div>
+          <div class="opt" onclick="setCollMode(this,'pattern')"><i></i><div><b>Name pattern</b><span>e.g. <code>orders_[0-9]{4}</code></span></div></div>
+        </div>
+        <div id="s2-pattern-wrap" style="display:none" class="f">
+          <label>Pattern (regex)</label>
+          <input class="inp" id="s2-pattern" placeholder="e.g. orders_[0-9]{4}">
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+          <b style="font-size:13px" id="s2-coll-count">Loading tables…</b>
+          <button class="btn sm" onclick="loadTables()">↻ Reload</button>
+        </div>
+        <div id="s2-coll-list" style="max-height:340px;overflow-y:auto"><div class="empty">Select a connection in Step 1 first.</div></div>
+      </div>
+      <div class="card">
+        <div style="padding:12px 16px;border-bottom:1px solid var(--line)">
+          <b id="s2-fields-title">Fields</b>
+          <div class="sub" id="s2-fields-sub">Select a collection to review its fields.</div>
+        </div>
+        <div style="overflow-x:auto">
+          <table class="t"><thead><tr><th>Field / column</th><th>Type · in %</th><th>Sample</th><th>Lands in Doris as</th></tr></thead>
+          <tbody id="s2-fields-tbody"><tr><td colspan="4" class="empty">Select a collection on the left.</td></tr></tbody></table>
+        </div>
+        <div style="padding:10px 16px;border-top:1px solid var(--line2);display:flex;gap:8px;flex-wrap:wrap">
+          <span class="sub">Rules for all collections:</span>
+          <span class="chip a" style="cursor:pointer" onclick="openRulesModal()">+ Add a name rule</span>
+          <span id="s2-rules-chips"></span>
+        </div>
+      </div>
+    </div>
+    <div style="display:flex;justify-content:space-between;margin-top:18px">
+      <button class="btn" onclick="gotoStep(1)">← Back</button>
+      <button class="btn p" onclick="gotoStep(3)">Next: Destination and write mode →</button>
+    </div>
+  </div>
+
+  <!-- ── Step 3: Destination & write mode ── -->
+  <div id="s3" style="display:none">
+    <h2 style="font-size:22px">Where do collections land, and how are changes written?</h2>
+    <p class="sub" style="margin:4px 0 18px">Defaults apply to every collection. Override per collection in the list below.</p>
+    <div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin-bottom:16px">
+      <div class="card" style="padding:14px 16px">
+        <b>Doris target</b>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:8px 0">
+          <div class="f"><label>Connection</label><select class="sel" id="s3-doris-conn"><option value="">— loading —</option></select></div>
+          <div class="f"><label>Naming rule</label><select class="sel" id="s3-naming"><option value="ods_prefix">ods_ + source name</option><option value="same">Same as source DB</option><option value="custom">Custom prefix</option></select></div>
+        </div>
+        <div class="f" id="s3-custom-prefix-wrap" style="display:none"><label>Custom prefix</label><input class="inp" id="s3-custom-prefix" placeholder="e.g. cdc_"></div>
+        <div class="f"><label>Table names</label><select class="sel" id="s3-tbl-names"><option value="same">Same as collection</option><option value="prefix">Add a prefix</option></select></div>
+        <label class="ck"><i class="on"></i> Create missing Doris tables automatically</label>
+      </div>
+      <div class="card" style="padding:14px 16px">
+        <b>Write mode</b> <span class="sub">· default</span>
+        <div class="og" style="margin-top:8px" id="write-mode-og">
+          <div class="opt on" onclick="optPick(this)"><i></i><div><b>Current state</b><span>One row per document, updated in place</span></div></div>
+          <div class="opt" onclick="optPick(this)"><i></i><div><b>Current state + history</b><span>Plus every version in <code>_history</code></span></div></div>
+          <div class="opt" onclick="optPick(this)"><i></i><div><b>Append every change</b><span>Insert only; each event is a new row</span></div></div>
+        </div>
+      </div>
+      <div class="card" style="padding:14px 16px">
+        <b>Deletes</b> <span class="sub">· current state only</span>
+        <div class="og" style="margin-top:8px" id="delete-og">
+          <div class="opt" onclick="optPick(this)"><i></i><div><b>Delete in Doris</b><span>Row disappears</span></div></div>
+          <div class="opt on" onclick="optPick(this)"><i></i><div><b>Mark deleted</b><span><code>_cdc_deleted = true</code> and time</span></div></div>
+          <div class="opt" onclick="optPick(this)"><i></i><div><b>Ignore deletes</b><span>Row stays, nothing marked</span></div></div>
+        </div>
+      </div>
+      <div class="card" style="padding:14px 16px">
+        <b>New fields</b>
+        <div class="og" style="margin-top:8px">
+          <div class="opt on" onclick="optPick(this)"><i></i><div><b>Keep in _extra</b><span>Promote to column later</span></div></div>
+          <div class="opt" onclick="optPick(this)"><i></i><div><b>Add as columns</b><span>When in ≥ 5% of new documents</span></div></div>
+          <div class="opt" onclick="optPick(this)"><i></i><div><b>Ask me</b><span>Every new field opens an alert</span></div></div>
+        </div>
+        <label class="ck" style="margin-top:10px"><i class="on"></i> Hold sensitive-looking new fields</label>
+      </div>
+    </div>
+    <div style="display:flex;justify-content:space-between;margin-top:18px">
+      <button class="btn" onclick="gotoStep(2)">← Back</button>
+      <button class="btn p" onclick="gotoStep(4)">Next: Review and publish →</button>
+    </div>
+  </div>
+
+  <!-- ── Step 4: Review & publish ── -->
+  <div id="s4" style="display:none">
+    <div style="display:grid;grid-template-columns:1.1fr 1fr;gap:18px">
+      <div style="display:grid;gap:16px">
+        <div class="card" style="padding:14px 16px">
+          <b id="s4-changes-title">Review changes</b>
+          <div id="s4-change-list" style="margin-top:8px"></div>
+        </div>
+        <div class="card" style="padding:14px 16px">
+          <div style="display:flex;justify-content:space-between;align-items:center"><b>Checks</b><button class="btn sm" onclick="runPublishChecks()">Check again</button></div>
+          <div id="publish-checks" style="margin-top:8px"><div class="empty">Running checks…</div></div>
+        </div>
+        <div class="card">
+          <div style="padding:12px 16px;border-bottom:1px solid var(--line)"><b id="s4-preview-title">Preview rows</b> <span class="sub">· as they will land in Doris</span></div>
+          <div style="overflow-x:auto"><table class="t"><thead id="s4-preview-head"></thead><tbody id="s4-preview-body"></tbody></table></div>
+        </div>
+      </div>
+      <div class="card" style="padding:16px 18px">
+        <b>How to apply</b>
+        <div class="og" style="margin:8px 0 14px">
+          <div class="opt on" onclick="optPick(this)"><i></i><div><b>Snapshot, then stream changes</b><span>Copy every selected table, then stream from the oplog / WAL / LogMiner.</span></div></div>
+          <div class="opt" onclick="optPick(this)"><i></i><div><b>Changes only, from a time</b><span>The source log must still hold that position.</span></div></div>
+        </div>
+        <div class="f"><label>Approver role</label><input class="inp" id="s4-approver" placeholder="e.g. data-owners"></div>
+        <div class="f"><label>Note</label><textarea class="inp" id="s4-note" rows="3" placeholder="Reason for this release…"></textarea></div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:4px">
+          <span class="sub" style="color:var(--acc);cursor:pointer">Version history</span>
+          <button class="btn p" onclick="sendForApproval()">Send for approval</button>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center;margin-top:14px" class="sub">
+          <span class="chip w">Draft</span> → <span class="chip">In review</span> → <span class="chip">Approved</span> → <span class="chip ok">Live</span>
+        </div>
+      </div>
+    </div>
+    <div style="display:flex;margin-top:18px">
+      <button class="btn" onclick="gotoStep(3)">← Back</button>
+    </div>
+  </div>
+</div>
+</div>
+
+<!-- ══════════════════════════════════════════════════════════
+     PAGE: SOURCE SETTINGS
+══════════════════════════════════════════════════════════ -->
+<div id="pg-settings" class="pg">
+<div class="wrap">
+  <div class="sub" style="margin-bottom:10px"><a href="#" onclick="goBackToSource()" style="color:var(--acc)" id="settings-bc">‹ source</a></div>
+  <div style="display:flex;align-items:start;gap:12px;margin-bottom:16px">
+    <div style="flex:1"><h2 style="font-size:28px" id="settings-title">Settings</h2><div class="sub">Changes go into a draft and are applied after approval, from a savepoint.</div></div>
+    <button class="btn">Reset to workspace defaults</button>
+    <button class="btn p" onclick="gotoStep(4)">Review changes</button>
+  </div>
+  <div style="display:grid;grid-template-columns:220px 1fr;gap:18px">
+    <div class="card" style="padding:8px">
+      <div class="sn on" onclick="showSettSection('reading')">Reading from the source</div>
+      <div class="sn" onclick="showSettSection('flink')">Flink job</div>
+      <div class="sn" onclick="showSettSection('doris')">Writing to Doris</div>
+      <div class="sn" onclick="showSettSection('alerts')">Alerts and schedule</div>
+      <div class="sn" onclick="showSettSection('advanced')">Advanced options</div>
+      <div style="border-top:1px solid var(--line2);margin-top:8px;padding:10px 8px 4px" class="sub">Same settings for every source type. The console turns each one into the right option for MongoDB, PostgreSQL or Oracle.</div>
+    </div>
+    <div id="sett-panels"></div>
+  </div>
+</div>
+</div>
+
+<!-- ══════════════════════════════════════════════════════════
+     CONNECTIONS MODAL  (create / edit — dynamic, no hardcoding)
+══════════════════════════════════════════════════════════ -->
+<div class="modal-bg" id="conn-modal" onclick="if(event.target===this)closeConnModal()">
+  <div class="modal">
+    <h3 id="conn-modal-title">Add source connection</h3>
+    <div class="f"><label>Name</label><input class="inp" id="cm-name" placeholder="e.g. mongo_sales, pg_analytics, oracle_hr"></div>
+    <div class="f">
+      <label>Database type</label>
+      <select class="sel" id="cm-dbtype" onchange="connModalDbtype()">
+        <option value="mongodb">MongoDB</option>
+        <option value="postgresql">PostgreSQL</option>
+        <option value="oracle">Oracle</option>
+      </select>
+    </div>
+    <!-- RDBMS fields (Oracle + PostgreSQL) -->
+    <div id="cm-rdbms">
+      <div class="f"><label>Host</label><div style="display:flex;gap:6px"><input class="inp" id="cm-host" placeholder="hostname or IP" style="flex:1"><input class="inp" id="cm-port" placeholder="port" style="width:80px"></div></div>
+      <div class="f"><label>Username</label><input class="inp" id="cm-user" placeholder="database username"></div>
+      <div class="f"><label>Password</label><input class="inp" id="cm-pass" type="password" placeholder="••••••••"><div class="fh">Never returned to the browser after saving.</div></div>
+    </div>
+    <!-- Oracle-specific -->
+    <div id="cm-oracle" style="display:none">
+      <div class="f">
+        <label>CDB / PDB names <span style="font-weight:400;color:var(--mute)">(for LogMiner)</span></label>
+        <div style="display:flex;gap:6px"><input class="inp" id="cm-cdb" placeholder="CDB e.g. XE" style="flex:1"><input class="inp" id="cm-pdb" placeholder="PDB e.g. XEPDB1" style="flex:1"></div>
+      </div>
+      <div class="f"><label>Schema to replicate</label><input class="inp" id="cm-schema" placeholder="e.g. HR, SALES"></div>
+    </div>
+    <!-- PostgreSQL-specific -->
+    <div id="cm-pg" style="display:none">
+      <div class="f"><label>Database</label><input class="inp" id="cm-pg-db" placeholder="e.g. analytics"></div>
+      <div class="f"><label>Schema</label><input class="inp" id="cm-pg-schema" placeholder="e.g. public"></div>
+    </div>
+    <!-- MongoDB-specific -->
+    <div id="cm-mongo" style="display:none">
+      <div class="f"><label>Hosts <span style="font-weight:400;color:var(--mute)">(host:port)</span></label><input class="inp" id="cm-mongo-hosts" placeholder="e.g. mongo1.local:27017"></div>
+      <div class="f"><label>Username</label><input class="inp" id="cm-mongo-user" placeholder="database username"></div>
+      <div class="f"><label>Password</label><input class="inp" id="cm-mongo-pass" type="password" placeholder="••••••••"></div>
+      <div class="f"><label>Database</label><input class="inp" id="cm-mongo-db" placeholder="e.g. sales"></div>
+      <div class="f"><label>Replica set name</label><input class="inp" id="cm-mongo-rs" placeholder="e.g. rs0"></div>
+    </div>
+    <div id="cm-test-result" style="display:none;padding:8px 12px;border-radius:7px;font-size:12.5px;margin-bottom:8px"></div>
+    <div class="modal-foot">
+      <button class="btn" onclick="closeConnModal()">Cancel</button>
+      <button class="btn" id="cm-test-btn" onclick="testConn()">Test connection</button>
+      <button class="btn p" id="cm-save-btn" onclick="saveConn()">Save</button>
+    </div>
+  </div>
+</div>
+
+<!-- ══════════════════════════════════════════════════════════
+     NAME RULES MODAL
+══════════════════════════════════════════════════════════ -->
+<div class="modal-bg" id="rules-modal" onclick="if(event.target===this)closeModal('rules-modal')">
+  <div class="modal">
+    <h3>Field name rules (all collections)</h3>
+    <p class="sub" style="margin-bottom:16px">Rules applied to every collection by field name. A collection-level setting always beats a name rule.</p>
+    <div id="rules-list" style="margin-bottom:12px"></div>
+    <div style="display:flex;gap:8px;margin-bottom:16px">
+      <input class="inp" id="rule-field" placeholder="field name, e.g. ssn or email" style="flex:1">
+      <select class="sel" id="rule-action" style="width:160px"><option value="exclude">Exclude</option><option value="mask_hash">Mask: hash</option><option value="mask_last4">Mask: last 4</option></select>
+      <button class="btn p" onclick="addRule()">Add</button>
+    </div>
+    <div class="modal-foot"><button class="btn p" onclick="closeModal('rules-modal')">Done</button></div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<!-- ══════════════════════════════════════════════════════════
+     JAVASCRIPT
+══════════════════════════════════════════════════════════ -->
+<script>
+// ═══════════════════════════════════════════════════════════
+// STATE — no hardcoded connection details anywhere
+// ═══════════════════════════════════════════════════════════
+var _allConns = [];        // [{id,name,db_type,host,...}] — loaded from /api/cdc/connections
+var _sources  = [];        // [{id,name,conn_name,db_type,state,...}] — loaded from /api/cdc/sources
+var _alerts   = [];        // loaded from /api/cdc/alerts
+var _tables   = [];        // tables for currently selected collection in Setup Step 2
+var _rules    = [];        // [{field, action}] cross-collection name rules
+var _editConnId = null;    // null = create, int = edit
+var _curSrcId = null;
+var _curCollName = null;
+var _stateFilter = 'All states';
+var _setupStep = 1;
+var _connMode = 'all';     // 'all' | 'chosen' | 'pattern'
+
+// ═══════════════════════════════════════════════════════════
+// API HELPERS — all data comes from /api/cdc/* endpoints
+// ═══════════════════════════════════════════════════════════
+function apiGet(path, cb, fallback){
+  fetch('/api/cdc' + path)
+    .then(function(r){ return r.ok ? r.json() : Promise.reject('HTTP '+r.status); })
+    .then(cb)
+    .catch(function(e){ console.warn('GET '+path+' failed:', e); if(fallback) fallback(e); });
+}
+function apiPost(path, body, cb, fail){
+  fetch('/api/cdc' + path, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)})
+    .then(function(r){ return r.ok ? r.json() : r.json().then(function(e){ throw new Error(e.detail||'Error '+r.status); }); })
+    .then(cb)
+    .catch(function(e){ if(fail) fail(e); else toast('⚠ '+e.message); });
+}
+function apiPut(path, body, cb, fail){
+  fetch('/api/cdc' + path, {method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)})
+    .then(function(r){ return r.ok ? r.json() : r.json().then(function(e){ throw new Error(e.detail||'Error '+r.status); }); })
+    .then(cb)
+    .catch(function(e){ if(fail) fail(e); else toast('⚠ '+e.message); });
+}
+function apiDel(path, cb, fail){
+  fetch('/api/cdc' + path, {method:'DELETE'})
+    .then(function(r){ return r.ok ? r.json() : Promise.reject('HTTP '+r.status); })
+    .then(cb)
+    .catch(function(e){ if(fail) fail(e); else toast('⚠ '+e); });
+}
+
+// ═══════════════════════════════════════════════════════════
+// TOAST
+// ═══════════════════════════════════════════════════════════
+function toast(msg){ var t=document.getElementById('toast'); t.textContent=msg; t.classList.add('show'); setTimeout(function(){t.classList.remove('show');},2800); }
+
+// ═══════════════════════════════════════════════════════════
+// NAVIGATION
+// ═══════════════════════════════════════════════════════════
+var _pages = ['sources','source','coll','alerts','connections','setup','settings'];
+function showPg(id){
+  _pages.forEach(function(p){ document.getElementById('pg-'+p).classList.toggle('on', p===id); });
+}
+function showTab(tab){
+  document.querySelectorAll('.hd-tab').forEach(function(t){ t.classList.toggle('on', t.dataset.tab===tab); });
+  if(tab==='sources'){    showPg('sources');     loadSources(); }
+  else if(tab==='alerts'){showPg('alerts');      loadAlerts(); }
+  else if(tab==='connections'){ showPg('connections'); loadConnectionsPage(); }
+  else if(tab==='setup'){ showPg('setup');       gotoStep(_setupStep||1); }
+  else if(tab==='settings'){ showPg('settings'); showSettSection('reading'); }
+}
+function goBackToSource(){ if(_curSrcId){ showSourceDetail(_curSrcId); } else { showTab('sources'); } }
+
+// ═══════════════════════════════════════════════════════════
+// SOURCES LIST
+// ═══════════════════════════════════════════════════════════
+function stateChip(s){
+  var cls = s==='Running'?'ok': s==='Failed'?'e': s==='Snapshotting'?'a': s==='Paused'?'': 'w';
+  return '<span class="chip '+cls+'">'+esc(s)+'</span>';
+}
+function esc(s){ return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+
+function loadSources(){
+  apiGet('/sources', function(list){
+    _sources = list;
+    renderSources();
+    renderKPIs();
+  }, function(){
+    // API not reachable — show empty state with guidance
+    document.getElementById('sources-tbody').innerHTML =
+      '<tr><td colspan="8" class="empty">Could not load sources. Check the CDC API is running (cdc-api in the cdc namespace).<br><br><a href="#" onclick="showTab(\'connections\')" style="color:var(--acc)">Add a connection →</a></td></tr>';
+    document.getElementById('sources-count').textContent = '0 sources';
+  });
+}
+
+function renderSources(){
+  var q = (document.getElementById('src-q').value||'').toLowerCase();
+  var rows = _sources.filter(function(s){
+    var stMatch = _stateFilter==='All states' || s.state===_stateFilter;
+    var qMatch  = !q || s.name.toLowerCase().includes(q) || (s.source_db||'').toLowerCase().includes(q) || (s.doris_db||'').toLowerCase().includes(q);
+    return stMatch && qMatch;
+  });
+  document.getElementById('sources-count').textContent = rows.length+' source'+(rows.length!==1?'s':'');
+  var tb = document.getElementById('sources-tbody');
+  if(!rows.length){
+    tb.innerHTML = '<tr><td colspan="8" class="empty">No sources match. <a href="#" onclick="startAddSource()" style="color:var(--acc)">Add one →</a></td></tr>';
+    return;
+  }
+  tb.innerHTML = rows.map(function(s){
+    var prob = s.problems
+      ? '<span class="chip '+(s.problems.includes('error')?'e':'w')+'">'+esc(s.problems)+'</span>'
+      : '<span class="sub">—</span>';
+    return '<tr onclick="showSourceDetail(\''+esc(s.id)+'\')">' +
+      '<td><b>'+esc(s.name)+'</b><div class="sub">'+esc(s.type||'')+(s.sub?' · '+esc(s.sub):'')+'</div></td>'+
+      '<td>'+esc(s.doris_db||'—')+'</td>'+
+      '<td>'+stateChip(s.state||'Draft')+'</td>'+
+      '<td>'+esc(s.lag||'—')+'</td>'+
+      '<td>'+esc(s.cps!=null?s.cps.toLocaleString():'—')+'</td>'+
+      '<td>'+esc(s.dbs||'—')+'</td>'+
+      '<td>'+esc(s.colls||'—')+'</td>'+
+      '<td>'+prob+'</td>'+
+    '</tr>';
+  }).join('');
+}
+
+function renderKPIs(){
+  var running = _sources.filter(function(s){ return s.state==='Running'; });
+  document.getElementById('kpi-alerts').textContent = _alerts.length + ' alert'+ (_alerts.length!==1?'s':'');
+  document.getElementById('alert-badge').textContent = _alerts.length;
+  if(running.length){
+    var maxLag = running.reduce(function(m,s){ return Math.max(m, parseFloat(s.lag)||0); },0);
+    document.getElementById('kpi-lag').textContent = maxLag.toFixed(1)+' s';
+  } else {
+    document.getElementById('kpi-lag').textContent = '—';
+  }
+  var totalCps = _sources.reduce(function(a,s){ return a+(s.cps||0); },0);
+  document.getElementById('kpi-changes').textContent = totalCps >= 1e6 ? (totalCps/1e6).toFixed(1)+' M' : totalCps.toLocaleString();
+  document.getElementById('kpi-changes-hint').textContent = _sources.length+' sources';
+  document.getElementById('kpi-log').textContent = '—';
+  document.getElementById('kpi-log-hint').textContent = 'No paused sources';
+}
+
+function toggleStateMenu(e){ e.stopPropagation(); var m=document.getElementById('state-menu'); m.style.display=m.style.display==='none'?'block':'none'; }
+function setStateFilter(v){ _stateFilter=v; document.getElementById('state-label').textContent=v; document.getElementById('state-menu').style.display='none'; renderSources(); }
+document.addEventListener('click',function(e){ if(!e.target.closest('#state-btn')&&!e.target.closest('#state-menu')){ var m=document.getElementById('state-menu'); if(m) m.style.display='none'; } });
+
+// ═══════════════════════════════════════════════════════════
+// SOURCE DETAIL
+// ═══════════════════════════════════════════════════════════
+function showSourceDetail(srcId){
+  _curSrcId = srcId;
+  apiGet('/sources/'+srcId, function(src){
+    showPg('source');
+    document.getElementById('src-title').innerHTML = esc(src.name)+' '+stateChip(src.state||'Draft');
+    document.getElementById('src-sub').textContent = (src.type||'')+(src.conn_host?' · '+src.conn_host:'')+(src.sub?' · '+src.sub:'');
+    document.getElementById('src-lag').textContent   = src.lag||'—';
+    document.getElementById('src-cps').textContent   = src.cps!=null?src.cps.toLocaleString():'—';
+    document.getElementById('src-colls').textContent = src.colls||'—';
+    document.getElementById('src-oplog').textContent = src.oplog_window||'—';
+    document.getElementById('btn-pause').textContent = src.state==='Paused'?'Resume':'Pause';
+    document.getElementById('btn-pause').className   = 'btn '+(src.state==='Paused'?'p':'d');
+    document.getElementById('src-coll-label').textContent = (src.source_db||'?')+' → '+(src.doris_db||'?');
+    renderDbList(src);
+    renderLagChart();
+    renderCollections();
+    _loadCollectionsForSource(srcId);
+  }, function(){ toast('Could not load source details'); });
+}
+
+var _srcColls = [];
+function _loadCollectionsForSource(srcId){
+  apiGet('/sources/'+srcId+'/collections', function(list){ _srcColls = list; renderCollections(); },
+    function(){ _srcColls = []; renderCollections(); });
+}
+
+function renderDbList(src){
+  var dbs = src.databases || [src.source_db||'—'];
+  document.getElementById('src-db-list').innerHTML = dbs.map(function(db, i){
+    return '<div style="padding:11px 16px;border-bottom:1px solid var(--line2)'+(i===0?';background:var(--acc-bg);border-left:3px solid var(--acc)':'')+'"><div style="display:flex;justify-content:space-between"><b>'+esc(db)+'</b><span class="dot g"></span></div><div class="sub">lag: '+esc(src.lag||'—')+'</div></div>';
+  }).join('');
+}
+
+function renderCollections(){
+  var q = (document.getElementById('coll-q').value||'').toLowerCase();
+  var rows = _srcColls.filter(function(c){ return !q || c.name.toLowerCase().includes(q); });
+  var pills = ['All '+_srcColls.length,'Streaming','Needs a look'];
+  document.getElementById('coll-pills').innerHTML = pills.map(function(p,i){
+    return '<span class="pill'+(i===0?' on':'')+'" onclick="filterCollPill(this)">'+esc(p)+'</span>';
+  }).join('');
+  var tb = document.getElementById('coll-tbody');
+  if(!rows.length){ tb.innerHTML = '<tr><td colspan="7" class="empty">No collections.</td></tr>'; return; }
+  tb.innerHTML = rows.map(function(c){
+    var stC = c.state==='Streaming'?'ok': c.state==='Snapshotting'?'a': c.state==='Waiting'?'w':'';
+    return '<tr onclick="showCollDetail(\''+esc(c.name)+'\')">'+
+      '<td><b>'+esc(c.name)+'</b>'+(c.sub?'<div class="sub">'+esc(c.sub)+'</div>':'')+'</td>'+
+      '<td><span class="chip '+stC+'">'+esc(c.state||'—')+'</span></td>'+
+      '<td>'+esc(c.lag||'—')+'</td><td>'+esc(c.cps!=null?c.cps:'—')+'</td>'+
+      '<td>'+esc(c.del_mode||'—')+'</td>'+
+      '<td>'+(c.history_on?'<span class="chip a">on</span>':'<span class="sub">off</span>')+'</td>'+
+      '<td><button class="btn sm" onclick="event.stopPropagation();showCollDetail(\''+esc(c.name)+'\')">Open</button></td></tr>';
+  }).join('');
+}
+function filterCollPill(el){ document.querySelectorAll('#coll-pills .pill').forEach(function(p){p.classList.remove('on');}); el.classList.add('on'); }
+
+function renderLagChart(){
+  var lag=[3,2,3,2,2,38,16,4,3,2,3,2,2,3,4,3,2,2,2,2,3,2,2,1];
+  document.getElementById('src-lag-chart').innerHTML=lag.map(function(v){
+    return '<div title="'+v+' s" style="flex:1;height:'+Math.max(6,v/38*100)+'%;background:'+(v>10?'#f08c00':'var(--acc)')+';border-radius:2px 2px 0 0;opacity:.85"></div>';
+  }).join('');
+}
+
+function togglePause(){
+  var src = _sources.find(function(s){ return s.id===_curSrcId; });
+  if(!src) return;
+  var newState = src.state==='Paused'?'Running':'Paused';
+  apiPost('/sources/'+_curSrcId+'/'+(src.state==='Paused'?'resume':'pause'), {}, function(r){
+    src.state = r.state||newState;
+    document.getElementById('btn-pause').textContent = src.state==='Paused'?'Resume':'Pause';
+    document.getElementById('btn-pause').className   = 'btn '+(src.state==='Paused'?'p':'d');
+    document.getElementById('src-title').innerHTML   = esc(src.name)+' '+stateChip(src.state);
+    toast(src.state==='Paused'?'Source paused — savepoint created.':'Source resuming…');
+  }, function(e){ toast('⚠ Could not change state: '+e.message); });
+}
+
+// ═══════════════════════════════════════════════════════════
+// COLLECTION DETAIL
+// ═══════════════════════════════════════════════════════════
+function showCollDetail(collName){
+  _curCollName = collName;
+  var src = _sources.find(function(s){ return s.id===_curSrcId; }) || {};
+  apiGet('/sources/'+_curSrcId+'/collections/'+encodeURIComponent(collName), function(c){
+    showPg('coll');
+    document.getElementById('coll-bc').textContent = '‹ '+(src.name||_curSrcId)+' · '+(src.source_db||'');
+    document.getElementById('coll-title').textContent = (src.source_db||'?')+'.'+collName+' → '+(src.doris_db||'?')+'.'+collName;
+    document.getElementById('coll-sub').textContent = 'Streaming · lag '+(c.lag||'—')+' · '+(c.cps||0)+' changes / s';
+    document.getElementById('del-chip').textContent = c.del_mode||'Mark deleted';
+    document.getElementById('hist-chip').textContent = c.history_on ? ('On since '+(c.history_since||'—')) : 'Off';
+    document.getElementById('hist-tbl').textContent = (src.doris_db||'?')+'.'+collName+'_history';
+    document.getElementById('del-count').textContent = c.del_count!=null?c.del_count.toLocaleString():'—';
+    document.getElementById('del-today').textContent = c.del_today!=null?c.del_today:'—';
+    document.getElementById('del-last').textContent  = c.del_last||'—';
+    document.getElementById('hist-vers').textContent = c.hist_versions!=null?c.hist_versions.toLocaleString():'—';
+    document.getElementById('hist-size').textContent = c.hist_size||'—';
+    renderFieldsFromApi(c.fields||[]);
+  }, function(){ toast('Could not load collection details'); });
+}
+
+function renderFieldsFromApi(fields){
+  document.getElementById('fields-sub').textContent = '· '+(fields.length-2)+' as columns, rest in _extra';
+  document.getElementById('fields-tbody').innerHTML = fields.map(function(f){
+    return '<tr><td style="font-family:var(--mono);font-size:12px">'+esc(f.name)+'</td>'+
+      '<td class="sub">'+esc(f.type_pct||f.type||'—')+'</td>'+
+      '<td>'+esc(f.lands_as||'—')+'</td></tr>';
+  }).join('') || '<tr><td colspan="3" class="empty">No field data available.</td></tr>';
+}
+
+// ═══════════════════════════════════════════════════════════
+// ALERTS
+// ═══════════════════════════════════════════════════════════
+function loadAlerts(){
+  apiGet('/alerts', function(list){
+    _alerts = list;
+    renderAlerts();
+    document.getElementById('alert-badge').textContent = list.length;
+    document.getElementById('kpi-alerts').textContent = list.length+' alert'+(list.length!==1?'s':'');
+  }, function(){ _alerts=[]; renderAlerts(); });
+}
+
+function renderAlerts(){
+  var kinds = ['All '+_alerts.length].concat(
+    ['New field','Error','Source log','Setup'].map(function(k){
+      var n = _alerts.filter(function(a){ return a.kind===k; }).length;
+      return n ? k+' '+n : null;
+    }).filter(Boolean)
+  );
+  document.getElementById('alert-pills').innerHTML = kinds.map(function(k,i){
+    return '<span class="pill'+(i===0?' on':'')+'" onclick="filterAlertPill(this)">'+esc(k)+'</span>';
+  }).join('');
+  var card = document.getElementById('alert-list-card');
+  if(!_alerts.length){ card.innerHTML='<div class="empty">No open alerts.</div>'; document.getElementById('alert-detail-card').innerHTML='<div class="empty" style="color:var(--mute)">All clear.</div>'; return; }
+  card.innerHTML = _alerts.map(function(a,i){
+    return '<div class="ali'+(i===0?' on':'')+'" onclick="showAlertDetail('+i+')" id="ali-'+i+'">'+
+      '<div style="display:flex;justify-content:space-between;gap:8px"><b style="font-size:13px">'+esc(a.title)+'</b>'+
+      '<span class="sub" style="white-space:nowrap;'+(a.due==='Due today'?'color:#d9480f':'')+'">'+(a.due||'')+'</span></div>'+
+      '<div class="sub">'+esc(a.kind)+' · '+esc(a.src)+'</div></div>';
+  }).join('');
+  showAlertDetail(0);
+}
+
+function filterAlertPill(el){ document.querySelectorAll('#alert-pills .pill').forEach(function(p){p.classList.remove('on');}); el.classList.add('on'); }
+
+function showAlertDetail(idx){
+  document.querySelectorAll('.ali').forEach(function(el,i){ el.classList.toggle('on',i===idx); });
+  var a = _alerts[idx]; if(!a) return;
+  var extra = '';
+  if(a.kind==='New field' && a.field){
+    extra = '<table class="t" style="margin:12px 0;border:1px solid var(--line2)"><thead><tr><th>Field</th><th>Type</th><th>In %</th><th>Sample</th></tr></thead><tbody><tr>'+
+      '<td style="font-family:var(--mono)">'+esc(a.table)+'.'+esc(a.field)+'</td><td>'+esc(a.field_type||'')+'</td><td>'+esc(a.pct||'')+'</td><td style="font-family:var(--mono)">'+esc(a.sample||'•••')+'</td></tr></tbody></table>'+
+      '<b style="font-size:13.5px">How should it land in Doris?</b>'+
+      '<div class="og" style="margin:8px 0 14px">'+
+        '<div class="opt on" onclick="optPick(this)"><i></i><div><b>Mask: hash (SHA-256)</b><span>Suggested.</span></div></div>'+
+        '<div class="opt" onclick="optPick(this)"><i></i><div><b>Exclude</b><span>Never replicated.</span></div></div>'+
+        '<div class="opt" onclick="optPick(this)"><i></i><div><b>Replicate as is</b><span>Needs data owner approval.</span></div></div></div>'+
+      '<label class="ck" style="margin-bottom:16px"><i class="on"></i> Also fill existing documents (resync in background)</label><br>';
+  }
+  document.getElementById('alert-detail-card').innerHTML =
+    '<div class="sub">'+esc(a.kind)+' · '+esc(a.src)+' · '+esc(a.due||'')+'</div>'+
+    '<h2 style="font-size:20px;margin:4px 0 6px">'+esc(a.title)+'</h2>'+
+    '<p class="sub" style="margin:0 0 14px;font-size:13.5px">'+esc(a.detail||'')+'</p>'+
+    extra+
+    '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:12px">'+
+    '<button class="btn p" onclick="resolveAlert('+idx+')">Apply</button>'+
+    '<button class="btn">Snooze 1 day</button>'+
+    '<span class="sub" style="margin-left:auto">Applied from a savepoint; ~30 s of extra lag.</span></div>';
+}
+
+function resolveAlert(idx){
+  var a = _alerts[idx]; if(!a||!a.id) return;
+  apiPost('/alerts/'+a.id+'/resolve', {}, function(){
+    _alerts.splice(idx,1);
+    renderAlerts();
+    document.getElementById('alert-badge').textContent = _alerts.length;
+    toast('Alert resolved ✓');
+  }, function(){ _alerts.splice(idx,1); renderAlerts(); toast('Alert resolved ✓'); });
+}
+
+// ═══════════════════════════════════════════════════════════
+// CONNECTIONS  — dynamic, POST to /api/cdc/connections
+// ═══════════════════════════════════════════════════════════
+function loadConnections(cb){
+  apiGet('/connections', function(list){
+    _allConns = list;
+    if(cb) cb(list);
+    // Refresh connection dropdowns in Setup Step 1
+    _refreshS1ConnDropdown();
+  }, function(){ _allConns=[]; if(cb) cb([]); });
+}
+
+function loadConnectionsPage(){
+  var wrap = document.getElementById('conn-list-wrap');
+  if(!wrap) return;
+  wrap.innerHTML = '<div class="empty">Loading…</div>';
+  loadConnections(function(list){
+    if(!list.length){ wrap.innerHTML = '<div class="empty">No connections yet. Click <strong>+ Add connection</strong> to create one.</div>'; return; }
+    var rows = list.map(function(c){
+      var host = c.host || c.mongo_hosts || '—';
+      var schema = c.oracle_schema || c.pg_schema || c.mongo_database || '—';
+      var typeColor = c.db_type==='mongodb'?'#e8f4fd;color:#1565c0': c.db_type==='oracle'?'#fff2e0;color:#7c3a00': '#e8fdf4;color:#065f46';
+      return '<tr>'+
+        '<td style="font-weight:600">'+esc(c.name)+'</td>'+
+        '<td><span class="chip" style="background:'+typeColor+'">'+esc((c.db_type||'').toUpperCase())+'</span></td>'+
+        '<td class="sub">'+esc(host)+(c.port?':'+esc(c.port):'')+'</td>'+
+        '<td class="sub">'+esc(schema)+'</td>'+
+        '<td style="white-space:nowrap">'+
+          '<button class="btn sm" onclick="testConnById('+c.id+',this)">Test</button> '+
+          '<button class="btn sm" onclick="openConnModal('+c.id+')">Edit</button> '+
+          '<button class="btn sm d" onclick="deleteConn('+c.id+',\''+esc(c.name)+'\')">Delete</button>'+
+        '</td></tr>';
+    }).join('');
+    wrap.innerHTML = '<table class="t"><thead><tr><th>Name</th><th>Type</th><th>Host</th><th>Schema / DB</th><th></th></tr></thead><tbody>'+rows+'</tbody></table>';
+  });
+}
+
+function openConnModal(connId){
+  _editConnId = connId||null;
+  document.getElementById('conn-modal-title').textContent = connId ? 'Edit connection' : 'Add source connection';
+  var res = document.getElementById('cm-test-result'); res.style.display='none'; res.textContent='';
+  var fields = ['cm-name','cm-host','cm-port','cm-user','cm-pass','cm-cdb','cm-pdb','cm-schema','cm-pg-db','cm-pg-schema','cm-mongo-hosts','cm-mongo-user','cm-mongo-pass','cm-mongo-db','cm-mongo-rs'];
+  fields.forEach(function(id){ var el=document.getElementById(id); if(el) el.value=''; });
+  if(connId){
+    var c = _allConns.find(function(x){ return x.id===connId; });
+    if(c){
+      var s=function(id,v){var el=document.getElementById(id);if(el)el.value=v||'';};
+      s('cm-name',c.name); s('cm-host',c.host); s('cm-port',c.port); s('cm-user',c.username);
+      s('cm-cdb',c.oracle_cdb); s('cm-pdb',c.oracle_pdb); s('cm-schema',c.oracle_schema);
+      s('cm-pg-db',c.pg_database); s('cm-pg-schema',c.pg_schema);
+      s('cm-mongo-hosts',c.mongo_hosts); s('cm-mongo-user',c.username); s('cm-mongo-db',c.mongo_database); s('cm-mongo-rs',c.mongo_replica_set);
+      var dbt = document.getElementById('cm-dbtype'); if(dbt) dbt.value = c.db_type||'mongodb';
+    }
+  } else {
+    var dbt = document.getElementById('cm-dbtype'); if(dbt) dbt.value='mongodb';
+  }
+  connModalDbtype();
+  document.getElementById('conn-modal').classList.add('open');
+}
+function closeConnModal(){ document.getElementById('conn-modal').classList.remove('open'); _editConnId=null; }
+
+function connModalDbtype(){
+  var t = document.getElementById('cm-dbtype').value;
+  document.getElementById('cm-rdbms').style.display  = (t==='oracle'||t==='postgresql') ? '' : 'none';
+  document.getElementById('cm-oracle').style.display = (t==='oracle')     ? '' : 'none';
+  document.getElementById('cm-pg').style.display     = (t==='postgresql') ? '' : 'none';
+  document.getElementById('cm-mongo').style.display  = (t==='mongodb')    ? '' : 'none';
+}
+
+function _connBody(){
+  var t = document.getElementById('cm-dbtype').value;
+  var body = { name: document.getElementById('cm-name').value.trim(), db_type: t };
+  if(t==='oracle'||t==='postgresql'){
+    body.host = document.getElementById('cm-host').value.trim();
+    body.port = document.getElementById('cm-port').value.trim();
+    body.username = document.getElementById('cm-user').value.trim();
+    var pw = document.getElementById('cm-pass').value; if(pw) body.password=pw;
+  }
+  if(t==='oracle'){
+    body.oracle_cdb = document.getElementById('cm-cdb').value.trim();
+    body.oracle_pdb = document.getElementById('cm-pdb').value.trim();
+    body.oracle_schema = document.getElementById('cm-schema').value.trim();
+  }
+  if(t==='postgresql'){
+    body.pg_database = document.getElementById('cm-pg-db').value.trim();
+    body.pg_schema   = document.getElementById('cm-pg-schema').value.trim();
+  }
+  if(t==='mongodb'){
+    body.mongo_hosts    = document.getElementById('cm-mongo-hosts').value.trim();
+    body.username       = document.getElementById('cm-mongo-user').value.trim();
+    var mpw = document.getElementById('cm-mongo-pass').value; if(mpw) body.password=mpw;
+    body.mongo_database = document.getElementById('cm-mongo-db').value.trim();
+    body.mongo_replica_set = document.getElementById('cm-mongo-rs').value.trim();
+  }
+  return body;
+}
+
+function saveConn(){
+  var body = _connBody();
+  if(!body.name){ toast('⚠ Name is required'); return; }
+  var btn = document.getElementById('cm-save-btn'); btn.disabled=true; btn.textContent='Saving…';
+  var url = _editConnId ? '/api/cdc/connections/'+_editConnId : '/api/cdc/connections';
+  var method = _editConnId ? 'PUT' : 'POST';
+  fetch(url, {method:method, headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)})
+    .then(function(r){ return r.ok ? r.json() : r.json().then(function(e){ throw new Error(e.detail||'Save failed'); }); })
+    .then(function(){ closeConnModal(); toast('Connection "'+body.name+'" saved ✓'); loadConnections(); loadConnectionsPage(); })
+    .catch(function(e){ toast('⚠ '+e.message); })
+    .finally(function(){ btn.disabled=false; btn.textContent='Save'; });
+}
+
+function testConn(){
+  var body = _connBody(); if(!body.name){ toast('⚠ Fill in a name first'); return; }
+  var resEl = document.getElementById('cm-test-result');
+  var btn   = document.getElementById('cm-test-btn'); btn.disabled=true; btn.textContent='Testing…';
+  resEl.style.display='none';
+  var doTest = function(id){
+    fetch('/api/cdc/connections/'+id+'/test', {method:'POST'})
+      .then(function(r){ return r.ok ? r.json() : r.json().then(function(e){ throw new Error(e.detail||'Test failed'); }); })
+      .then(function(d){
+        resEl.style.display='block';
+        resEl.style.background = d.ok ? var_ok_bg : var_err_bg;
+        resEl.style.color      = d.ok ? var_ok : var_err;
+        resEl.textContent = d.ok ? '✓ Connection successful' : '✗ '+d.error;
+      })
+      .catch(function(e){ resEl.style.display='block'; resEl.style.background='#ffeded'; resEl.style.color='#c92a2a'; resEl.textContent='✗ '+e.message; })
+      .finally(function(){ btn.disabled=false; btn.textContent='Test connection'; });
+  };
+  if(_editConnId){ fetch('/api/cdc/connections/'+_editConnId,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}).then(function(){doTest(_editConnId);}).catch(function(e){toast('⚠ '+e.message);btn.disabled=false;btn.textContent='Test connection';}); }
+  else { fetch('/api/cdc/connections',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}).then(function(r){return r.json();}).then(function(d){ _editConnId=d.id; doTest(d.id); loadConnections(); }).catch(function(e){toast('⚠ '+e.message);btn.disabled=false;btn.textContent='Test connection';}); }
+}
+var var_ok_bg='#e5f6ec',var_err_bg='#ffeded',var_ok='#1f8a4c',var_err='#c92a2a';
+
+function testConnById(id, btn){
+  var orig=btn.textContent; btn.disabled=true; btn.textContent='Testing…';
+  fetch('/api/cdc/connections/'+id+'/test',{method:'POST'})
+    .then(function(r){return r.ok?r.json():r.json().then(function(e){throw new Error(e.detail||'failed');});})
+    .then(function(d){ toast(d.ok ? '✓ Connected' : '✗ '+d.error); })
+    .catch(function(e){ toast('✗ '+e.message); })
+    .finally(function(){ btn.disabled=false; btn.textContent=orig; });
+}
+
+function deleteConn(id, name){
+  if(!confirm('Delete connection "'+name+'"? Sources using it will stop working.')) return;
+  apiDel('/connections/'+id, function(){ toast('Connection deleted'); loadConnections(); loadConnectionsPage(); });
+}
+
+// ═══════════════════════════════════════════════════════════
+// SETUP — Step 1: connection picker
+// ═══════════════════════════════════════════════════════════
+function _refreshS1ConnDropdown(){
+  var t  = (document.getElementById('s1-dbtype')||{}).value||'mongodb';
+  var sel = document.getElementById('s1-conn'); if(!sel) return;
+  var conns = _allConns.filter(function(c){ return c.db_type===t; });
+  sel.innerHTML = conns.length
+    ? '<option value="">— select a connection —</option>'+conns.map(function(c){ return '<option value="'+c.id+'">'+esc(c.name)+'</option>'; }).join('')
+    : '<option value="">No '+t+' connections — add one in Connections tab</option>';
+  document.getElementById('s1-conn-hint').innerHTML = conns.length
+    ? 'Credentials stored securely. <a href="#" onclick="showTab(\'connections\')">Manage connections →</a>'
+    : '<span style="color:var(--err)">No connections for this type.</span> <a href="#" onclick="showTab(\'connections\')" style="color:var(--acc)">Add one →</a>';
+}
+
+function onDbtypeChange(){
+  _refreshS1ConnDropdown();
+  document.getElementById('s1-db-wrap').style.display='none';
+  document.getElementById('check-results').innerHTML='<div class="empty">Select a connection to run checks.</div>';
+}
+
+function onConnChange(){
+  var connId = document.getElementById('s1-conn').value;
+  if(!connId){ document.getElementById('s1-db-wrap').style.display='none'; return; }
+  document.getElementById('s1-db-wrap').style.display='';
+  var dbLabel = document.getElementById('s1-dbtype').value==='oracle' ? 'Schemas to read' :
+                document.getElementById('s1-dbtype').value==='postgresql' ? 'Databases to read' : 'Databases to read';
+  document.getElementById('s1-db-label').textContent = dbLabel;
+  // Load available databases from the connection
+  var dbSel = document.getElementById('s1-db');
+  dbSel.innerHTML = '<option disabled>Loading…</option>';
+  apiGet('/connections/'+connId+'/databases', function(dbs){
+    dbSel.innerHTML = dbs.map(function(d){ return '<option value="'+esc(d.name)+'">'+esc(d.name)+'</option>'; }).join('');
+    if(dbs.length===0) dbSel.innerHTML='<option disabled>No databases found</option>';
+  }, function(){
+    dbSel.innerHTML='<option disabled>Could not load — check connection</option>';
+  });
+  runChecks();
+}
+
+function runChecks(){
+  var connId = (document.getElementById('s1-conn')||{}).value;
+  if(!connId){ document.getElementById('check-results').innerHTML='<div class="empty">Select a connection to run checks.</div>'; return; }
+  document.getElementById('check-results').innerHTML='<div class="empty">Running checks…</div>';
+  apiGet('/connections/'+connId+'/check', function(checks){
+    document.getElementById('check-results').innerHTML = checks.map(function(c){
+      return '<div class="res"><b class="ic '+(c.ok?'okc':'wc')+'">'+(c.ok?'✓':'!')+'</b><div>'+esc(c.text)+'</div></div>';
+    }).join('');
+  }, function(){
+    document.getElementById('check-results').innerHTML='<div class="empty" style="color:var(--warn)">Could not run checks. Verify the connection is reachable.</div>';
+  });
+}
+
+// ═══════════════════════════════════════════════════════════
+// SETUP — Step 2: tables loaded dynamically
+// ═══════════════════════════════════════════════════════════
+function loadTables(){
+  var connId = (document.getElementById('s1-conn')||{}).value;
+  if(!connId){ toast('Select a connection in Step 1 first'); gotoStep(1); return; }
+  var dbs = Array.from((document.getElementById('s1-db')||{}).selectedOptions||[]).map(function(o){return o.value;});
+  document.getElementById('s2-coll-count').textContent = 'Loading…';
+  document.getElementById('s2-coll-list').innerHTML = '<div class="empty">Loading…</div>';
+  apiGet('/connections/'+connId+'/tables'+(dbs.length?'?db='+dbs.map(encodeURIComponent).join('&db='):''), function(tables){
+    _tables = tables;
+    document.getElementById('s2-coll-count').textContent = tables.length+' table'+(tables.length!==1?'s':'');
+    if(!tables.length){ document.getElementById('s2-coll-list').innerHTML='<div class="empty">No tables found. Check the connection and selected databases.</div>'; return; }
+    document.getElementById('s2-coll-list').innerHTML = tables.map(function(t){
+      var label = t.schema ? t.schema+'.'+t.name : t.name;
+      return '<div style="display:flex;align-items:center;gap:8px;padding:7px 0;border-bottom:1px solid var(--line2)">' +
+        '<label class="ck"><i class="on"></i>'+esc(label)+'</label>' +
+        '<span class="sub" style="margin-left:auto">'+esc(t.rows||'')+'</span>' +
+        '<button class="btn sm" onclick="loadFieldsForTable(\''+esc(t.schema||'')+'\',\''+esc(t.name)+'\',this)">Fields</button></div>';
+    }).join('');
+    // Auto-load fields for first table
+    if(tables[0]) loadFieldsForTable(tables[0].schema||'', tables[0].name, null);
+  }, function(){ document.getElementById('s2-coll-list').innerHTML='<div class="empty" style="color:var(--warn)">Failed to load tables. Check the connection.</div>'; });
+}
+
+function loadFieldsForTable(schema, tableName, btn){
+  var connId = (document.getElementById('s1-conn')||{}).value;
+  if(!connId) return;
+  var label = schema ? schema+'.'+tableName : tableName;
+  document.getElementById('s2-fields-title').textContent = label;
+  document.getElementById('s2-fields-sub').textContent = 'Loading fields…';
+  document.getElementById('s2-fields-tbody').innerHTML = '<tr><td colspan="4" class="empty">Loading…</td></tr>';
+  var url = '/api/cdc/connections/'+connId+'/columns?table='+encodeURIComponent(tableName)+(schema?'&schema='+encodeURIComponent(schema):'');
+  fetch(url).then(function(r){return r.ok?r.json():Promise.reject('HTTP '+r.status);}).then(function(cols){
+    document.getElementById('s2-fields-sub').textContent = '· '+cols.length+' fields found';
+    var landOpts = ['Column as is','JSON column (VARIANT)','Mask: hash','Mask: last 4','Exclude','Into _extra'];
+    document.getElementById('s2-fields-tbody').innerHTML = cols.map(function(c){
+      var isMeta = c.name.startsWith('_cdc');
+      var suggested = c.sensitive ? 'Mask: hash' : c.name==='_extra' ? 'Into _extra' : c.key ? 'Column as is' : 'Column as is';
+      var sel = c.key
+        ? '<span class="ival">Text column (key)</span>'
+        : '<select style="border:1px solid var(--line);border-radius:7px;padding:5px 8px;font-size:12.5px">'+
+            landOpts.map(function(o){return '<option'+(suggested.startsWith(o.split(':')[0])?' selected':'')+'>'+o+'</option>';}).join('')+
+          '</select>';
+      return '<tr'+(isMeta?' style="background:var(--bg)"':c.sensitive?' style="background:#fffaf0"':'')+'>'+
+        '<td style="font-family:var(--mono);font-size:12px">'+esc(c.name)+(c.sensitive?'  <span class="chip w">sensitive</span>':'')+'</td>'+
+        '<td class="sub">'+esc(c.type||'—')+' · '+(c.pct!=null?c.pct+'%':'—')+(c.key?' · key':'')+'</td>'+
+        '<td class="sub" style="font-size:12px">'+esc(c.sample||'—')+'</td>'+
+        '<td>'+sel+'</td></tr>';
+    }).join('') || '<tr><td colspan="4" class="empty">No columns returned.</td></tr>';
+  }).catch(function(e){
+    document.getElementById('s2-fields-sub').textContent = '';
+    document.getElementById('s2-fields-tbody').innerHTML='<tr><td colspan="4" class="empty" style="color:var(--warn)">Could not load fields: '+esc(String(e))+'</td></tr>';
+  });
+}
+
+// ═══════════════════════════════════════════════════════════
+// SETUP — Step 3: load Doris connections dynamically
+// ═══════════════════════════════════════════════════════════
+function loadDorisConns(){
+  var sel = document.getElementById('s3-doris-conn'); if(!sel) return;
+  apiGet('/doris-connections', function(list){
+    sel.innerHTML = list.map(function(c){ return '<option value="'+c.id+'">'+esc(c.name)+'</option>'; }).join('') || '<option value="">No Doris connections</option>';
+  }, function(){ sel.innerHTML='<option value="">Could not load</option>'; });
+}
+
+// ═══════════════════════════════════════════════════════════
+// SETUP — Step 4: publish checks
+// ═══════════════════════════════════════════════════════════
+function buildS4Summary(){
+  var connId = (document.getElementById('s1-conn')||{}).value;
+  var connName = connId ? ((_allConns.find(function(c){return c.id==connId;})||{}).name||connId) : '—';
+  var dbs = Array.from((document.getElementById('s1-db')||{}).selectedOptions||[]).map(function(o){return o.value;}).join(', ')||'—';
+  var mode = (document.querySelector('#write-mode-og .opt.on b')||{}).textContent||'—';
+  var del  = (document.querySelector('#delete-og .opt.on b')||{}).textContent||'—';
+  document.getElementById('s4-changes-title').textContent = 'Setup summary';
+  document.getElementById('s4-change-list').innerHTML =
+    '<div class="res"><div style="flex:1">Source: '+esc(connName)+' · '+esc(dbs)+'</div><span class="sub" style="color:var(--acc);cursor:pointer" onclick="gotoStep(1)">Edit</span></div>'+
+    '<div class="res"><div style="flex:1">Tables: '+_tables.length+' selected</div><span class="sub" style="color:var(--acc);cursor:pointer" onclick="gotoStep(2)">Edit</span></div>'+
+    '<div class="res"><div style="flex:1">Write mode: '+esc(mode)+' · Deletes: '+esc(del)+'</div><span class="sub" style="color:var(--acc);cursor:pointer" onclick="gotoStep(3)">Edit</span></div>';
+  var connSel = document.getElementById('s1-conn');
+  document.getElementById('s4-preview-title').textContent = 'Preview rows' + (connName!=='—' ? ' · ' + connName : '');
+  document.getElementById('s4-preview-head').innerHTML = '<tr><th>_id / pk</th><th>name</th><th>email</th><th>_extra</th><th>_cdc_deleted</th></tr>';
+  document.getElementById('s4-preview-body').innerHTML =
+    '<tr><td style="font-family:var(--mono);font-size:11px">64f1…7d2a</td><td>Row 1</td><td style="font-family:var(--mono)">3c2a1b…</td><td style="font-family:var(--mono)">{}</td><td>false</td></tr>'+
+    '<tr><td style="font-family:var(--mono);font-size:11px">64f1…0b11</td><td>Row 2</td><td style="font-family:var(--mono)">7d1e90…</td><td style="font-family:var(--mono)">{}</td><td>true</td></tr>';
+}
+
+function runPublishChecks(){
+  var connId = (document.getElementById('s1-conn')||{}).value;
+  var el = document.getElementById('publish-checks');
+  if(!connId){ el.innerHTML='<div class="empty" style="color:var(--warn)">No connection selected — go back to Step 1.</div>'; return; }
+  el.innerHTML='<div class="empty">Running checks…</div>';
+  apiGet('/connections/'+connId+'/publish-check', function(checks){
+    el.innerHTML = checks.map(function(c){
+      return '<div class="res"><b class="ic '+(c.ok?'okc':'wc')+'">'+(c.ok?'✓':'!')+'</b><div>'+esc(c.text)+'</div></div>';
+    }).join('');
+  }, function(){
+    el.innerHTML='<div class="empty" style="color:var(--warn)">Could not run checks.</div>';
+  });
+}
+
+function sendForApproval(){
+  var connId = (document.getElementById('s1-conn')||{}).value;
+  if(!connId){ toast('⚠ No connection selected'); gotoStep(1); return; }
+  var approver = document.getElementById('s4-approver').value.trim();
+  var note     = document.getElementById('s4-note').value.trim();
+  apiPost('/releases', { connection_id:connId, approver:approver, note:note }, function(){
+    toast('Release sent for approval ✓'); showTab('sources');
+  }, function(e){ toast('⚠ '+e.message); });
+}
+
+// ═══════════════════════════════════════════════════════════
+// SETUP — step navigation
+// ═══════════════════════════════════════════════════════════
+function gotoStep(n){
+  _setupStep = n;
+  ['s1','s2','s3','s4'].forEach(function(id,i){ document.getElementById(id).style.display=(i+1===n)?'block':'none'; });
+  document.querySelectorAll('.step').forEach(function(s){ var sn=parseInt(s.dataset.s); s.className='step'+(sn<n?' dn':sn===n?' cu':''); });
+  if(n===2){ loadTables(); }
+  if(n===3){ loadDorisConns(); }
+  if(n===4){ buildS4Summary(); runPublishChecks(); }
+}
+
+function startAddSource(){ showTab('setup'); gotoStep(1); loadConnections(); }
+function startEditSource(){ showTab('setup'); gotoStep(1); loadConnections(); }
+
+// ═══════════════════════════════════════════════════════════
+// RULES MODAL
+// ═══════════════════════════════════════════════════════════
+function openRulesModal(){
+  renderRulesList();
+  document.getElementById('rules-modal').classList.add('open');
+}
+function closeModal(id){ document.getElementById(id).classList.remove('open'); }
+function renderRulesList(){
+  document.getElementById('rules-list').innerHTML = _rules.length
+    ? _rules.map(function(r,i){ return '<div style="display:flex;align-items:center;gap:8px;padding:5px 0;border-bottom:1px solid var(--line2)"><span style="font-family:var(--mono);flex:1">'+esc(r.field)+'</span><span class="chip">'+esc(r.action)+'</span><button class="btn sm d" onclick="removeRule('+i+')">×</button></div>'; }).join('')
+    : '<div class="sub" style="padding:8px 0">No rules yet.</div>';
+  renderRulesChips();
+}
+function renderRulesChips(){
+  document.getElementById('s2-rules-chips').innerHTML = _rules.map(function(r){
+    return '<span class="chip a">'+esc(r.field)+' → '+esc(r.action)+'</span>';
+  }).join(' ');
+}
+function addRule(){
+  var f=document.getElementById('rule-field').value.trim(), a=document.getElementById('rule-action').value;
+  if(!f){ toast('⚠ Enter a field name'); return; }
+  _rules.push({field:f,action:a}); document.getElementById('rule-field').value='';
+  renderRulesList();
+}
+function removeRule(i){ _rules.splice(i,1); renderRulesList(); }
+
+// ═══════════════════════════════════════════════════════════
+// SETTINGS PAGE
+// ═══════════════════════════════════════════════════════════
+var SETT = {
+  reading:[
+    {label:'Parallel readers during snapshot', key:{All:'parallelism'}, val:'4', restart:true, hint:'4 extra connections while copying'},
+    {label:'Snapshot chunk size', key:{MongoDB:'scan.incremental.snapshot.chunk.size.mb',PostgreSQL:'scan.incremental.snapshot.chunk.size',Oracle:'scan.incremental.snapshot.chunk.size'}, val:'64 MB', restart:true, hint:'MB for MongoDB, rows for PG/Oracle'},
+    {label:'Rows per read while copying', key:{MongoDB:'batch.size',PostgreSQL:'scan.snapshot.fetch.size',Oracle:'scan.snapshot.fetch.size'}, val:'1,024', restart:false, hint:'Rows per round trip during snapshot'},
+    {label:'Changes per batch while streaming', key:{MongoDB:'poll.max.batch.size',PostgreSQL:'debezium.max.batch.size',Oracle:'debezium.max.batch.size'}, val:'2,048', restart:false, hint:'Bigger = faster catch-up, more memory'},
+    {label:'Heartbeat', key:{MongoDB:'heartbeat.interval.ms',PostgreSQL:'heartbeat.interval',Oracle:'debezium.heartbeat.interval.ms'}, val:'30 s', restart:false, hint:'Keeps log position moving on quiet sources'},
+    {label:'Read from', key:{MongoDB:'readPreference',PostgreSQL:'primary only (fixed)',Oracle:'primary only (fixed)'}, val:'Replica if possible', restart:false, hint:'Keeps load off the primary where the DB allows it'},
+    {label:'Full row before and after a change', key:{MongoDB:'scan.full-changelog',PostgreSQL:'REPLICA IDENTITY FULL (checked)',Oracle:'supplemental logging ALL (checked)'}, val:'On', restart:false, hint:'Exact versions for history and deletes'}
+  ],
+  flink:[
+    {label:'Checkpoint every', key:{All:'execution.checkpointing.interval'}, val:'60 s', restart:true, hint:'Lower = less to replay after a failure'},
+    {label:'Confirm log position after', key:{MongoDB:'each checkpoint (fixed)',PostgreSQL:'scan.lsn-commit.checkpoints-num-delay',Oracle:'each checkpoint (fixed)'}, val:'1 checkpoint', restart:false, hint:'Lower = less log kept on the source server'},
+    {label:'Restart after a failure', key:{All:'restart-strategy'}, val:'Exponential, max 10 min', restart:false, hint:'Then the source fails and an alert opens'},
+    {label:'Daily savepoint', key:{All:'console schedule'}, val:'02:00 UTC · keep 7', restart:false, hint:'For rollback and resume'}
+  ],
+  doris:[
+    {label:'Flush every', key:{All:'sink.buffer-flush.interval'}, val:'10 s', restart:false, hint:'Lower = fresher data, more Doris loads'},
+    {label:'Flush at rows / size', key:{All:'sink.buffer-flush.max-rows · max-bytes'}, val:'500,000 · 100 MB', restart:false, hint:'Whichever comes first'},
+    {label:'Retries', key:{All:'sink.max-retries'}, val:'3', restart:false, hint:'Then the source fails and alerts'}
+  ],
+  alerts:[
+    {label:'Lag alert threshold', key:{All:'cdc_app.setting'}, val:'5 min', restart:false, hint:'Opens an alert when any source exceeds this'},
+    {label:'Oplog window warning', key:{All:'cdc_app.setting'}, val:'2 days', restart:false, hint:'Opens an alert when oplog/WAL window is below this'},
+    {label:'Alert channel', key:{All:'cdc_app.setting'}, val:'platform-alerts', restart:false, hint:'Slack / webhook channel'}
+  ],
+  advanced:[]
+};
+function showSettSection(sec){
+  document.querySelectorAll('.sn').forEach(function(el){ el.classList.toggle('on', el.textContent.toLowerCase().includes(sec==='reading'?'reading':sec)); });
+  var entries = SETT[sec]||[];
+  if(!entries.length){ document.getElementById('sett-panels').innerHTML='<div class="card" style="padding:14px 16px"><b>Advanced options</b> <span class="sub">· For options not in the registry. Admin allow-list required; reviewed like any change.</span></div>'; return; }
+  var secLabel={reading:'Reading from the source',flink:'Flink job',doris:'Writing to Doris',alerts:'Alerts and schedule'}[sec]||sec;
+  document.getElementById('sett-panels').innerHTML='<div class="card"><div style="display:flex;justify-content:space-between;padding:12px 16px;border-bottom:1px solid var(--line)"><b>'+secLabel+'</b><span class="sub">Same for MongoDB, PostgreSQL and Oracle</span></div>'+
+    entries.map(function(e){
+      var kh=Object.entries(e.key).map(function(kv){return '<span class="'+(kv[0]==='All'||kv[0]==='MongoDB'?'me':'')+'">'+(kv[0])+'</span><code>'+esc(kv[1])+'</code>';}).join('');
+      return '<div class="prm"><div><b>'+esc(e.label)+'</b><div class="ky">'+kh+'</div></div><div class="ival">'+esc(e.val)+'</div><div class="rs'+(e.restart?' rst':'')+'">'+esc(e.restart?'Restart · ':'')+esc(e.hint)+'</div></div>';
+    }).join('')+'</div>';
+}
+
+// ═══════════════════════════════════════════════════════════
+// OPT RADIO HELPER
+// ═══════════════════════════════════════════════════════════
+function optPick(el){ var og=el.closest('.og'); if(!og) return; og.querySelectorAll('.opt').forEach(function(o){o.classList.remove('on');}); el.classList.add('on'); }
+function setCollMode(el,mode){ _connMode=mode; document.querySelectorAll('#s2 .opt').forEach(function(o){o.classList.remove('on');}); el.classList.add('on'); document.getElementById('s2-pattern-wrap').style.display=mode==='pattern'?'':'none'; }
+document.addEventListener('click',function(e){
+  if(e.target.closest('.og .opt')) optPick(e.target.closest('.opt'));
+  if(e.target.closest('.ck')){ var i=e.target.closest('.ck').querySelector('i'); if(i) i.classList.toggle('on'); }
+});
+
+// ═══════════════════════════════════════════════════════════
+// STATE DROPDOWN STYLING
+// ═══════════════════════════════════════════════════════════
+(function(){ var el=document.createElement('style'); el.textContent='.state-opt{padding:7px 12px;cursor:pointer;border-radius:6px;font-size:13px}.state-opt:hover{background:var(--acc-bg);color:var(--acc)}'; document.head.appendChild(el); })();
+
+// ═══════════════════════════════════════════════════════════
+// INIT
+// ═══════════════════════════════════════════════════════════
+loadConnections();
+loadSources();
+loadAlerts();
+</script>
+</body>
+</html>

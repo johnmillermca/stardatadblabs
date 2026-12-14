@@ -1,0 +1,168 @@
+# =============================================================================
+# ArgoCD Applications — StarData CDC Replication
+#
+# Sync order (sync-wave):
+#   -1  cdc-namespace          — create the cdc namespace first
+#    0  cdc-rbac               — service accounts + role bindings
+#    5  cdc-flink-cluster      — Flink session cluster (FlinkDeployment)
+#    6  cdc-api                — CDC API deployment + monitor sidecar
+#    7  cdc-db-init            — one-shot PostgreSQL schema init Job
+# =============================================================================
+
+---
+# ── CDC Namespace ─────────────────────────────────────────────────────────────
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: cdc-namespace
+  namespace: argocd
+  finalizers: [resources-finalizer.argocd.io]
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  project: platform
+  source:
+    repoURL: https://github.com/johnmillermca/stardatadblabs
+    targetRevision: HEAD
+    path: manifests/cdc
+    directory:
+      include: "namespace.yaml"
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argocd
+  syncPolicy:
+    automated: {prune: false, selfHeal: true}
+    syncOptions: [CreateNamespace=true, ServerSideApply=true]
+
+---
+# ── CDC RBAC ──────────────────────────────────────────────────────────────────
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: cdc-rbac
+  namespace: argocd
+  finalizers: [resources-finalizer.argocd.io]
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+spec:
+  project: platform
+  source:
+    repoURL: https://github.com/johnmillermca/stardatadblabs
+    targetRevision: HEAD
+    path: manifests/cdc
+    directory:
+      include: "cdc-rbac.yaml"
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: cdc
+  syncPolicy:
+    automated: {prune: true, selfHeal: true}
+    syncOptions: [CreateNamespace=true, ServerSideApply=true]
+
+---
+# ── CDC Flink Session Cluster ─────────────────────────────────────────────────
+# FlinkDeployment managed by the Flink operator (now watching cdc namespace).
+# Node affinity pins everything to worker8.local.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: cdc-flink-cluster
+  namespace: argocd
+  finalizers: [resources-finalizer.argocd.io]
+  annotations:
+    argocd.argoproj.io/sync-wave: "5"
+spec:
+  project: platform
+  source:
+    repoURL: https://github.com/johnmillermca/stardatadblabs
+    targetRevision: HEAD
+    path: manifests/cdc
+    directory:
+      include: "cdc-flink-cluster.yaml"
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: cdc
+  ignoreDifferences:
+    # FlinkDeployment status is owned by the operator — ignore it
+    - group: "flink.apache.org"
+      kind: FlinkDeployment
+      jqPathExpressions:
+        - .status
+    # Operator-created ephemeral PVCs for TaskManagers
+    - group: ""
+      kind: PersistentVolumeClaim
+      jsonPointers:
+        - /
+  syncPolicy:
+    automated:
+      prune: false       # never prune — PVCs hold state
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true
+      - RespectIgnoreDifferences=true
+
+---
+# ── CDC API + Monitor Sidecar ─────────────────────────────────────────────────
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: cdc-api
+  namespace: argocd
+  finalizers: [resources-finalizer.argocd.io]
+  annotations:
+    argocd.argoproj.io/sync-wave: "6"
+spec:
+  project: platform
+  source:
+    repoURL: https://github.com/johnmillermca/stardatadblabs
+    targetRevision: HEAD
+    path: manifests/cdc
+    directory:
+      include: "cdc-api-deployment.yaml"
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: cdc
+  syncPolicy:
+    automated: {prune: true, selfHeal: true}
+    syncOptions: [CreateNamespace=true, ServerSideApply=true]
+
+---
+# ── CDC DB Init Job ───────────────────────────────────────────────────────────
+# One-shot Job that creates the cdc_app schema in PostgreSQL.
+# prune: false so ArgoCD never deletes the completed Job.
+# hook-delete-policy ensures ArgoCD does not re-run it on every sync.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: cdc-db-init
+  namespace: argocd
+  finalizers: [resources-finalizer.argocd.io]
+  annotations:
+    argocd.argoproj.io/sync-wave: "7"
+spec:
+  project: platform
+  source:
+    repoURL: https://github.com/johnmillermca/stardatadblabs
+    targetRevision: HEAD
+    path: manifests/cdc
+    directory:
+      include: "cdc-db-init-job.yaml"
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: cdc
+  ignoreDifferences:
+    # Completed Jobs are immutable — ignore spec/status changes
+    - group: batch
+      kind: Job
+      jsonPointers:
+        - /status
+        - /spec/template/metadata
+  syncPolicy:
+    automated:
+      prune: false       # keep completed job for audit trail
+      selfHeal: false    # never re-run automatically
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true
+      - RespectIgnoreDifferences=true

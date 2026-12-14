@@ -19,10 +19,11 @@ webhook:
   create: false
 
 # ── Watched namespaces ────────────────────────────────────────────────────────
-# Watch prod namespace where the FlinkDeployment CRs live.
+# Watch prod and cdc namespaces where FlinkDeployment CRs live.
 watchNamespaces:
   - flink
   - prod
+  - cdc
 
 # ── Node placement: worker5/6/7 ──────────────────────────────────────────────
 # Flink operator chart uses operatorPod.* for pod-level scheduling overrides.

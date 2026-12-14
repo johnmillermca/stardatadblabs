@@ -1,0 +1,230 @@
+# =============================================================================
+# CDC Flink Session Cluster  (FlinkDeployment)
+# Namespace   : cdc
+# Flink ver   : 1.20.1  — same image as the ETL cluster, all CDC connectors
+#               included (mongodb-cdc, postgres-cdc, oracle-cdc, doris)
+# Topology    : 1 JobManager + 2 TaskManagers  →  worker8.local only
+# Purpose     : Dedicated session cluster for CDC streaming jobs.
+#               Keeps CDC jobs isolated from ETL/SQLMesh jobs on worker5-7.
+#
+# Every CDC source gets one Flink job submitted via REST POST /jars/<id>/run
+# (MongoDB) or flink-cdc.sh <yaml> (PostgreSQL / Oracle).
+#
+# Storage     : local-path PVC for checkpoints / savepoints / HA metadata
+# HA          : Kubernetes HA (ConfigMap-based)
+# Connectors  : mongodb-cdc, postgres-cdc, oracle-cdc, kafka, doris
+# =============================================================================
+
+---
+apiVersion: flink.apache.org/v1beta1
+kind: FlinkDeployment
+metadata:
+  name: cdc-flink-cluster
+  namespace: cdc
+spec:
+  # Same custom image as the ETL cluster — all CDC connectors already in /opt/flink/lib/
+  image: 192.168.1.50:30500/apache/flink:1.20.1-java17-cdc-20261213-035133
+  imagePullPolicy: IfNotPresent
+
+  flinkVersion: v1_20
+
+  flinkConfiguration:
+    # ── Slots ────────────────────────────────────────────────────────
+    # 4 slots per TM — each CDC source job uses parallelism=4 by default
+    taskmanager.numberOfTaskSlots: "4"
+
+    # ── Checkpointing ─────────────────────────────────────────────────
+    # 60 s checkpoint interval; aligns with the monitor's 30 s poll cycle
+    execution.checkpointing.interval: "60000"
+    execution.checkpointing.mode: EXACTLY_ONCE
+    execution.checkpointing.timeout: "120000"
+
+    # ── State backend (RocksDB incremental) ───────────────────────────
+    state.backend.type: rocksdb
+    state.backend.incremental: "true"
+    state.checkpoints.dir: file:///opt/flink/checkpoints
+    state.savepoints.dir: file:///opt/flink/savepoints
+
+    # ── High availability ─────────────────────────────────────────────
+    high-availability.type: KUBERNETES
+    high-availability.storageDir: file:///opt/flink/ha
+
+    # ── Parallelism ───────────────────────────────────────────────────
+    # Default 2 — each CDC source job can override via settings
+    parallelism.default: "2"
+
+    # ── Metrics → Prometheus ──────────────────────────────────────────
+    metrics.reporters: prom
+    metrics.reporter.prom.factory.class: org.apache.flink.metrics.prometheus.PrometheusReporterFactory
+    metrics.reporter.prom.port: "9249"
+
+    # ── REST ──────────────────────────────────────────────────────────
+    rest.port: "8081"
+    web.submit.enable: "true"
+
+    # ── CDC-specific: longer idle timeout for quiet sources ───────────
+    table.exec.source.idle-timeout: "60000"
+
+  serviceAccount: flink-cdc
+
+  # ── JobManager ───────────────────────────────────────────────────────
+  jobManager:
+    replicas: 1
+    resource:
+      memory: "2048m"
+      cpu: 0.5
+
+    podTemplate:
+      spec:
+        # Pin to worker8.local — has 16 vCPU / 31 GB RAM, only 13%/36% used
+        affinity:
+          nodeAffinity:
+            requiredDuringSchedulingIgnoredDuringExecution:
+              nodeSelectorTerms:
+                - matchExpressions:
+                    - key: kubernetes.io/hostname
+                      operator: In
+                      values:
+                        - worker8.local
+        containers:
+          - name: flink-main-container
+            volumeMounts:
+              - name: flink-cdc-state
+                mountPath: /opt/flink/checkpoints
+                subPath: checkpoints
+              - name: flink-cdc-state
+                mountPath: /opt/flink/savepoints
+                subPath: savepoints
+              - name: flink-cdc-state
+                mountPath: /opt/flink/ha
+                subPath: ha
+          # ── Flink REST API sidecar ─────────────────────────────────
+          # Exposes the Flink REST API on 8081 for the cdc-api controller
+          # module to submit / stop CDC jobs and poll job metrics.
+          - name: flink-rest-probe
+            image: 192.168.1.50:30500/apache/flink:1.20.1-java17-cdc-20261213-035133
+            imagePullPolicy: IfNotPresent
+            command:
+              - /bin/bash
+              - -c
+              - |
+                # Wait for JM to be ready, then stay alive so the probe can be
+                # used by cdc-api for readiness checks.
+                until wget -qO- http://localhost:8081/overview >/dev/null 2>&1; do
+                  echo "Waiting for CDC JobManager REST..."; sleep 5;
+                done
+                echo "CDC JobManager ready"
+                # Keep alive — restart policy handles failure
+                while true; do sleep 30; done
+            resources:
+              requests:
+                memory: "64Mi"
+                cpu: "50m"
+              limits:
+                memory: "128Mi"
+                cpu: "100m"
+        volumes:
+          - name: flink-cdc-state
+            persistentVolumeClaim:
+              claimName: cdc-flink-jm-state
+
+  # ── TaskManagers ─────────────────────────────────────────────────────
+  # 2 replicas on worker8.local — 2×4 slots = 8 concurrent CDC source jobs
+  taskManager:
+    replicas: 2
+    resource:
+      memory: "4096m"
+      cpu: 2.0
+
+    podTemplate:
+      spec:
+        affinity:
+          nodeAffinity:
+            requiredDuringSchedulingIgnoredDuringExecution:
+              nodeSelectorTerms:
+                - matchExpressions:
+                    - key: kubernetes.io/hostname
+                      operator: In
+                      values:
+                        - worker8.local
+          podAntiAffinity:
+            # Spread TMs across different pods for fault isolation;
+            # both can land on worker8 since it has 16 CPUs
+            preferredDuringSchedulingIgnoredDuringExecution:
+              - weight: 100
+                podAffinityTerm:
+                  labelSelector:
+                    matchLabels:
+                      component: taskmanager
+                      app: cdc-flink-cluster
+                  topologyKey: kubernetes.io/hostname
+        containers:
+          - name: flink-main-container
+            volumeMounts:
+              - name: flink-cdc-tm-state
+                mountPath: /opt/flink/checkpoints
+                subPath: checkpoints
+              - name: flink-cdc-tm-state
+                mountPath: /opt/flink/savepoints
+                subPath: savepoints
+              - name: flink-cdc-tm-state
+                mountPath: /opt/flink/ha
+                subPath: ha
+        volumes:
+          - name: flink-cdc-tm-state
+            ephemeral:
+              volumeClaimTemplate:
+                metadata:
+                  labels:
+                    app: cdc-flink-cluster
+                    component: taskmanager
+                  annotations:
+                    argocd.argoproj.io/compare-options: IgnoreExtraneous
+                spec:
+                  accessModes: ["ReadWriteOnce"]
+                  storageClassName: local-path
+                  resources:
+                    requests:
+                      storage: 30Gi
+
+---
+# PVC for JobManager state (checkpoints, savepoints, HA metadata)
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: cdc-flink-jm-state
+  namespace: cdc
+  annotations:
+    argocd.argoproj.io/compare-options: IgnoreExtraneous
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 20Gi
+
+---
+# ClusterIP service: cdc-api calls http://cdc-flink-rest.cdc.svc.cluster.local:8081
+apiVersion: v1
+kind: Service
+metadata:
+  name: cdc-flink-rest
+  namespace: cdc
+  labels:
+    app: cdc-flink-cluster
+    component: jobmanager
+spec:
+  type: ClusterIP
+  selector:
+    component: jobmanager
+    app: cdc-flink-cluster
+  ports:
+    - name: rest
+      port: 8081
+      targetPort: 8081
+      protocol: TCP
+    - name: metrics
+      port: 9249
+      targetPort: 9249
+      protocol: TCP

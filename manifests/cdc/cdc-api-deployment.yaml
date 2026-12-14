@@ -1,0 +1,276 @@
+# =============================================================================
+# CDC API — Deployment + Service
+# Namespace   : cdc
+# Node        : worker8.local  (192.168.1.58 — 16 vCPU / 31 GB RAM)
+#
+# Main container   : cdc-api
+#   FastAPI app serving the CDC console REST endpoints.
+#   Implements the five engine modules from the Python dev guide:
+#     generator   — turns a release into Flink runner JSON / YAML pipeline
+#     controller  — start / pause / resume / resync jobs via Flink REST
+#     doris_ddl   — creates / alters Doris tables, _changes tables, _history views
+#     source_check — checks MongoDB / PostgreSQL / Oracle prerequisites
+#
+# Sidecar container: cdc-monitor
+#   Runs every 30 s. Reads Flink job metrics, writes cdc_app.metric,
+#   opens / closes cdc_app.alert rows. Mirrors the design from the guide:
+#     "a job that runs every 30 seconds, reads Flink, the source, Doris and
+#      cdc_meta.new_field, writes PostgreSQL cdc_app.metric and opens or closes
+#      rows in cdc_app.alert."
+#
+# Source databases used for CDC testing:
+#   MongoDB    : mongodb.prod.svc.cluster.local   · cache_testing
+#   PostgreSQL : postgresql.prod.svc.cluster.local · cache_testing
+#   Oracle     : oracle-xe.prod.svc.cluster.local  · CACHE_TESTING (XEPDB1)
+#
+# Target:
+#   Doris FE   : stardata-fe.prod.svc.cluster.local:9030
+#   Doris DB   : ods_cache_testing
+#
+# Flink:
+#   CDC cluster REST : cdc-flink-rest.cdc.svc.cluster.local:8081
+# =============================================================================
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cdc-api
+  namespace: cdc
+  labels:
+    app: cdc-api
+    component: cdc-replication
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: cdc-api
+  template:
+    metadata:
+      labels:
+        app: cdc-api
+        component: cdc-replication
+    spec:
+      # ── Pin to worker8.local ──────────────────────────────────────
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: In
+                    values:
+                      - worker8.local
+
+      serviceAccountName: cdc-api
+
+      # ── Init container: wait for Flink CDC cluster to be ready ──────
+      initContainers:
+        - name: wait-for-flink
+          image: busybox:1.36
+          command:
+            - sh
+            - -c
+            - |
+              echo "Waiting for CDC Flink REST..."
+              until wget -qO- http://cdc-flink-rest.cdc.svc.cluster.local:8081/overview >/dev/null 2>&1; do
+                echo "  Flink not ready yet, sleeping 10s..."; sleep 10;
+              done
+              echo "CDC Flink REST is ready."
+
+      containers:
+        # ════════════════════════════════════════════════════════════
+        # MAIN: cdc-api  —  FastAPI CDC console backend
+        # ════════════════════════════════════════════════════════════
+        - name: cdc-api
+          image: 192.168.1.50:30500/cdc-api:v20261214-000000
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 8010
+              name: http
+
+          env:
+            # ── App database (cdc_app schema in PostgreSQL) ─────────
+            - name: CDC_PG_PASS
+              valueFrom:
+                secretKeyRef:
+                  name: postgresql-credentials
+                  key: postgres-password
+            - name: CDC_DATABASE_URL
+              value: "postgresql+asyncpg://postgres:$(CDC_PG_PASS)@postgresql.prod.svc.cluster.local:5432/cdc_app"
+
+            # ── Flink CDC cluster ───────────────────────────────────
+            - name: CDC_FLINK_REST_URL
+              value: "http://cdc-flink-rest.cdc.svc.cluster.local:8081"
+
+            # ── Doris (MySQL protocol) ──────────────────────────────
+            - name: CDC_DORIS_HOST
+              value: "stardata-fe.prod.svc.cluster.local"
+            - name: CDC_DORIS_PORT
+              value: "9030"
+            - name: CDC_DORIS_USER
+              value: "root"
+            - name: CDC_DORIS_PASSWORD
+              value: ""
+
+            # ── MongoDB source (cache_testing) ──────────────────────
+            - name: CDC_MONGO_HOST
+              value: "mongodb.prod.svc.cluster.local"
+            - name: CDC_MONGO_PORT
+              value: "27017"
+            - name: CDC_MONGO_USER
+              value: "root"
+            - name: CDC_MONGO_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: mongodb-credentials
+                  key: mongodb-root-password
+            - name: CDC_MONGO_TEST_DB
+              value: "cache_testing"
+
+            # ── PostgreSQL source (cache_testing) ───────────────────
+            - name: CDC_PG_HOST
+              value: "postgresql.prod.svc.cluster.local"
+            - name: CDC_PG_PORT
+              value: "5432"
+            - name: CDC_PG_USER
+              value: "postgres"
+            - name: CDC_PG_SOURCE_PASS
+              valueFrom:
+                secretKeyRef:
+                  name: postgresql-credentials
+                  key: postgres-password
+            - name: CDC_PG_TEST_DB
+              value: "cache_testing"
+
+            # ── Oracle source (CACHE_TESTING) ───────────────────────
+            - name: CDC_ORACLE_HOST
+              value: "oracle-xe.prod.svc.cluster.local"
+            - name: CDC_ORACLE_PORT
+              value: "1521"
+            - name: CDC_ORACLE_CDB
+              value: "XE"
+            - name: CDC_ORACLE_PDB
+              value: "XEPDB1"
+            - name: CDC_ORACLE_USER
+              value: "C##DBZUSER"
+            - name: CDC_ORACLE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: oracle-dbz-credentials
+                  key: oracle-dbz-password
+            - name: CDC_ORACLE_TEST_SCHEMA
+              value: "CACHE_TESTING"
+
+            # ── Kafka (CDC schema history topic) ────────────────────
+            - name: CDC_KAFKA_BOOTSTRAP
+              value: "strimzi-kafka-kafka-bootstrap.prod.svc.cluster.local:9092"
+
+            # ── Runner jar (pre-uploaded to Flink) ──────────────────
+            # The MongoDB CDC runner jar is uploaded once; its jar ID is
+            # stored here so the controller can call POST /jars/<id>/run.
+            - name: CDC_RUNNER_JAR_PATH
+              value: "/opt/flink/lib/stardata-cdc-runner.jar"
+
+            # ── Savepoint directory ──────────────────────────────────
+            - name: CDC_SAVEPOINT_DIR
+              value: "file:///opt/flink/savepoints"
+
+            - name: LOG_LEVEL
+              value: "INFO"
+
+          readinessProbe:
+            httpGet:
+              path: /api/cdc/health
+              port: 8010
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 5
+
+          livenessProbe:
+            httpGet:
+              path: /api/cdc/health
+              port: 8010
+            initialDelaySeconds: 25
+            periodSeconds: 30
+            timeoutSeconds: 5
+
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "512Mi"
+            limits:
+              cpu: "1000m"
+              memory: "1Gi"
+
+        # ════════════════════════════════════════════════════════════
+        # SIDECAR: cdc-monitor
+        # Polls Flink every 30 s, writes metrics, opens / closes alerts.
+        # Shares the pod network so it can reach Flink at localhost:8081
+        # via the same CDC Flink REST service.
+        # ════════════════════════════════════════════════════════════
+        - name: cdc-monitor
+          image: 192.168.1.50:30500/cdc-api:v20261214-000000
+          imagePullPolicy: Always
+          command:
+            - python
+            - -m
+            - app.monitor
+            - --interval
+            - "30"
+
+          env:
+            - name: CDC_PG_PASS
+              valueFrom:
+                secretKeyRef:
+                  name: postgresql-credentials
+                  key: postgres-password
+            - name: CDC_DATABASE_URL
+              value: "postgresql+asyncpg://postgres:$(CDC_PG_PASS)@postgresql.prod.svc.cluster.local:5432/cdc_app"
+            - name: CDC_FLINK_REST_URL
+              value: "http://cdc-flink-rest.cdc.svc.cluster.local:8081"
+            - name: CDC_DORIS_HOST
+              value: "stardata-fe.prod.svc.cluster.local"
+            - name: CDC_DORIS_PORT
+              value: "9030"
+            - name: CDC_DORIS_USER
+              value: "root"
+            - name: CDC_DORIS_PASSWORD
+              value: ""
+            - name: CDC_MONGO_HOST
+              value: "mongodb.prod.svc.cluster.local"
+            - name: CDC_MONGO_PORT
+              value: "27017"
+            - name: CDC_MONGO_USER
+              value: "root"
+            - name: CDC_MONGO_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: mongodb-credentials
+                  key: mongodb-root-password
+            - name: LOG_LEVEL
+              value: "INFO"
+
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "256Mi"
+            limits:
+              cpu: "400m"
+              memory: "512Mi"
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: cdc-api
+  namespace: cdc
+  labels:
+    app: cdc-api
+spec:
+  selector:
+    app: cdc-api
+  ports:
+    - name: http
+      port: 8010
+      targetPort: 8010
+  type: ClusterIP

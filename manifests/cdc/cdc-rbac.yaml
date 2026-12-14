@@ -1,0 +1,80 @@
+# =============================================================================
+# CDC RBAC
+# ServiceAccount for the cdc-api pod and the dedicated Flink session cluster.
+# Mirrors the pattern used by manifests/flink/flink-rbac-patch.yaml.
+# =============================================================================
+
+---
+# Service account used by cdc-api pods
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: cdc-api
+  namespace: cdc
+  labels:
+    app.kubernetes.io/part-of: stardata-cdc
+
+---
+# Service account for the Flink operator to manage CDC Flink pods
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: flink-cdc
+  namespace: cdc
+  labels:
+    app.kubernetes.io/part-of: stardata-cdc
+
+---
+# Role: Flink operator needs to manage pods, configmaps, services and
+# leader-election leases in the cdc namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: flink-cdc-role
+  namespace: cdc
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "pods/log", "configmaps", "services", "endpoints",
+                "persistentvolumeclaims", "events", "secrets"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "replicasets"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["flink.apache.org"]
+    resources: ["flinkdeployments", "flinksessionjobs"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: flink-cdc-rolebinding
+  namespace: cdc
+subjects:
+  - kind: ServiceAccount
+    name: flink-cdc
+    namespace: cdc
+roleRef:
+  kind: Role
+  name: flink-cdc-role
+  apiGroup: rbac.authorization.k8s.io
+
+---
+# Allow the Flink operator (running in the flink namespace under its own SA)
+# to manage FlinkDeployments in the cdc namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: flink-operator-cdc
+  namespace: cdc
+subjects:
+  - kind: ServiceAccount
+    name: flink-kubernetes-operator
+    namespace: flink
+roleRef:
+  kind: Role
+  name: flink-cdc-role
+  apiGroup: rbac.authorization.k8s.io

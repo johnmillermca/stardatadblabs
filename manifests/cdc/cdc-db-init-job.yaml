@@ -1,0 +1,434 @@
+# =============================================================================
+# CDC DB Init Job
+# Creates the cdc_app database and all cdc_app.* tables in PostgreSQL.
+# This Job runs once; re-running is safe (IF NOT EXISTS throughout).
+#
+# Tables match the appendix of the StarData CDC Python development guide:
+#   tenant, app_user, role, connection, pipeline, source_database, release,
+#   pipeline_table, field_map, column_rule, sensitive_name_rule, shard_merge,
+#   change_policy, approval, run, savepoint, metric, alert, event, setting,
+#   pipeline_setting.
+#
+# Test sources seeded after schema creation:
+#   mongo_cache   → MongoDB   cache_testing  → ods_cache_testing
+#   pg_cache      → PG        cache_testing  → ods_cache_testing
+#   ora_cache     → Oracle    CACHE_TESTING  → ods_cache_testing
+# =============================================================================
+
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: cdc-db-init
+  namespace: cdc
+  labels:
+    app: cdc-db-init
+    component: cdc-replication
+spec:
+  backoffLimit: 3
+  ttlSecondsAfterFinished: 600
+  template:
+    spec:
+      restartPolicy: OnFailure
+      # Pin to worker8.local alongside the other CDC pods
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: In
+                    values:
+                      - worker8.local
+      containers:
+        - name: db-init
+          image: postgres:16-alpine
+          env:
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgresql-credentials
+                  key: postgres-password
+            - name: PGHOST
+              value: "postgresql.prod.svc.cluster.local"
+            - name: PGPORT
+              value: "5432"
+            - name: PGUSER
+              value: "postgres"
+          command:
+            - sh
+            - -c
+            - |
+              set -e
+              echo "=== CDC DB Init: creating cdc_app database and schema ==="
+
+              # Create the cdc_app database if it doesn't exist
+              psql -d postgres -tc "SELECT 1 FROM pg_database WHERE datname='cdc_app'" | grep -q 1 || \
+                psql -d postgres -c "CREATE DATABASE cdc_app;"
+
+              psql -d cdc_app <<'EOSQL'
+
+              -- ── Extensions ───────────────────────────────────────────────
+              CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
+              CREATE EXTENSION IF NOT EXISTS pgcrypto;
+
+              -- ── Enum: source type ─────────────────────────────────────────
+              DO $$ BEGIN
+                CREATE TYPE source_type AS ENUM ('mongodb','postgresql','oracle');
+              EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+              -- ── Enum: release status ──────────────────────────────────────
+              DO $$ BEGIN
+                CREATE TYPE release_status AS ENUM ('draft','in_review','approved','live','retired');
+              EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+              -- ── Enum: job state ───────────────────────────────────────────
+              DO $$ BEGIN
+                CREATE TYPE job_state AS ENUM ('starting','snapshotting','running','paused','failed','stopped','in_review','draft');
+              EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+              -- ── Enum: write mode ──────────────────────────────────────────
+              DO $$ BEGIN
+                CREATE TYPE write_mode AS ENUM ('current_state','current_state_history','append_every_change');
+              EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+              -- ── Enum: delete mode ─────────────────────────────────────────
+              DO $$ BEGIN
+                CREATE TYPE delete_mode AS ENUM ('delete_in_doris','mark_deleted','ignore_deletes');
+              EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+              -- ── tenant ────────────────────────────────────────────────────
+              CREATE TABLE IF NOT EXISTS cdc_app.tenant (
+                id          UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+                name        TEXT NOT NULL UNIQUE,
+                doris_conn  TEXT,
+                flink_cluster TEXT DEFAULT 'cdc-flink-cluster',
+                created_at  TIMESTAMPTZ DEFAULT NOW()
+              );
+
+              -- ── app_user ──────────────────────────────────────────────────
+              CREATE TABLE IF NOT EXISTS cdc_app.app_user (
+                id          UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+                tenant_id   UUID REFERENCES cdc_app.tenant(id) ON DELETE CASCADE,
+                username    TEXT NOT NULL,
+                email       TEXT,
+                timezone    TEXT DEFAULT 'UTC',
+                created_at  TIMESTAMPTZ DEFAULT NOW(),
+                UNIQUE(tenant_id, username)
+              );
+
+              -- ── role ──────────────────────────────────────────────────────
+              CREATE TABLE IF NOT EXISTS cdc_app.role (
+                id          UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+                tenant_id   UUID REFERENCES cdc_app.tenant(id) ON DELETE CASCADE,
+                name        TEXT NOT NULL,
+                can_add_source    BOOLEAN DEFAULT FALSE,
+                can_approve       BOOLEAN DEFAULT FALSE,
+                can_edit_settings BOOLEAN DEFAULT FALSE,
+                UNIQUE(tenant_id, name)
+              );
+
+              -- ── connection ────────────────────────────────────────────────
+              CREATE TABLE IF NOT EXISTS cdc_app.connection (
+                id          UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+                tenant_id   UUID REFERENCES cdc_app.tenant(id) ON DELETE CASCADE,
+                name        TEXT NOT NULL,
+                type        source_type NOT NULL,
+                host        TEXT,
+                port        INTEGER,
+                service_name TEXT,
+                secret_ref  TEXT,
+                created_at  TIMESTAMPTZ DEFAULT NOW(),
+                UNIQUE(tenant_id, name)
+              );
+
+              -- ── pipeline (one per source connection) ──────────────────────
+              CREATE TABLE IF NOT EXISTS cdc_app.pipeline (
+                id            UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+                tenant_id     UUID REFERENCES cdc_app.tenant(id) ON DELETE CASCADE,
+                connection_id UUID REFERENCES cdc_app.connection(id),
+                name          TEXT NOT NULL,
+                state         job_state DEFAULT 'draft',
+                flink_job_id  TEXT,
+                created_at    TIMESTAMPTZ DEFAULT NOW(),
+                updated_at    TIMESTAMPTZ DEFAULT NOW(),
+                UNIQUE(tenant_id, connection_id)        -- one source per connection
+              );
+
+              -- ── source_database ───────────────────────────────────────────
+              CREATE TABLE IF NOT EXISTS cdc_app.source_database (
+                id           UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+                pipeline_id  UUID REFERENCES cdc_app.pipeline(id) ON DELETE CASCADE,
+                db_name      TEXT NOT NULL,              -- e.g. cache_testing / CACHE_TESTING
+                doris_db     TEXT NOT NULL,              -- e.g. ods_cache_testing
+                UNIQUE(pipeline_id, db_name)
+              );
+
+              -- ── release ───────────────────────────────────────────────────
+              CREATE TABLE IF NOT EXISTS cdc_app.release (
+                id           UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+                pipeline_id  UUID REFERENCES cdc_app.pipeline(id) ON DELETE CASCADE,
+                version      INTEGER NOT NULL,
+                status       release_status DEFAULT 'draft',
+                settings     JSONB,                       -- runner JSON / YAML pipeline
+                created_at   TIMESTAMPTZ DEFAULT NOW(),
+                published_at TIMESTAMPTZ,
+                UNIQUE(pipeline_id, version)
+              );
+
+              -- ── pipeline_table (one row per collection / table) ───────────
+              CREATE TABLE IF NOT EXISTS cdc_app.pipeline_table (
+                id              UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+                release_id      UUID REFERENCES cdc_app.release(id) ON DELETE CASCADE,
+                source_database TEXT NOT NULL,
+                table_name      TEXT NOT NULL,
+                doris_table     TEXT NOT NULL,
+                write_mode      write_mode DEFAULT 'current_state',
+                delete_mode     delete_mode DEFAULT 'mark_deleted',
+                history_on      BOOLEAN DEFAULT FALSE,
+                history_days    INTEGER DEFAULT 400,
+                paused          BOOLEAN DEFAULT FALSE,
+                UNIQUE(release_id, source_database, table_name)
+              );
+
+              -- ── field_map ─────────────────────────────────────────────────
+              CREATE TABLE IF NOT EXISTS cdc_app.field_map (
+                id           UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+                release_id   UUID REFERENCES cdc_app.release(id) ON DELETE CASCADE,
+                table_name   TEXT NOT NULL,
+                field_name   TEXT NOT NULL,
+                bson_types   TEXT[],
+                presence_pct NUMERIC(5,2),
+                lands_as     TEXT NOT NULL,              -- column_as_is, json, mask_hash, exclude, _extra
+                mask         TEXT,
+                source       TEXT DEFAULT 'user',        -- user | suggested
+                UNIQUE(release_id, table_name, field_name)
+              );
+
+              -- ── column_rule ───────────────────────────────────────────────
+              CREATE TABLE IF NOT EXISTS cdc_app.column_rule (
+                id           UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+                tenant_id    UUID REFERENCES cdc_app.tenant(id) ON DELETE CASCADE,
+                collection   TEXT,                       -- NULL = applies to all collections
+                field_name   TEXT NOT NULL,
+                action       TEXT NOT NULL               -- mask_hash | mask_last4 | exclude
+              );
+
+              -- ── sensitive_name_rule ───────────────────────────────────────
+              CREATE TABLE IF NOT EXISTS cdc_app.sensitive_name_rule (
+                id      UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+                tenant_id UUID REFERENCES cdc_app.tenant(id) ON DELETE CASCADE,
+                pattern TEXT NOT NULL                    -- regex applied to field names
+              );
+
+              -- ── shard_merge ───────────────────────────────────────────────
+              CREATE TABLE IF NOT EXISTS cdc_app.shard_merge (
+                id          UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+                release_id  UUID REFERENCES cdc_app.release(id) ON DELETE CASCADE,
+                pattern     TEXT NOT NULL,               -- e.g. orders_[0-9]{4}
+                doris_table TEXT NOT NULL
+              );
+
+              -- ── change_policy (new-field policy) ──────────────────────────
+              CREATE TABLE IF NOT EXISTS cdc_app.change_policy (
+                id              UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+                pipeline_id     UUID REFERENCES cdc_app.pipeline(id) ON DELETE CASCADE UNIQUE,
+                new_field_policy TEXT DEFAULT 'keep_in_extra',  -- keep_in_extra | add_as_columns | ask
+                hold_sensitive  BOOLEAN DEFAULT TRUE,
+                promote_threshold NUMERIC(5,2) DEFAULT 5.0
+              );
+
+              -- ── approval ──────────────────────────────────────────────────
+              CREATE TABLE IF NOT EXISTS cdc_app.approval (
+                id             UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+                release_id     UUID REFERENCES cdc_app.release(id) ON DELETE CASCADE,
+                approver_role  TEXT,
+                note           TEXT,
+                requested_by   UUID REFERENCES cdc_app.app_user(id),
+                status         TEXT DEFAULT 'pending',   -- pending | approved | rejected
+                check_results  JSONB,
+                created_at     TIMESTAMPTZ DEFAULT NOW(),
+                decided_at     TIMESTAMPTZ
+              );
+
+              -- ── run (Flink job run record) ────────────────────────────────
+              CREATE TABLE IF NOT EXISTS cdc_app.run (
+                id          UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+                pipeline_id UUID REFERENCES cdc_app.pipeline(id) ON DELETE CASCADE,
+                release_id  UUID REFERENCES cdc_app.release(id),
+                flink_job_id TEXT,
+                state       job_state,
+                start_mode  TEXT,                        -- initial | timestamp | savepoint
+                error       TEXT,
+                started_at  TIMESTAMPTZ DEFAULT NOW(),
+                ended_at    TIMESTAMPTZ
+              );
+
+              -- ── savepoint ────────────────────────────────────────────────
+              CREATE TABLE IF NOT EXISTS cdc_app.savepoint (
+                id          UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+                pipeline_id UUID REFERENCES cdc_app.pipeline(id) ON DELETE CASCADE,
+                type        TEXT NOT NULL,               -- pause | daily
+                path        TEXT NOT NULL,
+                resume_token TEXT,                       -- MongoDB resume token
+                log_position TEXT,                       -- PG LSN / Oracle SCN
+                created_at  TIMESTAMPTZ DEFAULT NOW()
+              );
+
+              -- ── metric (monitor writes every 30 s) ────────────────────────
+              CREATE TABLE IF NOT EXISTS cdc_app.metric (
+                id              UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+                pipeline_id     UUID REFERENCES cdc_app.pipeline(id) ON DELETE CASCADE,
+                source_database TEXT,
+                table_name      TEXT,
+                lag_ms          BIGINT,
+                changes_per_sec NUMERIC(12,2),
+                changes_today   BIGINT,
+                oplog_window_s  BIGINT,
+                recorded_at     TIMESTAMPTZ DEFAULT NOW()
+              );
+
+              CREATE INDEX IF NOT EXISTS metric_pipeline_recorded
+                ON cdc_app.metric(pipeline_id, recorded_at DESC);
+
+              -- ── alert ────────────────────────────────────────────────────
+              CREATE TABLE IF NOT EXISTS cdc_app.alert (
+                id          UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+                pipeline_id UUID REFERENCES cdc_app.pipeline(id) ON DELETE CASCADE,
+                kind        TEXT NOT NULL,               -- new_field | error | source_log | setup
+                title       TEXT NOT NULL,
+                detail      TEXT,
+                assignee_role TEXT,
+                due_at      TIMESTAMPTZ,
+                resolved    BOOLEAN DEFAULT FALSE,
+                created_at  TIMESTAMPTZ DEFAULT NOW(),
+                resolved_at TIMESTAMPTZ
+              );
+
+              -- ── event (audit log) ─────────────────────────────────────────
+              CREATE TABLE IF NOT EXISTS cdc_app.event (
+                id          UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+                pipeline_id UUID REFERENCES cdc_app.pipeline(id) ON DELETE CASCADE,
+                actor_id    UUID REFERENCES cdc_app.app_user(id),
+                kind        TEXT NOT NULL,               -- started | paused | resumed | resync | ...
+                detail      JSONB,
+                created_at  TIMESTAMPTZ DEFAULT NOW()
+              );
+
+              -- ── setting (workspace defaults) ──────────────────────────────
+              CREATE TABLE IF NOT EXISTS cdc_app.setting (
+                id         UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+                tenant_id  UUID REFERENCES cdc_app.tenant(id) ON DELETE CASCADE,
+                key        TEXT NOT NULL,
+                value      TEXT NOT NULL,
+                UNIQUE(tenant_id, key)
+              );
+
+              -- ── pipeline_setting (per-source overrides) ───────────────────
+              CREATE TABLE IF NOT EXISTS cdc_app.pipeline_setting (
+                id          UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+                release_id  UUID REFERENCES cdc_app.release(id) ON DELETE CASCADE,
+                key         TEXT NOT NULL,
+                value       TEXT NOT NULL,
+                UNIQUE(release_id, key)
+              );
+
+              -- ── cdc_meta.new_field (written by the MongoDB runner) ─────────
+              CREATE SCHEMA IF NOT EXISTS cdc_meta;
+              CREATE TABLE IF NOT EXISTS cdc_meta.new_field (
+                id          BIGSERIAL PRIMARY KEY,
+                pipeline_id TEXT NOT NULL,
+                db_name     TEXT NOT NULL,
+                table_name  TEXT NOT NULL,
+                field_name  TEXT NOT NULL,
+                bson_type   TEXT,
+                sample      TEXT,
+                seen_at     TIMESTAMPTZ DEFAULT NOW()
+              );
+
+              -- ════════════════════════════════════════════════════════════
+              -- SEED: default tenant + test connections + pipelines
+              -- ════════════════════════════════════════════════════════════
+              INSERT INTO cdc_app.tenant(id, name, doris_conn, flink_cluster)
+              VALUES (
+                '00000000-0000-0000-0000-000000000001',
+                'Acme Retail',
+                'doris_main',
+                'cdc-flink-cluster'
+              ) ON CONFLICT(name) DO NOTHING;
+
+              -- Default workspace settings
+              INSERT INTO cdc_app.setting(tenant_id, key, value) VALUES
+                ('00000000-0000-0000-0000-000000000001', 'lag_alert_threshold_ms',  '300000'),
+                ('00000000-0000-0000-0000-000000000001', 'oplog_window_warn_days',  '2'),
+                ('00000000-0000-0000-0000-000000000001', 'savepoint_dir',           'file:///opt/flink/savepoints'),
+                ('00000000-0000-0000-0000-000000000001', 'daily_savepoint_time',    '02:00'),
+                ('00000000-0000-0000-0000-000000000001', 'daily_savepoint_keep',    '7'),
+                ('00000000-0000-0000-0000-000000000001', 'default_history_days',    '400'),
+                ('00000000-0000-0000-0000-000000000001', 'snapshot_chunk_size_mb',  '64'),
+                ('00000000-0000-0000-0000-000000000001', 'parallelism',             '4'),
+                ('00000000-0000-0000-0000-000000000001', 'checkpoint_interval_ms',  '60000'),
+                ('00000000-0000-0000-0000-000000000001', 'flush_interval_ms',       '10000'),
+                ('00000000-0000-0000-0000-000000000001', 'flush_max_rows',          '500000'),
+                ('00000000-0000-0000-0000-000000000001', 'flush_max_bytes_mb',      '100'),
+                ('00000000-0000-0000-0000-000000000001', 'sink_max_retries',        '3')
+              ON CONFLICT(tenant_id, key) DO NOTHING;
+
+              -- Default sensitive name rules
+              INSERT INTO cdc_app.sensitive_name_rule(tenant_id, pattern) VALUES
+                ('00000000-0000-0000-0000-000000000001', '(?i)(ssn|national_id|tax_id|passport|password|secret|credit_card|card_number|cvv|pin)'),
+                ('00000000-0000-0000-0000-000000000001', '(?i)(email|phone|mobile|dob|birth_date|loyalty_score)')
+              ON CONFLICT DO NOTHING;
+
+              -- ── Connections (test sources) ────────────────────────────────
+              INSERT INTO cdc_app.connection(id, tenant_id, name, type, host, port, service_name)
+              VALUES
+                ('00000000-0000-0000-0001-000000000001',
+                 '00000000-0000-0000-0000-000000000001',
+                 'mongo_cache', 'mongodb',
+                 'mongodb.prod.svc.cluster.local', 27017, NULL),
+                ('00000000-0000-0000-0001-000000000002',
+                 '00000000-0000-0000-0000-000000000001',
+                 'pg_cache', 'postgresql',
+                 'postgresql.prod.svc.cluster.local', 5432, 'cache_testing'),
+                ('00000000-0000-0000-0001-000000000003',
+                 '00000000-0000-0000-0000-000000000001',
+                 'ora_cache', 'oracle',
+                 'oracle-xe.prod.svc.cluster.local', 1521, 'XEPDB1')
+              ON CONFLICT(tenant_id, name) DO NOTHING;
+
+              -- ── Pipelines (sources) ───────────────────────────────────────
+              INSERT INTO cdc_app.pipeline(id, tenant_id, connection_id, name, state)
+              VALUES
+                ('00000000-0000-0000-0002-000000000001',
+                 '00000000-0000-0000-0000-000000000001',
+                 '00000000-0000-0000-0001-000000000001',
+                 'mongo_cache', 'draft'),
+                ('00000000-0000-0000-0002-000000000002',
+                 '00000000-0000-0000-0000-000000000001',
+                 '00000000-0000-0000-0001-000000000002',
+                 'pg_cache', 'draft'),
+                ('00000000-0000-0000-0002-000000000003',
+                 '00000000-0000-0000-0000-000000000001',
+                 '00000000-0000-0000-0001-000000000003',
+                 'ora_cache', 'draft')
+              ON CONFLICT(tenant_id, connection_id) DO NOTHING;
+
+              -- Source databases
+              INSERT INTO cdc_app.source_database(pipeline_id, db_name, doris_db)
+              VALUES
+                ('00000000-0000-0000-0002-000000000001', 'cache_testing',  'ods_cache_testing'),
+                ('00000000-0000-0000-0002-000000000002', 'cache_testing',  'ods_cache_testing'),
+                ('00000000-0000-0000-0002-000000000003', 'CACHE_TESTING',  'ods_cache_testing')
+              ON CONFLICT(pipeline_id, db_name) DO NOTHING;
+
+              -- Draft releases (v1) for each test pipeline
+              INSERT INTO cdc_app.release(id, pipeline_id, version, status)
+              VALUES
+                ('00000000-0000-0000-0003-000000000001', '00000000-0000-0000-0002-000000000001', 1, 'draft'),
+                ('00000000-0000-0000-0003-000000000002', '00000000-0000-0000-0002-000000000002', 1, 'draft'),
+                ('00000000-0000-0000-0003-000000000003', '00000000-0000-0000-0002-000000000003', 1, 'draft')
+              ON CONFLICT(pipeline_id, version) DO NOTHING;
+
+              EOSQL
+
+              echo "=== CDC DB Init complete ==="

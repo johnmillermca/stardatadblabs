@@ -1,0 +1,11 @@
+# =============================================================================
+# CDC Namespace
+# All StarData CDC replication pods live here — isolated from the ETL
+# workloads in the prod/flink namespaces.
+# =============================================================================
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cdc
+  labels:
+    app.kubernetes.io/part-of: stardata-cdc
