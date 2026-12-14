@@ -83,7 +83,7 @@ spec:
         # ════════════════════════════════════════════════════════════
         - name: cdc-api
           image: 192.168.1.50:30500/cdc-api:v20261214-010000
-          imagePullPolicy: Always
+          imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 8010
               name: http
@@ -210,7 +210,7 @@ spec:
         # ════════════════════════════════════════════════════════════
         - name: cdc-monitor
           image: 192.168.1.50:30500/cdc-api:v20261214-010000
-          imagePullPolicy: Always
+          imagePullPolicy: IfNotPresent
           command:
             - python
             - -m
