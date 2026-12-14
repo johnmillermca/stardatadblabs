@@ -434,14 +434,28 @@ table.t tbody tr:hover td{background:#fafbfc;cursor:pointer}
         </div>
         <div id="s2-coll-list" style="max-height:320px;overflow-y:auto"><div class="empty">Select a connection in Step 1 first.</div></div>
       </div>
-      <div class="card">
-        <div style="padding:12px 16px;border-bottom:1px solid var(--line)">
-          <b id="s2-fields-title">Fields</b>
-          <div class="sub" id="s2-fields-sub">Select a collection to review its fields.</div>
+      <div class="card" style="display:flex;flex-direction:column;min-height:0">
+        <!-- ── Fields panel header: title + prev/next nav + search ── -->
+        <div style="padding:10px 16px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+          <div style="flex:1;min-width:0">
+            <b id="s2-fields-title" style="font-size:14px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Fields</b>
+            <div class="sub" id="s2-fields-sub" style="margin-top:1px">Select a table on the left.</div>
+          </div>
+          <!-- table counter + prev/next -->
+          <div id="s2-nav-wrap" style="display:none;align-items:center;gap:4px;flex-shrink:0">
+            <span class="sub" id="s2-nav-label" style="font-size:12px;white-space:nowrap"></span>
+            <button class="btn sm" id="s2-nav-prev" onclick="navTable(-1)" title="Previous table" style="padding:3px 8px;font-size:14px;line-height:1">‹</button>
+            <button class="btn sm" id="s2-nav-next" onclick="navTable(+1)" title="Next table"     style="padding:3px 8px;font-size:14px;line-height:1">›</button>
+          </div>
+          <!-- inline search within right panel (shows when ≥3 tables) -->
+          <div id="s2-field-search-wrap" style="display:none">
+            <input class="inp" id="s2-field-search" placeholder="Filter fields…"
+                   oninput="filterFieldRows()" style="font-size:12px;padding:4px 9px;width:160px">
+          </div>
         </div>
-        <div style="overflow-x:auto">
+        <div style="overflow-x:auto;flex:1">
           <table class="t"><thead><tr><th>Field / column</th><th>Type · in %</th><th>Sample</th><th>Lands in Doris as</th></tr></thead>
-          <tbody id="s2-fields-tbody"><tr><td colspan="4" class="empty">Select a collection on the left.</td></tr></tbody></table>
+          <tbody id="s2-fields-tbody"><tr><td colspan="4" class="empty">Select a table on the left.</td></tr></tbody></table>
         </div>
         <div style="padding:10px 16px;border-top:1px solid var(--line2);display:flex;gap:8px;flex-wrap:wrap">
           <span class="sub">Rules for all collections:</span>
@@ -1275,7 +1289,13 @@ function runChecks(){
 // ═══════════════════════════════════════════════════════════
 
 // All tables fetched from the API for the current connection (unfiltered)
-var _allTables = [];
+// All tables fetched from the API (unfiltered).
+// _visibleTables is the filtered subset currently shown in the left panel.
+// _activeTableIdx is the index within _visibleTables of the table whose
+// fields are showing in the right panel.
+var _allTables      = [];
+var _visibleTables  = [];
+var _activeTableIdx = -1;
 
 function loadTables(){
   var connId = (document.getElementById('s1-conn')||{}).value;
@@ -1283,18 +1303,14 @@ function loadTables(){
   var dbs = _s1SelectedDbs;
   document.getElementById('s2-coll-count').textContent = 'Loading…';
   document.getElementById('s2-coll-list').innerHTML = '<div class="empty">Loading…</div>';
-  // Clear search box on each fresh load
   var srch = document.getElementById('s2-table-search');
   if(srch) srch.value = '';
   document.getElementById('s2-search-wrap').style.display = 'none';
 
-  // API: GET /connections/{id}/tables?database=DBNAME (one db at a time; use first selected)
   var db = dbs[0] || '';
   apiGet('/connections/'+connId+'/tables'+(db?'?database='+encodeURIComponent(db):''), function(resp){
-    // API returns {"database":"...","tables":["TABLE1","TABLE2",...]}
     var rawTables = Array.isArray(resp) ? resp : (resp.tables || []);
     _allTables = rawTables.map(function(t){ return typeof t==='string' ? {name:t, schema:db} : t; });
-    // Show search box when there are many tables
     if(_allTables.length > 20){
       document.getElementById('s2-search-wrap').style.display = 'block';
     }
@@ -1302,42 +1318,32 @@ function loadTables(){
   }, function(){ document.getElementById('s2-coll-list').innerHTML='<div class="empty" style="color:var(--warn)">Failed to load tables. Check the connection.</div>'; });
 }
 
-// Applies the current mode (all / chosen / pattern) and the search box text,
-// then re-renders the table list without hitting the API again.
-function filterTableList(){
-  renderTableList();
-}
+function filterTableList(){ renderTableList(); }
 
 function renderTableList(){
   var mode    = _connMode;
   var pattern = (document.getElementById('s2-pattern')||{}).value || '';
   var search  = ((document.getElementById('s2-table-search')||{}).value || '').toLowerCase();
 
-  // Apply pattern filter (regex) for 'pattern' mode
   var filtered = _allTables;
   if(mode === 'pattern' && pattern){
-    try {
-      var rx = new RegExp(pattern, 'i');
-      filtered = _allTables.filter(function(t){ return rx.test(t.name); });
-    } catch(e) {
-      // Invalid regex — show all
-    }
+    try { var rx = new RegExp(pattern,'i'); filtered = _allTables.filter(function(t){ return rx.test(t.name); }); }
+    catch(e){}
   }
-
-  // Apply search box text filter (works in all modes)
   if(search){
     filtered = filtered.filter(function(t){
-      var label = (t.schema ? t.schema+'.'+t.name : t.name).toLowerCase();
-      return label.includes(search);
+      return (t.schema ? t.schema+'.'+t.name : t.name).toLowerCase().includes(search);
     });
   }
 
+  _visibleTables = filtered;
   var total   = _allTables.length;
   var showing = filtered.length;
 
   if(!total){
     document.getElementById('s2-coll-count').textContent = 'No tables found';
     document.getElementById('s2-coll-list').innerHTML = '<div class="empty">No tables found. Check the connection and selected databases.</div>';
+    _hideNav();
     return;
   }
 
@@ -1347,39 +1353,128 @@ function renderTableList(){
 
   if(!filtered.length){
     document.getElementById('s2-coll-list').innerHTML =
-      '<div class="empty">No tables match'+(mode==='pattern' && pattern?' the pattern':'')+
-      (search?' the search':'')+'.</div>';
+      '<div class="empty">No tables match'+(mode==='pattern'&&pattern?' the pattern':'')+(search?' the search':'')+'.</div>';
+    _hideNav();
     return;
   }
 
-  document.getElementById('s2-coll-list').innerHTML = filtered.map(function(t){
+  // Render left-panel rows; clicking anywhere on the row selects it
+  document.getElementById('s2-coll-list').innerHTML = filtered.map(function(t, idx){
     var label = t.schema ? t.schema+'.'+t.name : t.name;
-    // In 'chosen' mode checkboxes start ON; in 'all' mode they also start ON
-    // (all tables are replicated by default, user can untick to exclude).
-    var checked = ' class="on"';
-    return '<div style="display:flex;align-items:center;gap:8px;padding:7px 0;border-bottom:1px solid var(--line2)">' +
-      '<label class="ck"><i'+checked+'></i>'+esc(label)+'</label>' +
-      '<span class="sub" style="margin-left:auto"></span>' +
-      '<button class="btn sm" onclick="loadFieldsForTable(\''+esc(t.schema||'')+'\',\''+esc(t.name)+'\',this)">Fields</button></div>';
+    var isActive = idx === _activeTableIdx;
+    return '<div id="s2-trow-'+idx+'" onclick="selectTable('+idx+')" style="display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid var(--line2);cursor:pointer;border-radius:6px;transition:background .12s'+(isActive?';background:var(--acc-bg)':'')+'">' +
+      '<label class="ck" onclick="event.stopPropagation()"><i class="on"></i></label>' +
+      '<span style="font-size:13px;flex:1;'+(isActive?'color:var(--acc);font-weight:600':'')+'">'+esc(label)+'</span>' +
+      (isActive ? '<span class="chip" style="background:var(--acc);color:#fff;font-size:11px">viewing</span>' : '') +
+      '</div>';
   }).join('');
 
-  // Auto-load fields for the first visible table
-  if(filtered[0]) loadFieldsForTable(filtered[0].schema||'', filtered[0].name, null);
+  // Clamp active index after a filter change
+  if(_activeTableIdx < 0 || _activeTableIdx >= filtered.length){
+    _activeTableIdx = 0;
+  }
+  _selectTableAt(_activeTableIdx, /*scrollLeft=*/true);
 }
 
-function loadFieldsForTable(schema, tableName, btn){
+// Called when user clicks a row in the left panel
+function selectTable(idx){
+  _activeTableIdx = idx;
+  // Highlight the clicked row without re-rendering entire list
+  document.querySelectorAll('#s2-coll-list > div').forEach(function(el, i){
+    var active = i === idx;
+    el.style.background = active ? 'var(--acc-bg)' : '';
+    var lbl = el.querySelector('span');
+    if(lbl){ lbl.style.color = active ? 'var(--acc)' : ''; lbl.style.fontWeight = active ? '600' : ''; }
+    // show/hide "viewing" chip
+    var chip = el.querySelector('.chip');
+    if(active && !chip){
+      var c = document.createElement('span');
+      c.className = 'chip';
+      c.style.cssText = 'background:var(--acc);color:#fff;font-size:11px';
+      c.textContent = 'viewing';
+      el.appendChild(c);
+    } else if(!active && chip){ chip.remove(); }
+  });
+  _selectTableAt(idx, false);
+}
+
+function _selectTableAt(idx, scrollLeft){
+  var t = _visibleTables[idx];
+  if(!t) return;
+  _updateNav(idx);
+  if(scrollLeft){
+    var row = document.getElementById('s2-trow-'+idx);
+    if(row) row.scrollIntoView({block:'nearest'});
+  }
+  loadFieldsForTable(t.schema||'', t.name);
+}
+
+function _hideNav(){
+  document.getElementById('s2-nav-wrap').style.display = 'none';
+  document.getElementById('s2-field-search-wrap').style.display = 'none';
+}
+
+function _updateNav(idx){
+  var n = _visibleTables.length;
+  var wrap = document.getElementById('s2-nav-wrap');
+  if(n <= 1){ wrap.style.display = 'none'; }
+  else {
+    wrap.style.display = 'flex';
+    document.getElementById('s2-nav-label').textContent = (idx+1)+' / '+n;
+    document.getElementById('s2-nav-prev').disabled = idx === 0;
+    document.getElementById('s2-nav-next').disabled = idx === n-1;
+  }
+  // Show field search box when ≥3 tables (keeps it uncluttered for 1-2)
+  document.getElementById('s2-field-search-wrap').style.display = n >= 3 ? 'block' : 'none';
+  var fi = document.getElementById('s2-field-search');
+  if(fi) fi.value = '';
+}
+
+// ‹ / › prev/next table
+function navTable(delta){
+  var next = _activeTableIdx + delta;
+  if(next < 0 || next >= _visibleTables.length) return;
+  _activeTableIdx = next;
+  // Update left-panel highlight
+  document.querySelectorAll('#s2-coll-list > div').forEach(function(el, i){
+    var active = i === next;
+    el.style.background = active ? 'var(--acc-bg)' : '';
+    var lbl = el.querySelector('span');
+    if(lbl){ lbl.style.color = active ? 'var(--acc)' : ''; lbl.style.fontWeight = active ? '600' : ''; }
+    var chip = el.querySelector('.chip');
+    if(active && !chip){
+      var c = document.createElement('span'); c.className='chip';
+      c.style.cssText='background:var(--acc);color:#fff;font-size:11px'; c.textContent='viewing';
+      el.appendChild(c);
+    } else if(!active && chip){ chip.remove(); }
+  });
+  _selectTableAt(next, /*scrollLeft=*/true);
+}
+
+// Filter field rows in the right panel without another API call
+function filterFieldRows(){
+  var q = (document.getElementById('s2-field-search').value||'').toLowerCase();
+  document.querySelectorAll('#s2-fields-tbody tr').forEach(function(tr){
+    if(!q){ tr.style.display=''; return; }
+    var txt = (tr.textContent||'').toLowerCase();
+    tr.style.display = txt.includes(q) ? '' : 'none';
+  });
+}
+
+function loadFieldsForTable(schema, tableName){
   var connId = (document.getElementById('s1-conn')||{}).value;
   if(!connId) return;
   var label = schema ? schema+'.'+tableName : tableName;
   document.getElementById('s2-fields-title').textContent = label;
-  document.getElementById('s2-fields-sub').textContent = 'Loading fields…';
+  document.getElementById('s2-fields-sub').textContent = 'Loading…';
   document.getElementById('s2-fields-tbody').innerHTML = '<tr><td colspan="4" class="empty">Loading…</td></tr>';
+  var fi = document.getElementById('s2-field-search'); if(fi) fi.value='';
   var db = (_s1SelectedDbs && _s1SelectedDbs[0]) || '';
   var url = '/api/cdc/connections/'+connId+'/columns?table='+encodeURIComponent(tableName)+
             (schema?'&schema='+encodeURIComponent(schema):'')+
             (db?'&database='+encodeURIComponent(db):'');
   fetch(url).then(function(r){return r.ok?r.json():Promise.reject('HTTP '+r.status);}).then(function(cols){
-    document.getElementById('s2-fields-sub').textContent = '· '+cols.length+' fields found';
+    document.getElementById('s2-fields-sub').textContent = '· '+cols.length+' fields';
     var landOpts = ['Column as is','JSON column (VARIANT)','Mask: hash','Mask: last 4','Exclude','Into _extra'];
     document.getElementById('s2-fields-tbody').innerHTML = cols.map(function(c){
       var isMeta = c.name.startsWith('_cdc');
