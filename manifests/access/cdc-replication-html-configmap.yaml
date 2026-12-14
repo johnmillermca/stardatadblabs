@@ -988,10 +988,10 @@ data:
         var rows = list.map(function(c){
           var host = c.host || c.mongo_hosts || '—';
           var schema = c.oracle_schema || c.pg_schema || c.mongo_database || '—';
-          var typeColor = c.db_type==='mongodb'?'#e8f4fd;color:#1565c0': c.db_type==='oracle'?'#fff2e0;color:#7c3a00': '#e8fdf4;color:#065f46';
+          var typeColor = c.source_type==='mongodb'?'#e8f4fd;color:#1565c0': c.source_type==='oracle'?'#fff2e0;color:#7c3a00': '#e8fdf4;color:#065f46';
           return '<tr>'+
             '<td style="font-weight:600">'+esc(c.name)+'</td>'+
-            '<td><span class="chip" style="background:'+typeColor+'">'+esc((c.db_type||'').toUpperCase())+'</span></td>'+
+            '<td><span class="chip" style="background:'+typeColor+'">'+esc((c.source_type||'').toUpperCase())+'</span></td>'+
             '<td class="sub">'+esc(host)+(c.port?':'+esc(c.port):'')+'</td>'+
             '<td class="sub">'+esc(schema)+'</td>'+
             '<td style="white-space:nowrap">'+
@@ -1018,7 +1018,7 @@ data:
           s('cm-cdb',c.oracle_cdb); s('cm-pdb',c.oracle_pdb); s('cm-schema',c.oracle_schema);
           s('cm-pg-db',c.pg_database); s('cm-pg-schema',c.pg_schema);
           s('cm-mongo-hosts',c.mongo_hosts); s('cm-mongo-user',c.username); s('cm-mongo-db',c.mongo_database); s('cm-mongo-rs',c.mongo_replica_set);
-          var dbt = document.getElementById('cm-dbtype'); if(dbt) dbt.value = c.db_type||'mongodb';
+          var dbt = document.getElementById('cm-dbtype'); if(dbt) dbt.value = c.source_type||'mongodb';
         }
       } else {
         var dbt = document.getElementById('cm-dbtype'); if(dbt) dbt.value='mongodb';
@@ -1038,7 +1038,7 @@ data:
 
     function _connBody(){
       var t = document.getElementById('cm-dbtype').value;
-      var body = { name: document.getElementById('cm-name').value.trim(), db_type: t };
+      var body = { name: document.getElementById('cm-name').value.trim(), source_type: t };
       if(t==='oracle'||t==='postgresql'){
         body.host = document.getElementById('cm-host').value.trim();
         body.port = document.getElementById('cm-port').value.trim();
@@ -1084,12 +1084,15 @@ data:
       resEl.style.display='none';
       var doTest = function(id){
         fetch('/api/cdc/connections/'+id+'/test', {method:'POST'})
-          .then(function(r){ return r.ok ? r.json() : r.json().then(function(e){ throw new Error(e.detail||'Test failed'); }); })
+          .then(function(r){ return r.ok ? r.json() : r.json().then(function(e){
+            var msg = Array.isArray(e.detail) ? e.detail.map(function(x){return x.msg||JSON.stringify(x);}).join('; ') : (e.detail||e.message||'Test failed');
+            throw new Error(msg);
+          }); })
           .then(function(d){
             resEl.style.display='block';
             resEl.style.background = d.ok ? var_ok_bg : var_err_bg;
             resEl.style.color      = d.ok ? var_ok : var_err;
-            resEl.textContent = d.ok ? '✓ Connection successful' : '✗ '+d.error;
+            resEl.textContent = d.ok ? '✓ Connection successful' : '✗ '+(d.message||d.error||'Connection failed');
           })
           .catch(function(e){ resEl.style.display='block'; resEl.style.background='#ffeded'; resEl.style.color='#c92a2a'; resEl.textContent='✗ '+e.message; })
           .finally(function(){ btn.disabled=false; btn.textContent='Test connection'; });

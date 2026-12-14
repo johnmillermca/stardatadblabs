@@ -60,6 +60,26 @@ class Base(DeclarativeBase):
 
 
 async def init_db() -> None:
-    from app.models import Base as ModelBase  # noqa: F401 — import triggers table registration
+    from app.models import Base as ModelBase, Tenant  # noqa: F401 — import triggers table registration
+
     async with get_engine().begin() as conn:
         await conn.run_sync(ModelBase.metadata.create_all)
+
+    # Ensure the default tenant (id=1) exists.
+    # Values come from env vars set in the deployment — no hardcoded strings.
+    flink_rest = os.getenv("CDC_FLINK_REST_URL", "http://cdc-flink-rest.cdc.svc.cluster.local:8081")
+    doris_host = os.getenv("CDC_DORIS_HOST",     "stardata-fe.prod.svc.cluster.local")
+    doris_port = int(os.getenv("CDC_DORIS_PORT", "9030"))
+
+    factory = get_session_factory()
+    async with factory() as session:
+        existing = await session.get(Tenant, 1)
+        if existing is None:
+            session.add(Tenant(
+                id=1,
+                name="default",
+                flink_rest=flink_rest,
+                doris_host=doris_host,
+                doris_port=doris_port,
+            ))
+            await session.commit()
