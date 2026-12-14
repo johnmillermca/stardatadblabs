@@ -1378,74 +1378,62 @@ function renderTableList(){
   _selectTableAt(_activeTableIdx, /*scrollLeft=*/true);
 }
 
-// Toggle a table row's checkbox (include/exclude the table)
-function toggleTableRow(el){
-  var checked = el.textContent === '✓';
-  el.textContent  = checked ? '' : '✓';
-  el.style.background   = checked ? '' : 'var(--acc)';
-  el.style.borderColor  = checked ? 'var(--line)' : 'var(--acc)';
-}
-
-// Called when user clicks the table name — loads fields for that table
-function selectTable(idx){
-  _activeTableIdx = idx;
+// Returns the list of {rowIdx, table} objects for all currently CHECKED rows.
+// rowIdx is the DOM position in #s2-coll-list; table is the _visibleTables entry.
+function _checkedRows(){
+  var result = [];
   document.querySelectorAll('#s2-coll-list > div').forEach(function(el, i){
-    var active = i === idx;
-    el.style.background = active ? 'var(--acc-bg)' : '';
-    var lbl = el.querySelector('.s2-trow-lbl');
-    if(lbl){ lbl.style.color = active ? 'var(--acc)' : ''; lbl.style.fontWeight = active ? '600' : ''; }
-    var chip = el.querySelector('.s2-view-chip');
-    if(active && !chip){
-      var c = document.createElement('span');
-      c.className = 'chip s2-view-chip';
-      c.style.cssText = 'background:var(--acc);color:#fff;font-size:11px;pointer-events:none';
-      c.textContent = 'viewing';
-      el.appendChild(c);
-    } else if(!active && chip){ chip.remove(); }
+    var ck = el.querySelector('i');
+    if(ck && ck.textContent === '✓'){
+      result.push({rowIdx: i, table: _visibleTables[i]});
+    }
   });
-  _selectTableAt(idx, false);
+  return result;
 }
 
-function _selectTableAt(idx, scrollLeft){
-  var t = _visibleTables[idx];
-  if(!t) return;
-  _updateNav(idx);
-  if(scrollLeft){
-    var row = document.getElementById('s2-trow-'+idx);
-    if(row) row.scrollIntoView({block:'nearest'});
+// Toggle a table row's checkbox.
+// When checking a table: immediately navigate to it in the right panel.
+// When unchecking: if it was the active table, move to the next checked one.
+function toggleTableRow(ckEl){
+  var wasChecked = ckEl.textContent === '✓';
+  // Flip the visual
+  ckEl.textContent        = wasChecked ? '' : '✓';
+  ckEl.style.background   = wasChecked ? '' : 'var(--acc)';
+  ckEl.style.borderColor  = wasChecked ? 'var(--line)' : 'var(--acc)';
+
+  // Find the row index from its parent div id  ("s2-trow-N")
+  var row = ckEl.closest('div[id^="s2-trow-"]');
+  var rowIdx = row ? parseInt(row.id.replace('s2-trow-',''), 10) : -1;
+
+  if(!wasChecked){
+    // Just checked → navigate to this table
+    _setActiveRow(rowIdx);
+  } else {
+    // Just unchecked → if this was the active table, move to first remaining checked
+    if(_activeTableIdx === rowIdx){
+      var remaining = _checkedRows();
+      if(remaining.length > 0){
+        _setActiveRow(remaining[0].rowIdx);
+      } else {
+        // No tables checked — clear the right panel
+        _activeTableIdx = -1;
+        _hideNav();
+        document.getElementById('s2-fields-title').textContent = 'Fields';
+        document.getElementById('s2-fields-sub').textContent = 'Check a table on the left to view its fields.';
+        document.getElementById('s2-fields-tbody').innerHTML = '<tr><td colspan="4" class="empty">No table selected.</td></tr>';
+      }
+    }
   }
-  loadFieldsForTable(t.schema||'', t.name);
+  _refreshNavCheckedCount();
 }
 
-function _hideNav(){
-  document.getElementById('s2-nav-wrap').style.display = 'none';
-  document.getElementById('s2-field-search-wrap').style.display = 'none';
-}
-
-function _updateNav(idx){
-  var n = _visibleTables.length;
-  var wrap = document.getElementById('s2-nav-wrap');
-  if(n <= 1){ wrap.style.display = 'none'; }
-  else {
-    wrap.style.display = 'flex';
-    document.getElementById('s2-nav-label').textContent = (idx+1)+' / '+n;
-    document.getElementById('s2-nav-prev').disabled = idx === 0;
-    document.getElementById('s2-nav-next').disabled = idx === n-1;
-  }
-  // Show field search box when ≥3 tables (keeps it uncluttered for 1-2)
-  document.getElementById('s2-field-search-wrap').style.display = n >= 3 ? 'block' : 'none';
-  var fi = document.getElementById('s2-field-search');
-  if(fi) fi.value = '';
-}
-
-// ‹ / › prev/next table
-function navTable(delta){
-  var next = _activeTableIdx + delta;
-  if(next < 0 || next >= _visibleTables.length) return;
-  _activeTableIdx = next;
+// Highlight the active row and update the right-panel nav counter
+// based on checked rows only.
+function _setActiveRow(rowIdx){
+  _activeTableIdx = rowIdx;
   // Update left-panel highlight
   document.querySelectorAll('#s2-coll-list > div').forEach(function(el, i){
-    var active = i === next;
+    var active = i === rowIdx;
     el.style.background = active ? 'var(--acc-bg)' : '';
     var lbl = el.querySelector('.s2-trow-lbl');
     if(lbl){ lbl.style.color = active ? 'var(--acc)' : ''; lbl.style.fontWeight = active ? '600' : ''; }
@@ -1456,7 +1444,57 @@ function navTable(delta){
       el.appendChild(c);
     } else if(!active && chip){ chip.remove(); }
   });
-  _selectTableAt(next, /*scrollLeft=*/true);
+  var t = _visibleTables[rowIdx];
+  if(t){
+    _refreshNavCheckedCount();
+    loadFieldsForTable(t.schema||'', t.name);
+    var row = document.getElementById('s2-trow-'+rowIdx);
+    if(row) row.scrollIntoView({block:'nearest'});
+  }
+}
+
+// Called when user clicks the table name text — loads fields for that table
+function selectTable(rowIdx){
+  _setActiveRow(rowIdx);
+}
+
+function _selectTableAt(rowIdx, scrollLeft){
+  _setActiveRow(rowIdx);
+}
+
+function _hideNav(){
+  document.getElementById('s2-nav-wrap').style.display = 'none';
+  document.getElementById('s2-field-search-wrap').style.display = 'none';
+}
+
+// Update nav counter/arrows based on checked rows only
+function _refreshNavCheckedCount(){
+  var checked = _checkedRows();
+  var n = checked.length;
+  var wrap = document.getElementById('s2-nav-wrap');
+  // Position of active table within checked list
+  var pos = checked.findIndex(function(r){ return r.rowIdx === _activeTableIdx; });
+  if(n <= 1){ wrap.style.display = 'none'; }
+  else {
+    wrap.style.display = 'flex';
+    document.getElementById('s2-nav-label').textContent = (pos+1)+' / '+n;
+    document.getElementById('s2-nav-prev').disabled = pos <= 0;
+    document.getElementById('s2-nav-next').disabled = pos >= n-1;
+  }
+  document.getElementById('s2-field-search-wrap').style.display = n >= 3 ? 'block' : 'none';
+}
+
+// Keep _updateNav for backward compat (called from renderTableList via _selectTableAt)
+function _updateNav(idx){ _refreshNavCheckedCount(); }
+
+// ‹ / › prev/next — only moves between CHECKED tables
+function navTable(delta){
+  var checked = _checkedRows();
+  if(!checked.length) return;
+  var pos = checked.findIndex(function(r){ return r.rowIdx === _activeTableIdx; });
+  var nextPos = pos + delta;
+  if(nextPos < 0 || nextPos >= checked.length) return;
+  _setActiveRow(checked[nextPos].rowIdx);
 }
 
 // Filter field rows in the right panel without another API call
