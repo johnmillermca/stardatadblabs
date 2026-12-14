@@ -43,6 +43,20 @@ data:
             add_header            Cache-Control "no-store" always;
         }
 
+        # Proxy /api/cdc/<path> → CDC API service in cdc namespace
+        location /api/cdc/ {
+            proxy_pass            http://cdc-api.cdc.svc.cluster.local:8010/api/cdc/;
+            proxy_set_header      Host              $host;
+            proxy_set_header      X-Real-IP         $remote_addr;
+            proxy_set_header      X-Forwarded-For   $proxy_add_x_forwarded_for;
+            proxy_set_header      Connection        "";
+            proxy_http_version    1.1;
+            proxy_read_timeout    300s;
+            proxy_connect_timeout 10s;
+            proxy_send_timeout    300s;
+            add_header            Cache-Control "no-store" always;
+        }
+
         location / {
             try_files $uri /console.html;
         }
@@ -92,6 +106,12 @@ spec:
             - name: etl-flink-html
               mountPath: /usr/share/nginx/html/etl-flink.html
               subPath: etl-flink.html
+            - name: cdc-replication-html
+              mountPath: /usr/share/nginx/html/cdc-replication.html
+              subPath: cdc-replication.html
+            - name: console-index-html
+              mountPath: /usr/share/nginx/html/console.html
+              subPath: console.html
           resources:
             requests:
               cpu: "50m"
@@ -118,6 +138,12 @@ spec:
         - name: etl-flink-html
           configMap:
             name: etl-flink-html
+        - name: cdc-replication-html
+          configMap:
+            name: cdc-replication-html
+        - name: console-index-html
+          configMap:
+            name: console-index-html
 ---
 apiVersion: v1
 kind: Service
