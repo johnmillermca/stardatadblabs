@@ -1,0 +1,940 @@
+"""
+CDC API — process router (GoldenGate/Fivetran-style Capture + Apply processes).
+
+Separate CAPTURE and APPLY processes per source, with:
+  • Start/stop each independently
+  • Add/remove tables to a running capture/apply process
+  • Live progress view (staging file stats, Doris row counts)
+  • Setup endpoint: provision all 3 CDC jobs (oracle, postgres, mongodb) in one call
+  • Data preview: query Doris for the first N rows of a replicated table
+
+Endpoints:
+  POST /api/cdc/process/setup            — provision 3 jobs from cache_testing
+  POST /api/cdc/process/{id}/capture/start
+  POST /api/cdc/process/{id}/capture/stop
+  GET  /api/cdc/process/{id}/capture/status
+  GET  /api/cdc/process/{id}/capture/sql
+  POST /api/cdc/process/{id}/apply/start
+  POST /api/cdc/process/{id}/apply/stop
+  GET  /api/cdc/process/{id}/apply/status
+  GET  /api/cdc/process/{id}/apply/sql
+  POST /api/cdc/process/{id}/tables/add
+  POST /api/cdc/process/{id}/tables/remove
+  GET  /api/cdc/process/{id}/progress
+  GET  /api/cdc/process/{id}/data/{doris_db}/{table}
+  GET  /api/cdc/process/staging
+"""
+from __future__ import annotations
+
+import logging
+import os
+from datetime import datetime
+from typing import Optional
+
+import httpx
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.database import get_session
+from app.models import Connection, Event, Pipeline, PipelineLog, PipelineTable, Run
+from app.process_engine import (
+    _doris_db, _get_settings, _staging_path, _write_log,
+    build_oracle_capture_sql, build_postgres_capture_sql, build_mongodb_capture_sql,
+    build_apply_sql, ensure_doris_table, start_capture_process, start_apply_process,
+    _flink_get, _flink_post, _cancel_flink_job,
+)
+
+log = logging.getLogger(__name__)
+router = APIRouter(prefix="/api/cdc/process", tags=["process"])
+
+FLINK_REST   = os.getenv("CDC_FLINK_REST_URL", "http://cdc-flink-rest.cdc.svc.cluster.local:8081")
+STAGING_BASE = os.getenv("CDC_STAGING_BASE", "/staging")
+DORIS_HOST   = os.getenv("CDC_DORIS_HOST", "stardata-fe.prod.svc.cluster.local")
+DORIS_PORT   = os.getenv("CDC_DORIS_MYSQL_PORT", "9030")
+DORIS_USER   = os.getenv("CDC_DORIS_USER", "root")
+DORIS_PASS   = os.getenv("CDC_DORIS_PASSWORD", "")
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Pydantic models
+# ─────────────────────────────────────────────────────────────────────────────
+
+class TableSpec(BaseModel):
+    source_database: str
+    collection_name: str
+    doris_db:    Optional[str] = None
+    doris_table: Optional[str] = None
+
+class SetupIn(BaseModel):
+    oracle_conn_id:   int = 5    # oracle_cache_testing
+    postgres_conn_id: int = 32   # ci_postgres
+    mongodb_conn_id:  int = 33   # ci_mongodb
+    tables: list[str] = ["customers", "orders", "products", "order_items"]
+
+class AddTableIn(BaseModel):
+    source_database: str
+    collection_name: str
+    doris_db:    Optional[str] = None
+    doris_table: Optional[str] = None
+
+class RemoveTableIn(BaseModel):
+    collection_name: str
+    source_database: Optional[str] = None
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Helpers
+# ─────────────────────────────────────────────────────────────────────────────
+
+async def _load_pipeline(source_id: int, session: AsyncSession) -> Pipeline:
+    p = await session.get(Pipeline, source_id)
+    if not p:
+        raise HTTPException(404, f"Source {source_id} not found")
+    return p
+
+async def _load_pipeline_conn_tables(source_id: int, session: AsyncSession):
+    p = await _load_pipeline(source_id, session)
+    conn = await session.get(Connection, p.connection_id)
+    if not conn:
+        raise HTTPException(422, f"Connection {p.connection_id} not found")
+    tables = (await session.execute(
+        select(PipelineTable).where(
+            PipelineTable.pipeline_id == source_id,
+            PipelineTable.paused == False,
+        )
+    )).scalars().all()
+    return p, conn, list(tables)
+
+def _flink_job_name(source_id: int, process_type: str, source_type: str) -> str:
+    return f"cdc-{process_type}-{source_type.lower()}-{source_id}"
+
+
+async def _get_capture_job_id(p: Pipeline) -> Optional[str]:
+    """Extract the capture Flink job ID stored in pipeline.flink_job_id (prefixed 'capture:')."""
+    if not p.flink_job_id:
+        return None
+    if p.flink_job_id.startswith("capture:"):
+        return p.flink_job_id[8:]
+    return None
+
+async def _get_apply_job_id(p: Pipeline) -> Optional[str]:
+    """Extract the apply Flink job ID stored in pipeline.error_msg (prefixed 'apply:') as a sideband."""
+    # Store apply job ID in a PipelineLog entry since the model has only one flink_job_id
+    # We use the latest apply-phase log with a job ID
+    return None   # will be fetched live from Flink
+
+
+async def _find_job_by_name(job_name_part: str) -> Optional[dict]:
+    """Find a running Flink job containing job_name_part in its name."""
+    try:
+        jobs = await _flink_get("/jobs/overview")
+        for j in jobs.get("jobs", []):
+            if job_name_part in j.get("name", ""):
+                return j
+    except Exception:
+        pass
+    return None
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# POST /setup  — provision 3 CDC jobs from cache_testing
+# ─────────────────────────────────────────────────────────────────────────────
+
+@router.post("/setup")
+async def setup_cdc_jobs(body: SetupIn, session: AsyncSession = Depends(get_session)):
+    """
+    One-shot setup: creates 3 CDC pipelines (oracle, postgres, mongodb)
+    targeting cache_testing with the common tables, then creates Doris target
+    databases and tables, then starts capture processes for each.
+
+    This mirrors running three GoldenGate ADD EXTRACT commands in one go.
+    """
+    results = {}
+
+    for source_type, conn_id in [
+        ("oracle",     body.oracle_conn_id),
+        ("postgresql", body.postgres_conn_id),
+        ("mongodb",    body.mongodb_conn_id),
+    ]:
+        try:
+            conn = await session.get(Connection, conn_id)
+            if not conn:
+                results[source_type] = {"ok": False, "error": f"Connection {conn_id} not found"}
+                continue
+
+            # Find or create pipeline
+            existing = (await session.execute(
+                select(Pipeline).where(Pipeline.connection_id == conn_id)
+            )).scalar_one_or_none()
+
+            if existing:
+                pipeline = existing
+                pipeline.status = "approved"
+                log.info("Using existing pipeline %d for %s", pipeline.id, source_type)
+            else:
+                pipeline = Pipeline(
+                    tenant_id=1,
+                    connection_id=conn_id,
+                    name=f"cache_testing_{source_type}",
+                    source_type=source_type,
+                    status="approved",
+                )
+                session.add(pipeline)
+                await session.flush()
+                log.info("Created pipeline %d for %s", pipeline.id, source_type)
+
+            # Determine table names per source type
+            if source_type == "oracle":
+                source_db = "CACHE_TESTING"
+                table_names = [t.upper() for t in body.tables]
+            elif source_type == "postgresql":
+                source_db = "cache_testing"
+                table_names = [f"public.{t}" for t in body.tables]
+            else:
+                source_db = "cache_testing"
+                table_names = body.tables
+
+            # Upsert pipeline tables
+            existing_tables = (await session.execute(
+                select(PipelineTable).where(PipelineTable.pipeline_id == pipeline.id)
+            )).scalars().all()
+            existing_names = {t.collection_name for t in existing_tables}
+
+            added_tables = []
+            for tname in table_names:
+                if tname not in existing_names:
+                    pt = PipelineTable(
+                        pipeline_id=pipeline.id,
+                        source_database=source_db,
+                        collection_name=tname,
+                        doris_db=_doris_db(source_type, source_db),
+                        doris_table=tname.lower().replace("public.", "").replace(".", "_"),
+                        write_mode="current_state",
+                        delete_mode="mark_deleted",
+                        paused=False,
+                        status="pending",
+                    )
+                    session.add(pt)
+                    added_tables.append(tname)
+
+            await session.flush()
+
+            # Reload tables
+            all_tables = (await session.execute(
+                select(PipelineTable).where(
+                    PipelineTable.pipeline_id == pipeline.id,
+                    PipelineTable.paused == False,
+                )
+            )).scalars().all()
+
+            # Ensure Doris databases and tables exist
+            doris_created = []
+            for t in all_tables:
+                try:
+                    full_name = await ensure_doris_table(session, pipeline, conn, t)
+                    doris_created.append(full_name)
+                except Exception as e:
+                    log.warning("Could not create Doris table for %s.%s: %s",
+                                source_type, t.collection_name, e)
+
+            await session.commit()
+
+            results[source_type] = {
+                "ok":           True,
+                "pipeline_id":  pipeline.id,
+                "tables_added": added_tables,
+                "doris_tables": doris_created,
+                "table_count":  len(all_tables),
+                "status":       pipeline.status,
+            }
+
+        except Exception as e:
+            log.exception("Setup failed for %s", source_type)
+            results[source_type] = {"ok": False, "error": str(e)}
+
+    return {
+        "ok":     all(v.get("ok") for v in results.values()),
+        "results": results,
+        "message": "Use POST /api/cdc/process/{id}/capture/start to begin capture for each source",
+    }
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# CAPTURE endpoints
+# ─────────────────────────────────────────────────────────────────────────────
+
+@router.post("/{source_id}/capture/start")
+async def start_capture(source_id: int, session: AsyncSession = Depends(get_session)):
+    """
+    Start the CAPTURE process (source DB → staging files).
+
+    GoldenGate equivalent: START EXTRACT <ext_name>
+    Fivetran equivalent:   Enable connector
+    """
+    p, conn, tables = await _load_pipeline_conn_tables(source_id, session)
+    if not tables:
+        raise HTTPException(422, "No tables configured. Add tables first via POST /process/{id}/tables/add")
+
+    # Check if capture already running
+    existing_job = await _find_job_by_name(f"cdc-capture-{p.source_type.lower()}-{p.id}")
+    if existing_job and existing_job.get("state") in ("RUNNING", "CREATED"):
+        raise HTTPException(400, f"Capture already running: job {existing_job['jid']}")
+
+    p.status = "starting"
+    p.error_msg = None
+    session.add(Event(pipeline_id=source_id, kind="capture_start",
+                      description=f"Capture process starting for {len(tables)} tables"))
+    await session.commit()
+
+    try:
+        job_id = await start_capture_process(session, p, conn, tables)
+        # Store capture job ID as "capture:<id>"
+        p.flink_job_id = f"capture:{job_id}"
+        p.status = "snapshotting"
+
+        # Mark tables as running
+        for t in tables:
+            t.status = "running"
+
+        session.add(Event(pipeline_id=source_id, kind="capture_start",
+                          description=f"CAPTURE job {job_id} running — writing to {STAGING_BASE}/{p.source_type.lower()}"))
+        await session.commit()
+
+        return {
+            "ok": True,
+            "capture_job_id": job_id,
+            "staging_path": f"{STAGING_BASE}/{p.source_type.lower()}/{tables[0].source_database.lower()}",
+            "tables": [t.collection_name for t in tables],
+            "status": p.status,
+        }
+    except Exception as e:
+        p.status = "error"
+        p.error_msg = f"Capture start failed: {e}"
+        await session.commit()
+        raise HTTPException(500, f"Capture start failed: {e}")
+
+
+@router.post("/{source_id}/capture/stop")
+async def stop_capture(source_id: int, session: AsyncSession = Depends(get_session)):
+    """
+    Stop the CAPTURE process (save position, stop Flink job).
+
+    GoldenGate equivalent: STOP EXTRACT <ext_name>
+    """
+    p = await _load_pipeline(source_id, session)
+    capture_job_id = await _get_capture_job_id(p)
+
+    if not capture_job_id:
+        # Try to find by name
+        job = await _find_job_by_name(f"cdc-capture-{p.source_type.lower()}-{p.id}")
+        if job:
+            capture_job_id = job["jid"]
+
+    if capture_job_id:
+        try:
+            await _cancel_flink_job(capture_job_id)
+        except Exception as e:
+            log.warning("Could not cancel capture job %s: %s", capture_job_id, e)
+
+    p.status = "paused"
+    p.flink_job_id = None
+    session.add(Event(pipeline_id=source_id, kind="capture_stop",
+                      description="CAPTURE process stopped"))
+    await _write_log(session, source_id, "capture", "INFO",
+                     f"CAPTURE process stopped. Staging files preserved.")
+    await session.commit()
+    return {"ok": True, "capture_job_id": capture_job_id, "status": p.status}
+
+
+@router.get("/{source_id}/capture/status")
+async def capture_status(source_id: int, session: AsyncSession = Depends(get_session)):
+    """Live capture process status — job state, lag, redo log, staging file count."""
+    p, conn, tables = await _load_pipeline_conn_tables(source_id, session)
+    capture_job_id = await _get_capture_job_id(p)
+
+    # Find job by name if ID not stored
+    if not capture_job_id:
+        job = await _find_job_by_name(f"cdc-capture-{p.source_type.lower()}-{p.id}")
+        if job:
+            capture_job_id = job["jid"]
+
+    flink_state = None
+    lag_ms = None
+    redo_info = {}
+    source_metrics = {}
+
+    if capture_job_id:
+        try:
+            jinfo = await _flink_get(f"/jobs/{capture_job_id}")
+            flink_state = jinfo.get("state")
+            # Get vertex metrics
+            vertices = await _flink_get(f"/jobs/{capture_job_id}/vertices")
+            for v in vertices.get("vertices", []):
+                if "source" in v.get("name", "").lower():
+                    try:
+                        m = await _flink_get(
+                            f"/jobs/{capture_job_id}/vertices/{v['id']}/metrics"
+                            "?get=currentEmitEventTimeLag,numRecordsOutPerSecond,"
+                            "debezium.current_scn,debezium.min_scn,debezium.redo_log_name"
+                        )
+                        mmap = {x["id"]: x.get("value") for x in m}
+                        lag_ms = mmap.get("currentEmitEventTimeLag")
+                        source_metrics = {
+                            "records_per_sec": mmap.get("numRecordsOutPerSecond"),
+                            "lag_ms": lag_ms,
+                        }
+                        if p.source_type == "oracle":
+                            redo_info = {
+                                "current_scn":  mmap.get("debezium.current_scn"),
+                                "min_scn":      mmap.get("debezium.min_scn"),
+                                "redo_log":     mmap.get("debezium.redo_log_name"),
+                            }
+                    except Exception:
+                        pass
+        except Exception as e:
+            flink_state = f"error: {e}"
+
+    # Staging file stats
+    staging_stats = await _staging_stats(p.source_type, tables)
+
+    return {
+        "source_id":        source_id,
+        "source_type":      p.source_type,
+        "pipeline_status":  p.status,
+        "capture_job_id":   capture_job_id,
+        "flink_state":      flink_state,
+        "lag_ms":           lag_ms,
+        "source_metrics":   source_metrics,
+        "redo_log":         redo_info,
+        "tables":           [t.collection_name for t in tables],
+        "staging_stats":    staging_stats,
+    }
+
+
+@router.get("/{source_id}/capture/sql")
+async def preview_capture_sql(source_id: int, session: AsyncSession = Depends(get_session)):
+    """Preview the generated Flink SQL for the capture process."""
+    p, conn, tables = await _load_pipeline_conn_tables(source_id, session)
+    s = await _get_settings(session, source_id)
+    stype = p.source_type.lower()
+    if stype == "oracle":
+        sql = build_oracle_capture_sql(p, conn, tables, s)
+    elif stype == "postgresql":
+        sql = build_postgres_capture_sql(p, conn, tables, s)
+    else:
+        sql = build_mongodb_capture_sql(p, conn, tables, s)
+    return {"source_id": source_id, "source_type": stype,
+            "sql": sql, "table_count": len(tables), "settings": s}
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# APPLY endpoints
+# ─────────────────────────────────────────────────────────────────────────────
+
+@router.post("/{source_id}/apply/start")
+async def start_apply(source_id: int, session: AsyncSession = Depends(get_session)):
+    """
+    Start the APPLY process (staging files → Doris).
+
+    GoldenGate equivalent: START REPLICAT <rep_name>
+    Fivetran equivalent:   Connector writes data to destination
+    """
+    p, conn, tables = await _load_pipeline_conn_tables(source_id, session)
+    if not tables:
+        raise HTTPException(422, "No tables configured")
+
+    # Check if staging has data
+    stats = await _staging_stats(p.source_type, tables)
+    total_files = sum(s.get("file_count", 0) for s in stats.values())
+    if total_files == 0:
+        log.info("Apply started with 0 staging files for pipeline %d — apply will wait for capture", source_id)
+
+    # Ensure Doris tables exist
+    for t in tables:
+        try:
+            await ensure_doris_table(session, p, conn, t)
+        except Exception as e:
+            log.warning("Could not ensure Doris table: %s", e)
+
+    # Check if apply already running
+    existing_job = await _find_job_by_name(f"cdc-apply-{p.source_type.lower()}-{p.id}")
+    if existing_job and existing_job.get("state") in ("RUNNING", "CREATED"):
+        raise HTTPException(400, f"Apply already running: job {existing_job['jid']}")
+
+    session.add(Event(pipeline_id=source_id, kind="apply_start",
+                      description=f"APPLY process starting — {len(tables)} tables → Doris"))
+    await session.commit()
+
+    try:
+        job_id = await start_apply_process(session, p, tables)
+        # Store apply job ID in a log entry (the apply process runs alongside capture)
+        if p.flink_job_id and p.flink_job_id.startswith("capture:"):
+            p.flink_job_id = p.flink_job_id + f",apply:{job_id}"
+        else:
+            p.flink_job_id = f"apply:{job_id}"
+
+        p.status = "running"
+        for t in tables:
+            t.status = "running"
+
+        session.add(Event(pipeline_id=source_id, kind="apply_start",
+                          description=f"APPLY job {job_id} running — writing to Doris"))
+        await session.commit()
+
+        return {
+            "ok": True,
+            "apply_job_id": job_id,
+            "doris_dbs": list({_doris_db(p.source_type, t.source_database) for t in tables}),
+            "tables": [t.collection_name for t in tables],
+            "status": p.status,
+        }
+    except Exception as e:
+        p.status = "error"
+        p.error_msg = f"Apply start failed: {e}"
+        await session.commit()
+        raise HTTPException(500, f"Apply start failed: {e}")
+
+
+@router.post("/{source_id}/apply/stop")
+async def stop_apply(source_id: int, session: AsyncSession = Depends(get_session)):
+    """Stop the APPLY process. GoldenGate equivalent: STOP REPLICAT."""
+    p = await _load_pipeline(source_id, session)
+    apply_job = await _find_job_by_name(f"cdc-apply-{p.source_type.lower()}-{p.id}")
+
+    if apply_job:
+        try:
+            await _cancel_flink_job(apply_job["jid"])
+        except Exception as e:
+            log.warning("Could not cancel apply job: %s", e)
+
+    # Strip apply: from flink_job_id
+    if p.flink_job_id:
+        parts = [x for x in p.flink_job_id.split(",") if not x.startswith("apply:")]
+        p.flink_job_id = ",".join(parts) or None
+
+    session.add(Event(pipeline_id=source_id, kind="apply_stop",
+                      description="APPLY process stopped"))
+    await _write_log(session, source_id, "apply", "INFO", "APPLY process stopped.")
+    await session.commit()
+    return {"ok": True, "apply_job_id": apply_job["jid"] if apply_job else None}
+
+
+@router.get("/{source_id}/apply/status")
+async def apply_status(source_id: int, session: AsyncSession = Depends(get_session)):
+    """Live apply process status — job state, Doris rows written."""
+    p, conn, tables = await _load_pipeline_conn_tables(source_id, session)
+    apply_job = await _find_job_by_name(f"cdc-apply-{p.source_type.lower()}-{p.id}")
+
+    flink_state = None
+    rows_written = {}
+    if apply_job:
+        try:
+            jinfo = await _flink_get(f"/jobs/{apply_job['jid']}")
+            flink_state = jinfo.get("state")
+            vertices = await _flink_get(f"/jobs/{apply_job['jid']}/vertices")
+            for v in vertices.get("vertices", []):
+                if "sink" in v.get("name", "").lower() or "doris" in v.get("name", "").lower():
+                    try:
+                        m = await _flink_get(
+                            f"/jobs/{apply_job['jid']}/vertices/{v['id']}/metrics"
+                            "?get=numRecordsIn,numRecordsInPerSecond"
+                        )
+                        mmap = {x["id"]: x.get("value") for x in m}
+                        rows_written[v["name"]] = {
+                            "total": mmap.get("numRecordsIn"),
+                            "per_sec": mmap.get("numRecordsInPerSecond"),
+                        }
+                    except Exception:
+                        pass
+        except Exception as e:
+            flink_state = f"error: {e}"
+
+    # Doris row counts
+    doris_counts = await _get_doris_row_counts(p, tables)
+
+    return {
+        "source_id":    source_id,
+        "source_type":  p.source_type,
+        "apply_job_id": apply_job["jid"] if apply_job else None,
+        "flink_state":  flink_state,
+        "sink_metrics": rows_written,
+        "doris_counts": doris_counts,
+        "tables":       [t.collection_name for t in tables],
+    }
+
+
+@router.get("/{source_id}/apply/sql")
+async def preview_apply_sql(source_id: int, session: AsyncSession = Depends(get_session)):
+    """Preview the generated Flink SQL for the apply process."""
+    p, conn, tables = await _load_pipeline_conn_tables(source_id, session)
+    s = await _get_settings(session, source_id)
+    sql = build_apply_sql(p, tables, s)
+    return {"source_id": source_id, "source_type": p.source_type,
+            "sql": sql, "table_count": len(tables)}
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Table management (add / remove)
+# ─────────────────────────────────────────────────────────────────────────────
+
+@router.post("/{source_id}/tables/add")
+async def add_table(
+    source_id: int,
+    body: AddTableIn,
+    session: AsyncSession = Depends(get_session),
+):
+    """
+    Add a table to this CDC pipeline.
+
+    If the capture process is running: stop → add → restart (resync for new table).
+    GoldenGate equivalent: ADD TRANDATA <schema>.<table>
+    """
+    p, conn, tables = await _load_pipeline_conn_tables(source_id, session)
+
+    # Check if already exists
+    existing = (await session.execute(
+        select(PipelineTable).where(
+            PipelineTable.pipeline_id == source_id,
+            PipelineTable.collection_name == body.collection_name,
+            PipelineTable.source_database == body.source_database,
+        )
+    )).scalar_one_or_none()
+
+    if existing:
+        if existing.paused:
+            existing.paused = False
+            existing.status = "pending"
+            await session.commit()
+            return {"ok": True, "action": "unpaused", "table": body.collection_name}
+        return {"ok": True, "action": "already_exists", "table": body.collection_name}
+
+    new_table = PipelineTable(
+        pipeline_id=source_id,
+        source_database=body.source_database,
+        collection_name=body.collection_name,
+        doris_db=body.doris_db or _doris_db(p.source_type, body.source_database),
+        doris_table=body.doris_table or body.collection_name.lower().replace("public.", "").replace(".", "_"),
+        write_mode="current_state",
+        delete_mode="mark_deleted",
+        paused=False,
+        status="pending",
+    )
+    session.add(new_table)
+
+    # Ensure Doris table
+    try:
+        await ensure_doris_table(session, p, conn, new_table)
+    except Exception as e:
+        log.warning("Could not create Doris table for new table %s: %s", body.collection_name, e)
+
+    session.add(Event(pipeline_id=source_id, kind="table_add",
+                      description=f"Table {body.source_database}.{body.collection_name} added"))
+    await _write_log(session, source_id, "capture", "INFO",
+                     f"Table {body.source_database}.{body.collection_name} added to capture/apply")
+    await session.commit()
+
+    # If capture is running, restart it to include the new table
+    was_running = p.status in ("running", "snapshotting")
+    restart_msg = ""
+    if was_running:
+        capture_job = await _find_job_by_name(f"cdc-capture-{p.source_type.lower()}-{p.id}")
+        if capture_job and capture_job.get("state") == "RUNNING":
+            try:
+                await _cancel_flink_job(capture_job["jid"])
+                await session.refresh(p)
+                tables2 = (await session.execute(
+                    select(PipelineTable).where(
+                        PipelineTable.pipeline_id == source_id,
+                        PipelineTable.paused == False,
+                    )
+                )).scalars().all()
+                new_job_id = await start_capture_process(session, p, conn, list(tables2))
+                p.flink_job_id = f"capture:{new_job_id}"
+                p.status = "snapshotting"
+                await session.commit()
+                restart_msg = f" Capture restarted with job {new_job_id}"
+            except Exception as e:
+                restart_msg = f" Capture restart failed: {e}"
+
+    return {
+        "ok": True,
+        "action": "added",
+        "table": body.collection_name,
+        "doris_table": f"{new_table.doris_db}.{new_table.doris_table}",
+        "note": f"Table added.{restart_msg}",
+    }
+
+
+@router.post("/{source_id}/tables/remove")
+async def remove_table(
+    source_id: int,
+    body: RemoveTableIn,
+    session: AsyncSession = Depends(get_session),
+):
+    """
+    Remove (pause) a table from this CDC pipeline.
+    Data already in Doris is preserved.
+
+    GoldenGate equivalent: DELETE TRANDATA <schema>.<table>
+    """
+    p, conn, tables = await _load_pipeline_conn_tables(source_id, session)
+
+    q = select(PipelineTable).where(
+        PipelineTable.pipeline_id == source_id,
+        PipelineTable.collection_name == body.collection_name,
+    )
+    if body.source_database:
+        q = q.where(PipelineTable.source_database == body.source_database)
+
+    tbl = (await session.execute(q)).scalar_one_or_none()
+    if not tbl:
+        raise HTTPException(404, f"Table {body.collection_name} not found in pipeline {source_id}")
+
+    tbl.paused = True
+    tbl.status = "paused"
+
+    session.add(Event(pipeline_id=source_id, kind="table_remove",
+                      description=f"Table {tbl.source_database}.{tbl.collection_name} removed (paused)"))
+    await _write_log(session, source_id, "capture", "INFO",
+                     f"Table {tbl.source_database}.{tbl.collection_name} removed from capture/apply (data in Doris preserved)")
+    await session.commit()
+
+    # Restart capture without the removed table
+    capture_job = await _find_job_by_name(f"cdc-capture-{p.source_type.lower()}-{p.id}")
+    restart_msg = ""
+    if capture_job and capture_job.get("state") == "RUNNING":
+        try:
+            await _cancel_flink_job(capture_job["jid"])
+            remaining = [t for t in tables if t.id != tbl.id]
+            if remaining:
+                new_job_id = await start_capture_process(session, p, conn, remaining)
+                p.flink_job_id = f"capture:{new_job_id}"
+                await session.commit()
+                restart_msg = f" Capture restarted without {body.collection_name}"
+            else:
+                p.status = "paused"
+                await session.commit()
+                restart_msg = " No tables remaining — capture stopped"
+        except Exception as e:
+            restart_msg = f" Capture restart failed: {e}"
+
+    return {
+        "ok": True,
+        "action": "removed",
+        "table": body.collection_name,
+        "note": f"Table paused (data in Doris preserved).{restart_msg}",
+    }
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Progress view
+# ─────────────────────────────────────────────────────────────────────────────
+
+@router.get("/{source_id}/progress")
+async def process_progress(source_id: int, session: AsyncSession = Depends(get_session)):
+    """
+    Full end-to-end progress view:
+      - Capture job: state, lag, records read, redo log (Oracle)
+      - Staging: file count, total bytes per table
+      - Apply job: state, records applied
+      - Doris: row count per target table
+
+    Equivalent to GoldenGate INFO ALL or Fivetran's sync progress view.
+    """
+    p, conn, tables = await _load_pipeline_conn_tables(source_id, session)
+
+    capture_job = await _find_job_by_name(f"cdc-capture-{p.source_type.lower()}-{p.id}")
+    apply_job   = await _find_job_by_name(f"cdc-apply-{p.source_type.lower()}-{p.id}")
+
+    capture_info = await _get_job_summary(capture_job["jid"] if capture_job else None, "source")
+    apply_info   = await _get_job_summary(apply_job["jid"]   if apply_job   else None, "sink")
+
+    staging_stats = await _staging_stats(p.source_type, tables)
+    doris_counts  = await _get_doris_row_counts(p, tables)
+
+    # Latest log entries
+    recent_logs = (await session.execute(
+        select(PipelineLog)
+        .where(PipelineLog.pipeline_id == source_id)
+        .order_by(PipelineLog.created_at.desc())
+        .limit(20)
+    )).scalars().all()
+
+    return {
+        "source_id":   source_id,
+        "source_type": p.source_type,
+        "status":      p.status,
+        "tables":      [t.collection_name for t in tables],
+        "capture": {
+            "job_id":    capture_job["jid"] if capture_job else None,
+            "state":     capture_job.get("state") if capture_job else "not running",
+            **capture_info,
+        },
+        "staging": staging_stats,
+        "apply": {
+            "job_id":  apply_job["jid"] if apply_job else None,
+            "state":   apply_job.get("state") if apply_job else "not running",
+            **apply_info,
+        },
+        "doris_counts": doris_counts,
+        "recent_logs": [
+            {"phase": r.phase, "level": r.level, "message": r.message,
+             "created_at": r.created_at.isoformat()}
+            for r in recent_logs
+        ],
+    }
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Data preview — query Doris and return rows
+# ─────────────────────────────────────────────────────────────────────────────
+
+@router.get("/{source_id}/data/{doris_db}/{table_name}")
+async def preview_data(
+    source_id: int,
+    doris_db: str,
+    table_name: str,
+    limit: int = 50,
+    session: AsyncSession = Depends(get_session),
+):
+    """
+    Query Doris and return the first N rows from a replicated table.
+    Shows the data as it landed after the APPLY process.
+    """
+    try:
+        import pymysql
+        db_conn = pymysql.connect(
+            host=DORIS_HOST, port=int(DORIS_PORT),
+            user=DORIS_USER, password=DORIS_PASS,
+            database=doris_db, connect_timeout=5,
+        )
+        cur = db_conn.cursor()
+        cur.execute(f"SELECT * FROM `{table_name}` LIMIT %s", (min(limit, 500),))
+        cols = [d[0] for d in cur.description]
+        rows = [dict(zip(cols, row)) for row in cur.fetchall()]
+
+        cur.execute(f"SELECT COUNT(*) FROM `{table_name}`")
+        total = cur.fetchone()[0]
+
+        db_conn.close()
+        return {
+            "source_id":  source_id,
+            "doris_db":   doris_db,
+            "table":      table_name,
+            "total_rows": total,
+            "returned":   len(rows),
+            "columns":    cols,
+            "rows":       rows,
+        }
+    except Exception as e:
+        raise HTTPException(500, f"Could not query Doris {doris_db}.{table_name}: {e}")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Staging overview
+# ─────────────────────────────────────────────────────────────────────────────
+
+@router.get("/staging")
+async def staging_overview(session: AsyncSession = Depends(get_session)):
+    """
+    Overview of all staging directories on worker8.
+    Shows file counts and total bytes per source type and database.
+    """
+    result = {}
+    for stype in ("oracle", "postgresql", "mongodb"):
+        base = f"{STAGING_BASE}/{stype}"
+        result[stype] = await _dir_stats(base)
+    return {"staging_base": STAGING_BASE, "sources": result}
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Internal helpers
+# ─────────────────────────────────────────────────────────────────────────────
+
+async def _staging_stats(source_type: str, tables: list[PipelineTable]) -> dict:
+    """Count staged files and total bytes per table."""
+    result = {}
+    for t in tables:
+        path = _staging_path(source_type, t.source_database, t.collection_name)
+        result[t.collection_name] = await _dir_stats(path)
+    return result
+
+
+async def _dir_stats(path: str) -> dict:
+    """Return file count and total bytes for a directory."""
+    try:
+        import asyncio
+        proc = await asyncio.create_subprocess_exec(
+            "find", path, "-type", "f", "-name", "*.json",
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        )
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout=5)
+        files = [f for f in out.decode().strip().split("\n") if f]
+        file_count = len(files)
+
+        total_bytes = 0
+        if files:
+            proc2 = await asyncio.create_subprocess_exec(
+                "du", "-sb", path,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            )
+            out2, _ = await asyncio.wait_for(proc2.communicate(), timeout=5)
+            if out2:
+                try:
+                    total_bytes = int(out2.decode().split()[0])
+                except (ValueError, IndexError):
+                    pass
+
+        return {"path": path, "file_count": file_count, "total_bytes": total_bytes}
+    except Exception as e:
+        return {"path": path, "file_count": 0, "total_bytes": 0, "error": str(e)}
+
+
+async def _get_job_summary(job_id: Optional[str], vertex_type: str) -> dict:
+    """Get records_in, records_out, lag from a Flink job vertex."""
+    if not job_id:
+        return {}
+    try:
+        vertices = await _flink_get(f"/jobs/{job_id}/vertices")
+        for v in vertices.get("vertices", []):
+            if vertex_type in v.get("name", "").lower():
+                m = await _flink_get(
+                    f"/jobs/{job_id}/vertices/{v['id']}/metrics"
+                    "?get=numRecordsIn,numRecordsOut,numRecordsInPerSecond,numRecordsOutPerSecond"
+                )
+                mmap = {x["id"]: x.get("value") for x in m}
+                return {
+                    "records_in":      mmap.get("numRecordsIn"),
+                    "records_out":     mmap.get("numRecordsOut"),
+                    "records_in_ps":   mmap.get("numRecordsInPerSecond"),
+                    "records_out_ps":  mmap.get("numRecordsOutPerSecond"),
+                }
+    except Exception:
+        pass
+    return {}
+
+
+async def _get_doris_row_counts(p: Pipeline, tables: list[PipelineTable]) -> dict:
+    """Query Doris for row counts in each target table."""
+    counts = {}
+    try:
+        import pymysql
+        db_conn = pymysql.connect(
+            host=DORIS_HOST, port=int(DORIS_PORT),
+            user=DORIS_USER, password=DORIS_PASS,
+            connect_timeout=5,
+        )
+        cur = db_conn.cursor()
+        for t in tables:
+            doris_db  = t.doris_db  or _doris_db(p.source_type, t.source_database)
+            doris_tbl = t.doris_table or t.collection_name.lower().replace("public.", "").replace(".", "_")
+            try:
+                cur.execute(f"SELECT COUNT(*) FROM `{doris_db}`.`{doris_tbl}`")
+                counts[f"{doris_db}.{doris_tbl}"] = cur.fetchone()[0]
+            except Exception as e:
+                counts[f"{doris_db}.{doris_tbl}"] = f"error: {e}"
+        db_conn.close()
+    except Exception as e:
+        log.debug("Could not query Doris row counts: %s", e)
+    return counts

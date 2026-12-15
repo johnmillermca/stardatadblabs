@@ -33,6 +33,7 @@ from app.routers import (
     jobs,
     logs,
     metrics,
+    processes,
     releases,
     settings,
     sources,
@@ -80,6 +81,7 @@ app.include_router(jobs.router)
 app.include_router(metrics.router)
 app.include_router(settings.router)
 app.include_router(logs.router)
+app.include_router(processes.router)
 
 
 @app.on_event("startup")
@@ -137,5 +139,6 @@ async def root() -> dict:
             "/api/cdc/metrics",
             "/api/cdc/settings",
             "/api/cdc/logs",
+            "/api/cdc/process",
         ],
     }

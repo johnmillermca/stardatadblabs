@@ -1,0 +1,107 @@
+# =============================================================================
+# CDC Staging — PersistentVolume + PersistentVolumeClaim on worker8.local
+#
+# Architecture:
+#   Capture process (Flink CDC) writes staged Parquet/CSV/JSON files here.
+#   Apply process (Flink FileSystem source → Doris) reads from here.
+#
+# Directory layout on worker8 (/home/local-path-provisioner/cdc-staging/):
+#   oracle/      — Oracle CACHE_TESTING schema (customers, orders, products …)
+#   postgresql/  — PostgreSQL cache_testing db  (public.customers …)
+#   mongodb/     — MongoDB cache_testing db      (customers, orders …)
+#
+# The PV uses local-path provisioner root (/home/local-path-provisioner/).
+# Worker8 has 70 GB disk, 57 GB free — 50 GB allocated to staging.
+# =============================================================================
+
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: cdc-staging-pv
+  labels:
+    app: cdc-staging
+    tier: staging
+spec:
+  capacity:
+    storage: 50Gi
+  volumeMode: Filesystem
+  accessModes:
+    - ReadWriteMany
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: local-path
+  local:
+    path: /home/local-path-provisioner/cdc-staging
+  nodeAffinity:
+    required:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - key: kubernetes.io/hostname
+              operator: In
+              values:
+                - worker8.local
+
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: cdc-staging
+  namespace: cdc
+  labels:
+    app: cdc-staging
+  annotations:
+    argocd.argoproj.io/compare-options: IgnoreExtraneous
+spec:
+  storageClassName: local-path
+  accessModes:
+    - ReadWriteMany
+  resources:
+    requests:
+      storage: 50Gi
+  volumeName: cdc-staging-pv
+
+---
+# Init job: create the per-source subdirectories on worker8
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: cdc-staging-init
+  namespace: cdc
+  labels:
+    app: cdc-staging
+  annotations:
+    argocd.argoproj.io/hook: PostSync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+spec:
+  ttlSecondsAfterFinished: 3600
+  template:
+    spec:
+      restartPolicy: OnFailure
+      nodeSelector:
+        kubernetes.io/hostname: worker8.local
+      containers:
+        - name: init-dirs
+          image: busybox:1.36
+          command:
+            - sh
+            - -c
+            - |
+              mkdir -p /staging/oracle/cache_testing
+              mkdir -p /staging/postgresql/cache_testing
+              mkdir -p /staging/mongodb/cache_testing
+              mkdir -p /staging/oracle/checkpoints
+              mkdir -p /staging/postgresql/checkpoints
+              mkdir -p /staging/mongodb/checkpoints
+              chmod -R 777 /staging
+              echo "Staging directories created:"
+              ls -la /staging/
+              ls -la /staging/oracle/
+              ls -la /staging/postgresql/
+              ls -la /staging/mongodb/
+          volumeMounts:
+            - name: staging
+              mountPath: /staging
+      volumes:
+        - name: staging
+          persistentVolumeClaim:
+            claimName: cdc-staging

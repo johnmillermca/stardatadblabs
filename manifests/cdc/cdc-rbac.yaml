@@ -78,3 +78,37 @@ roleRef:
   kind: Role
   name: flink-cdc-role
   apiGroup: rbac.authorization.k8s.io
+
+---
+# Role: cdc-api needs to exec into Flink JM pod (for sql-client.sh submission)
+# and list pods to auto-detect the JM pod name.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: cdc-api-exec-role
+  namespace: cdc
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods/exec"]
+    verbs: ["create", "get"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get", "list"]
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: cdc-api-exec-rolebinding
+  namespace: cdc
+subjects:
+  - kind: ServiceAccount
+    name: cdc-api
+    namespace: cdc
+roleRef:
+  kind: Role
+  name: cdc-api-exec-role
+  apiGroup: rbac.authorization.k8s.io

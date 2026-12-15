@@ -82,7 +82,7 @@ spec:
         # MAIN: cdc-api  —  FastAPI CDC console backend
         # ════════════════════════════════════════════════════════════
         - name: cdc-api
-          image: 192.168.1.50:30500/cdc-api:v20261215-021234
+          image: 192.168.1.50:30500/cdc-api:v20261215-023400
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 8010
@@ -175,6 +175,22 @@ spec:
             - name: CDC_SAVEPOINT_DIR
               value: "file:///opt/flink/savepoints"
 
+            # ── Staging (worker8 PVC — capture → staging → apply) ────
+            - name: CDC_STAGING_BASE
+              value: "/staging"
+
+            # ── Flink JM pod name (auto-detected if empty) ───────────
+            - name: CDC_FLINK_JM_POD
+              value: ""
+            - name: CDC_FLINK_NS
+              value: "cdc"
+
+            # ── Doris HTTP port for stream load ──────────────────────
+            - name: CDC_DORIS_HTTP_PORT
+              value: "8030"
+            - name: CDC_DORIS_MYSQL_PORT
+              value: "9030"
+
             - name: LOG_LEVEL
               value: "INFO"
 
@@ -194,6 +210,10 @@ spec:
             periodSeconds: 30
             timeoutSeconds: 5
 
+          volumeMounts:
+            - name: cdc-staging
+              mountPath: /staging
+
           resources:
             requests:
               cpu: "250m"
@@ -209,7 +229,7 @@ spec:
         # reach Flink at localhost:8081 via the same CDC Flink REST service.
         # ════════════════════════════════════════════════════════════
         - name: cdc-monitor
-          image: 192.168.1.50:30500/cdc-api:v20261215-021234
+          image: 192.168.1.50:30500/cdc-api:v20261215-023400
           imagePullPolicy: IfNotPresent
           command:
             - python
@@ -247,8 +267,16 @@ spec:
                 secretKeyRef:
                   name: mongodb-credentials
                   key: mongodb-root-password
+            - name: CDC_STAGING_BASE
+              value: "/staging"
+            - name: CDC_FLINK_NS
+              value: "cdc"
             - name: LOG_LEVEL
               value: "INFO"
+
+          volumeMounts:
+            - name: cdc-staging
+              mountPath: /staging
 
           resources:
             requests:
@@ -258,7 +286,10 @@ spec:
               cpu: "400m"
               memory: "512Mi"
 
-      # No extra volumes required — metrics.py fix now lives in the image
+      volumes:
+        - name: cdc-staging
+          persistentVolumeClaim:
+            claimName: cdc-staging
 
 ---
 apiVersion: v1
