@@ -565,37 +565,57 @@ table.t tbody tr:hover td{background:#fafbfc;cursor:pointer}
 
   <!-- ── Step 4: Review & publish ── -->
   <div id="s4" style="display:none">
-    <div style="display:grid;grid-template-columns:1.1fr 1fr;gap:18px">
+    <div style="display:grid;grid-template-columns:1.5fr 1fr;gap:18px">
+
+      <!-- Left column: summary + checks + preview -->
       <div style="display:grid;gap:16px">
         <div class="card" style="padding:14px 16px">
-          <b id="s4-changes-title">Review changes</b>
+          <b id="s4-changes-title">Setup summary</b>
           <div id="s4-change-list" style="margin-top:8px"></div>
         </div>
         <div class="card" style="padding:14px 16px">
-          <div style="display:flex;justify-content:space-between;align-items:center"><b>Checks</b><button class="btn sm" onclick="runPublishChecks()">Check again</button></div>
-          <div id="publish-checks" style="margin-top:8px"><div class="empty">Running checks…</div></div>
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <b>Pre-flight checks</b>
+            <button class="btn sm" onclick="runPublishChecks()">↻ Run checks</button>
+          </div>
+          <div id="publish-checks" style="margin-top:8px"><div class="empty">Click "Run checks" to validate the connection.</div></div>
         </div>
         <div class="card">
-          <div style="padding:12px 16px;border-bottom:1px solid var(--line)"><b id="s4-preview-title">Preview rows</b> <span class="sub">· as they will land in Doris</span></div>
-          <div style="overflow-x:auto"><table class="t"><thead id="s4-preview-head"></thead><tbody id="s4-preview-body"></tbody></table></div>
+          <div style="padding:12px 16px;border-bottom:1px solid var(--line)">
+            <b id="s4-preview-title">Preview rows</b>
+            <span class="sub" id="s4-preview-sub"> · loading…</span>
+          </div>
+          <div style="overflow-x:auto"><table class="t"><thead id="s4-preview-head"></thead><tbody id="s4-preview-body"><tr><td class="empty">Loading preview…</td></tr></tbody></table></div>
         </div>
       </div>
-      <div class="card" style="padding:16px 18px">
-        <b>How to apply</b>
-        <div class="og" style="margin:8px 0 14px">
-          <div class="opt on" onclick="optPick(this)"><i></i><div><b>Snapshot, then stream changes</b><span>Copy every selected table, then stream from the oplog / WAL / LogMiner.</span></div></div>
-          <div class="opt" onclick="optPick(this)"><i></i><div><b>Changes only, from a time</b><span>The source log must still hold that position.</span></div></div>
+
+      <!-- Right column: how to apply + publish -->
+      <div class="card" style="padding:16px 18px;display:grid;gap:14px;align-content:start">
+        <div>
+          <b>How to apply</b>
+          <div class="og" style="margin-top:8px" id="s4-apply-og">
+            <div class="opt on" onclick="optPick(this)"><i></i><div>
+              <b>Snapshot, then stream changes</b>
+              <span>Copy every selected table, then stream CDC events from the oplog / WAL / LogMiner.</span>
+            </div></div>
+            <div class="opt" onclick="optPick(this)"><i></i><div>
+              <b>Changes only, from a time</b>
+              <span>No initial copy — stream from a past log position. The source log must still hold that position.</span>
+            </div></div>
+          </div>
+          <div id="s4-from-time-wrap" style="display:none;margin-top:8px">
+            <div class="f"><label>Start from (UTC)</label><input class="inp" id="s4-from-time" type="datetime-local"></div>
+          </div>
         </div>
-        <div class="f"><label>Approver role</label><input class="inp" id="s4-approver" placeholder="e.g. data-owners"></div>
-        <div class="f"><label>Note</label><textarea class="inp" id="s4-note" rows="3" placeholder="Reason for this release…"></textarea></div>
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:4px">
-          <span class="sub" style="color:var(--acc);cursor:pointer">Version history</span>
-          <button class="btn p" onclick="sendForApproval()">Send for approval</button>
-        </div>
-        <div style="display:flex;gap:6px;align-items:center;margin-top:14px" class="sub">
-          <span class="chip w">Draft</span> → <span class="chip">In review</span> → <span class="chip">Approved</span> → <span class="chip ok">Live</span>
+        <div>
+          <div class="f"><label>Release note <span class="sub">(optional)</span></label>
+            <textarea class="inp" id="s4-note" rows="2" placeholder="Describe what this replication pipeline does…"></textarea>
+          </div>
+          <button class="btn p" style="width:100%;margin-top:8px" onclick="publishPipeline()">🚀 Publish pipeline</button>
+          <div id="s4-publish-status" style="margin-top:8px"></div>
         </div>
       </div>
+
     </div>
     <div style="display:flex;margin-top:18px">
       <button class="btn" onclick="gotoStep(3)">← Back</button>
@@ -1627,61 +1647,125 @@ function toggleCk(label){
 }
 
 // ═══════════════════════════════════════════════════════════
-// SETUP — Step 4: publish checks
+// SETUP — Step 4: summary, checks, preview, publish
 // ═══════════════════════════════════════════════════════════
+
 function buildS4Summary(){
-  var connId = (document.getElementById('s1-conn')||{}).value;
+  var connId   = (document.getElementById('s1-conn')||{}).value;
   var connName = connId ? ((_allConns.find(function(c){return c.id==connId;})||{}).name||connId) : '—';
-  var dbs = _s1SelectedDbs.join(', ')||'—';
-  var mode = (document.querySelector('#write-mode-og .opt.on b')||{}).textContent||'—';
-  var del  = (document.querySelector('#delete-og .opt.on b')||{}).textContent||'—';
-  document.getElementById('s4-changes-title').textContent = 'Setup summary';
+  var dbs      = _s1SelectedDbs.join(', ') || '—';
+  var mode     = (document.querySelector('#write-mode-og .opt.on b')||{}).textContent || 'not set';
+  var del      = (document.querySelector('#delete-og .opt.on b')||{}).textContent || 'not set';
+  var newf     = (document.querySelector('#new-fields-og .opt.on b')||{}).textContent || 'not set';
+  var hist     = (document.getElementById('s3-history-ck')||{}).querySelector && document.getElementById('s3-history-ck').querySelector('i').textContent==='✓' ? 'enabled ('+((document.getElementById('s3-history-days')||{}).value||'400')+' days)' : 'off';
+
+  // Count only the tables that are CHECKED in Step 2
+  var checkedCount = _checkedRows().length || _allTables.length;
+
   document.getElementById('s4-change-list').innerHTML =
-    '<div class="res"><div style="flex:1">Source: '+esc(connName)+' · '+esc(dbs)+'</div><span class="sub" style="color:var(--acc);cursor:pointer" onclick="gotoStep(1)">Edit</span></div>'+
-    '<div class="res"><div style="flex:1">Tables: '+_allTables.length+' selected</div><span class="sub" style="color:var(--acc);cursor:pointer" onclick="gotoStep(2)">Edit</span></div>'+
-    '<div class="res"><div style="flex:1">Write mode: '+esc(mode)+' · Deletes: '+esc(del)+'</div><span class="sub" style="color:var(--acc);cursor:pointer" onclick="gotoStep(3)">Edit</span></div>';
-  var connSel = document.getElementById('s1-conn');
-  document.getElementById('s4-preview-title').textContent = 'Preview rows' + (connName!=='—' ? ' · ' + connName : '');
-  document.getElementById('s4-preview-head').innerHTML = '<tr><th>_id / pk</th><th>name</th><th>email</th><th>_extra</th><th>_cdc_deleted</th></tr>';
-  document.getElementById('s4-preview-body').innerHTML =
-    '<tr><td style="font-family:var(--mono);font-size:11px">64f1…7d2a</td><td>Row 1</td><td style="font-family:var(--mono)">3c2a1b…</td><td style="font-family:var(--mono)">{}</td><td>false</td></tr>'+
-    '<tr><td style="font-family:var(--mono);font-size:11px">64f1…0b11</td><td>Row 2</td><td style="font-family:var(--mono)">7d1e90…</td><td style="font-family:var(--mono)">{}</td><td>true</td></tr>';
+    '<div class="res"><div style="flex:1"><b>Source:</b> '+esc(connName)+' · '+esc(dbs)+'</div><span class="sub" style="color:var(--acc);cursor:pointer" onclick="gotoStep(1)">Edit</span></div>'+
+    '<div class="res"><div style="flex:1"><b>Tables:</b> '+checkedCount+' selected</div><span class="sub" style="color:var(--acc);cursor:pointer" onclick="gotoStep(2)">Edit</span></div>'+
+    '<div class="res"><div style="flex:1"><b>Write mode:</b> '+esc(mode)+'</div><span class="sub" style="color:var(--acc);cursor:pointer" onclick="gotoStep(3)">Edit</span></div>'+
+    '<div class="res"><div style="flex:1"><b>Deletes:</b> '+esc(del)+'</div></div>'+
+    '<div class="res"><div style="flex:1"><b>New fields:</b> '+esc(newf)+'</div></div>'+
+    '<div class="res" style="border-bottom:0"><div style="flex:1"><b>History tracking:</b> '+esc(hist)+'</div></div>';
+
+  // Build real column preview from the first checked table
+  _buildPreview(connId, dbs);
 }
 
+function _buildPreview(connId, db){
+  if(!connId){ _fakePreview(); return; }
+  var checked = _checkedRows();
+  var t = checked.length ? checked[0].table : (_visibleTables[0] || null);
+  if(!t){ _fakePreview(); return; }
+
+  var label = (t.schema ? t.schema+'.'+t.name : t.name);
+  document.getElementById('s4-preview-title').textContent = 'Preview columns';
+  document.getElementById('s4-preview-sub').textContent = ' · '+label+' · as they land in Doris';
+  document.getElementById('s4-preview-body').innerHTML = '<tr><td colspan="4" class="empty">Loading…</td></tr>';
+
+  var url = '/api/cdc/connections/'+connId+'/columns?table='+encodeURIComponent(t.name)+
+            (t.schema?'&schema='+encodeURIComponent(t.schema):'')+
+            (db && db!=='—'?'&database='+encodeURIComponent(db.split(',')[0].trim()):'');
+
+  fetch(url).then(function(r){ return r.ok?r.json():Promise.reject('HTTP '+r.status); })
+  .then(function(cols){
+    document.getElementById('s4-preview-sub').textContent = ' · '+label+' · '+cols.length+' columns';
+    document.getElementById('s4-preview-head').innerHTML =
+      '<tr><th>Field / column</th><th>Type</th><th>Sample value</th><th>Lands in Doris as</th></tr>';
+
+    // Determine the "lands as" from Step 2 selections for this table
+    document.getElementById('s4-preview-body').innerHTML = cols.slice(0,15).map(function(c){
+      var isSens = c.sensitive;
+      var landsAs = c.key ? 'Primary key' : isSens ? 'Mask: hash' : 'Column as is';
+      var sampleDisplay = c.sample ? esc(String(c.sample).substring(0,30)) : '<span class="sub">—</span>';
+      return '<tr'+(isSens?' style="background:#fffaf0"':'')+'>'+
+        '<td style="font-family:var(--mono);font-size:12px">'+esc(c.name)+(isSens?' <span class="chip w">PII</span>':'')+(c.key?' <span class="chip" style="background:var(--acc);color:#fff;font-size:10px">key</span>':'')+'</td>'+
+        '<td class="sub">'+esc(c.type||'—')+'</td>'+
+        '<td style="font-family:var(--mono);font-size:11px;color:var(--mute)">'+sampleDisplay+'</td>'+
+        '<td class="sub">'+landsAs+'</td>'+
+        '</tr>';
+    }).join('') +
+    (cols.length>15 ? '<tr><td colspan="4" class="sub" style="text-align:center;padding:8px">… and '+(cols.length-15)+' more columns</td></tr>' : '');
+  })
+  .catch(function(){ _fakePreview(); });
+}
+
+function _fakePreview(){
+  document.getElementById('s4-preview-title').textContent = 'Preview columns';
+  document.getElementById('s4-preview-sub').textContent = ' · select a table in Step 2';
+  document.getElementById('s4-preview-head').innerHTML = '';
+  document.getElementById('s4-preview-body').innerHTML = '<tr><td class="empty">No table selected.</td></tr>';
+}
+
+// (c) Fix: real endpoint is POST /check-prerequisites, returns {checks:[{ok,text}]}
 function runPublishChecks(){
   var connId = (document.getElementById('s1-conn')||{}).value;
   var el = document.getElementById('publish-checks');
   if(!connId){ el.innerHTML='<div class="empty" style="color:var(--warn)">No connection selected — go back to Step 1.</div>'; return; }
   el.innerHTML='<div class="empty">Running checks…</div>';
-  apiGet('/connections/'+connId+'/publish-check', function(checks){
-    el.innerHTML = checks.map(function(c){
-      return '<div class="res"><b class="ic '+(c.ok?'okc':'wc')+'">'+(c.ok?'✓':'!')+'</b><div>'+esc(c.text)+'</div></div>';
-    }).join('');
-  }, function(){
-    el.innerHTML='<div class="empty" style="color:var(--warn)">Could not run checks.</div>';
-  });
+  fetch('/api/cdc/connections/'+connId+'/check-prerequisites', {method:'POST'})
+    .then(function(r){ return r.ok?r.json():Promise.reject('HTTP '+r.status); })
+    .then(function(resp){
+      var checks = resp.checks || [];
+      if(!checks.length){ el.innerHTML='<div class="empty">No checks returned.</div>'; return; }
+      el.innerHTML = checks.map(function(c){
+        return '<div class="res"><b class="ic '+(c.ok?'okc':'wc')+'">'+(c.ok?'✓':'!')+'</b><div>'+esc(c.text)+'</div></div>';
+      }).join('');
+    })
+    .catch(function(e){ el.innerHTML='<div class="empty" style="color:var(--warn)">Could not run checks: '+esc(String(e))+'</div>'; });
 }
 
-function sendForApproval(){
+// (d) Wire start_mode from the "How to apply" selection, remove approval flow
+function publishPipeline(){
   var connId = (document.getElementById('s1-conn')||{}).value;
   if(!connId){ toast('⚠ No connection selected'); gotoStep(1); return; }
-  var note = document.getElementById('s4-note').value.trim();
-  var dbtype = document.getElementById('s1-dbtype').value || 'mongodb';
-  var srcName = (_allConns.find(function(c){return c.id==connId;})||{}).name || ('source_'+connId);
-  // API: POST /sources → get pipeline_id, then POST /releases
+  var note     = (document.getElementById('s4-note')||{}).value||'';
+  var dbtype   = (document.getElementById('s1-dbtype')||{}).value || 'oracle';
+  var srcName  = (_allConns.find(function(c){return c.id==connId;})||{}).name || ('source_'+connId);
+  var applyOpt = (document.querySelector('#s4-apply-og .opt.on b')||{}).textContent||'';
+  var startMode = applyOpt.toLowerCase().indexOf('snapshot')>=0 ? 'initial' : 'from_time';
+  var fromTime  = startMode==='from_time' ? ((document.getElementById('s4-from-time')||{}).value||'') : '';
+  var statusEl  = document.getElementById('s4-publish-status');
+  statusEl.innerHTML = '<span class="sub">Publishing…</span>';
+
+  function doRelease(pipelineId){
+    apiPost('/releases', {pipeline_id:pipelineId, note:note, start_mode:startMode, from_time:fromTime||undefined}, function(){
+      statusEl.innerHTML = '<span style="color:var(--ok)">✓ Pipeline published — streaming will start shortly.</span>';
+      toast('Pipeline published ✓');
+      setTimeout(function(){ showTab('sources'); }, 1500);
+    }, function(e){ statusEl.innerHTML='<span style="color:var(--warn)">⚠ '+esc(e.message||String(e))+'</span>'; });
+  }
+
   apiPost('/sources', {name:srcName, connection_id:parseInt(connId,10), source_type:dbtype}, function(src){
-    apiPost('/releases', {pipeline_id:src.id, note:note, start_mode:'initial'}, function(){
-      toast('Release created and sent for approval ✓'); showTab('sources');
-    }, function(e){ toast('⚠ '+e.message); });
+    doRelease(src.id);
   }, function(e){
-    // 409 = source already exists; find it and create release
     apiGet('/sources', function(list){
       var ex = list.find(function(s){ return s.connection_id==connId; });
-      if(!ex){ toast('⚠ Could not create source: '+e.message); return; }
-      apiPost('/releases', {pipeline_id:ex.id, note:note, start_mode:'initial'}, function(){
-        toast('Release created ✓'); showTab('sources');
-      }, function(e2){ toast('⚠ '+e2.message); });
-    }, function(){ toast('⚠ '+e.message); });
+      if(ex){ doRelease(ex.id); }
+      else { statusEl.innerHTML='<span style="color:var(--warn)">⚠ Could not create source: '+esc(e.message||String(e))+'</span>'; }
+    }, function(){ statusEl.innerHTML='<span style="color:var(--warn)">⚠ '+esc(e.message||String(e))+'</span>'; });
   });
 }
 
@@ -1773,7 +1857,21 @@ function showSettSection(sec){
 // ═══════════════════════════════════════════════════════════
 // OPT RADIO HELPER
 // ═══════════════════════════════════════════════════════════
-function optPick(el){ var og=el.closest('.og'); if(!og) return; og.querySelectorAll('.opt').forEach(function(o){o.classList.remove('on');}); el.classList.add('on'); }
+function optPick(el){
+  var og = el.closest('.og');
+  if(!og) return;
+  var wasOn = el.classList.contains('on');
+  // Always deselect all in this group first
+  og.querySelectorAll('.opt').forEach(function(o){ o.classList.remove('on'); });
+  // Toggle: if it was already selected, clicking again deselects (leaves none selected)
+  if(!wasOn) el.classList.add('on');
+  // Special: "Changes only, from a time" shows a datetime picker
+  if(og.id === 's4-apply-og'){
+    var selText = (og.querySelector('.opt.on b')||{}).textContent||'';
+    var wrap = document.getElementById('s4-from-time-wrap');
+    if(wrap) wrap.style.display = selText.toLowerCase().indexOf('time')>=0 ? '' : 'none';
+  }
+}
 function setCollMode(el,mode){
   _connMode=mode;
   document.querySelectorAll('#s2-scope-og .opt').forEach(function(o){o.classList.remove('on');});
