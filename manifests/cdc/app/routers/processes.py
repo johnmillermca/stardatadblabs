@@ -1,28 +1,34 @@
 """
 CDC API — process router (GoldenGate/Fivetran-style Capture + Apply processes).
 
-Separate CAPTURE and APPLY processes per source, with:
-  • Start/stop each independently
-  • Add/remove tables to a running capture/apply process
-  • Live progress view (staging file stats, Doris row counts)
-  • Setup endpoint: provision all 3 CDC jobs (oracle, postgres, mongodb) in one call
-  • Data preview: query Doris for the first N rows of a replicated table
+Separate CAPTURE and APPLY processes per source.
+
+Supported topologies:
+  One CAPTURE → One APPLY     (default)
+  One CAPTURE → Many APPLYs  (fan-out: label differentiates; same staging dir,
+                               independent Flink checkpoints = independent offsets)
+  Many CAPTUREs → One APPLY   (fan-in: apply reads multiple staging dirs in one job)
+
+Staging files:
+  Max 100MB each. Flink rolls to a new file at 100MB OR 60s.
+  APPLY reads files in strict sequential order (ascending file name).
+  New files are discovered within 5s of capture writing them.
 
 Endpoints:
-  POST /api/cdc/process/setup            — provision 3 jobs from cache_testing
-  POST /api/cdc/process/{id}/capture/start
-  POST /api/cdc/process/{id}/capture/stop
-  GET  /api/cdc/process/{id}/capture/status
-  GET  /api/cdc/process/{id}/capture/sql
-  POST /api/cdc/process/{id}/apply/start
-  POST /api/cdc/process/{id}/apply/stop
-  GET  /api/cdc/process/{id}/apply/status
-  GET  /api/cdc/process/{id}/apply/sql
-  POST /api/cdc/process/{id}/tables/add
-  POST /api/cdc/process/{id}/tables/remove
-  GET  /api/cdc/process/{id}/progress
-  GET  /api/cdc/process/{id}/data/{doris_db}/{table}
-  GET  /api/cdc/process/staging
+  POST /api/cdc/process/setup                       provision 3 jobs from cache_testing
+  POST /api/cdc/process/{id}/capture/start          start CAPTURE → staging
+  POST /api/cdc/process/{id}/capture/stop           stop CAPTURE
+  GET  /api/cdc/process/{id}/capture/status         live: lag, redo log, staging files
+  GET  /api/cdc/process/{id}/capture/sql            preview Flink capture SQL
+  POST /api/cdc/process/{id}/apply/start            start APPLY staging → Doris
+  POST /api/cdc/process/{id}/apply/stop             stop APPLY (label optional)
+  GET  /api/cdc/process/{id}/apply/status           live: sink metrics, Doris counts
+  GET  /api/cdc/process/{id}/apply/sql              preview Flink apply SQL
+  POST /api/cdc/process/{id}/tables/add             add table (restarts capture if live)
+  POST /api/cdc/process/{id}/tables/remove          remove table (restarts capture)
+  GET  /api/cdc/process/{id}/progress               full E2E view
+  GET  /api/cdc/process/{id}/data/{doris_db}/{tbl}  query Doris data
+  GET  /api/cdc/process/staging                     staging directory overview
 """
 from __future__ import annotations
 
@@ -60,11 +66,10 @@ DORIS_PASS   = os.getenv("CDC_DORIS_PASSWORD", "")
 # Pydantic models
 # ─────────────────────────────────────────────────────────────────────────────
 
-class TableSpec(BaseModel):
-    source_database: str
-    collection_name: str
-    doris_db:    Optional[str] = None
-    doris_table: Optional[str] = None
+class ApplyStartIn(BaseModel):
+    """Fan-out / fan-in parameters for apply start."""
+    apply_label:    str = ""           # unique label → fan-out (multiple applies)
+    fan_in_sources: list[int] = []     # pipeline IDs to also read from (fan-in)
 
 class SetupIn(BaseModel):
     oracle_conn_id:   int = 5    # oracle_cache_testing
@@ -433,22 +438,26 @@ async def preview_capture_sql(source_id: int, session: AsyncSession = Depends(ge
 # ─────────────────────────────────────────────────────────────────────────────
 
 @router.post("/{source_id}/apply/start")
-async def start_apply(source_id: int, session: AsyncSession = Depends(get_session)):
+async def start_apply(
+    source_id: int,
+    body: ApplyStartIn = ApplyStartIn(),
+    session: AsyncSession = Depends(get_session),
+):
     """
     Start the APPLY process (staging files → Doris).
 
+    Topologies via request body:
+    • Default (no body): one-to-one, reads this pipeline's staging dir
+    • apply_label="replica2": fan-out — starts a second independent apply job
+      reading the same staging files; Flink maintains separate checkpoints
+    • fan_in_sources=[4,5]: fan-in — single apply job reads from pipeline 4
+      AND 5 staging dirs in addition to this pipeline (many captures → one apply)
+
     GoldenGate equivalent: START REPLICAT <rep_name>
-    Fivetran equivalent:   Connector writes data to destination
     """
     p, conn, tables = await _load_pipeline_conn_tables(source_id, session)
     if not tables:
         raise HTTPException(422, "No tables configured")
-
-    # Check if staging has data
-    stats = await _staging_stats(p.source_type, tables)
-    total_files = sum(s.get("file_count", 0) for s in stats.values())
-    if total_files == 0:
-        log.info("Apply started with 0 staging files for pipeline %d — apply will wait for capture", source_id)
 
     # Ensure Doris tables exist
     for t in tables:
@@ -457,37 +466,69 @@ async def start_apply(source_id: int, session: AsyncSession = Depends(get_sessio
         except Exception as e:
             log.warning("Could not ensure Doris table: %s", e)
 
-    # Check if apply already running
-    existing_job = await _find_job_by_name(f"cdc-apply-{p.source_type.lower()}-{p.id}")
+    # Build extra_sources list for fan-in
+    extra_sources: list[tuple[str, list]] = []
+    for fan_in_id in body.fan_in_sources:
+        try:
+            fi_p, _, fi_tables = await _load_pipeline_conn_tables(fan_in_id, session)
+            extra_sources.append((fi_p.source_type, fi_tables))
+            log.info("Fan-in: including pipeline %d (%s, %d tables)",
+                     fan_in_id, fi_p.source_type, len(fi_tables))
+        except Exception as e:
+            log.warning("Could not load fan-in pipeline %d: %s", fan_in_id, e)
+
+    # Check if this exact apply label is already running
+    job_name_part = f"cdc-apply-{p.source_type.lower()}-{p.id}"
+    if body.apply_label:
+        job_name_part += f"-{body.apply_label}"
+    existing_job = await _find_job_by_name(job_name_part)
     if existing_job and existing_job.get("state") in ("RUNNING", "CREATED"):
-        raise HTTPException(400, f"Apply already running: job {existing_job['jid']}")
+        raise HTTPException(400, f"Apply[{body.apply_label or 'default'}] already running: "
+                                 f"job {existing_job['jid']}")
+
+    fan_desc = ""
+    if body.apply_label:
+        fan_desc += f" [label={body.apply_label}]"
+    if extra_sources:
+        fan_desc += f" [fan-in from {len(extra_sources)} extra sources]"
 
     session.add(Event(pipeline_id=source_id, kind="apply_start",
-                      description=f"APPLY process starting — {len(tables)} tables → Doris"))
+                      description=f"APPLY process starting{fan_desc} — {len(tables)} tables → Doris"))
     await session.commit()
 
     try:
-        job_id = await start_apply_process(session, p, tables)
-        # Store apply job ID in a log entry (the apply process runs alongside capture)
-        if p.flink_job_id and p.flink_job_id.startswith("capture:"):
-            p.flink_job_id = p.flink_job_id + f",apply:{job_id}"
+        job_id = await start_apply_process(
+            session, p, tables,
+            apply_label=body.apply_label,
+            extra_sources=extra_sources or None,
+        )
+        # Append apply job ID into flink_job_id field (CSV of capture/apply IDs)
+        label_tag = f"apply{':'+body.apply_label if body.apply_label else ''}:{job_id}"
+        if p.flink_job_id:
+            p.flink_job_id = p.flink_job_id.rstrip(",") + f",{label_tag}"
         else:
-            p.flink_job_id = f"apply:{job_id}"
+            p.flink_job_id = label_tag
 
         p.status = "running"
         for t in tables:
             t.status = "running"
 
         session.add(Event(pipeline_id=source_id, kind="apply_start",
-                          description=f"APPLY job {job_id} running — writing to Doris"))
+                          description=f"APPLY job {job_id} running{fan_desc}"))
         await session.commit()
 
         return {
-            "ok": True,
+            "ok":          True,
             "apply_job_id": job_id,
-            "doris_dbs": list({_doris_db(p.source_type, t.source_database) for t in tables}),
-            "tables": [t.collection_name for t in tables],
-            "status": p.status,
+            "apply_label": body.apply_label or "default",
+            "fan_in_sources": body.fan_in_sources,
+            "doris_dbs":   list({_doris_db(p.source_type, t.source_database) for t in tables}),
+            "tables":      [t.collection_name for t in tables],
+            "status":      p.status,
+            "note": (
+                f"Staging files ≤100MB each, rolling every 100MB or 60s. "
+                f"Apply reads files sequentially in creation order."
+            ),
         }
     except Exception as e:
         p.status = "error"
