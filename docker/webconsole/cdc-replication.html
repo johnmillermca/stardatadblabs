@@ -193,22 +193,10 @@ table.t tbody tr:hover td{background:#fafbfc;cursor:pointer}
     <h1 style="font-size:28px;flex:1">Is replication healthy?</h1>
     <button class="btn p" onclick="startAddSource()">+ Add source</button>
   </div>
-  <div style="display:flex;gap:8px;margin-bottom:18px;position:relative">
+  <div style="display:flex;gap:8px;margin-bottom:18px">
     <div class="search-row" style="max-width:500px;flex:1">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
       <input id="src-q" placeholder="Find a source, database, collection or table…" oninput="renderSources()">
-    </div>
-    <div class="isel" id="state-btn" onclick="toggleStateMenu(event)" style="width:150px">
-      <span id="state-label">All states</span>
-    </div>
-    <div id="state-menu" style="display:none;position:absolute;left:0;top:46px;background:#fff;border:1px solid var(--line);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.1);padding:4px;z-index:300;width:170px">
-      <div class="state-opt" onclick="setStateFilter('All states')">All states</div>
-      <div class="state-opt" onclick="setStateFilter('Running')">Running</div>
-      <div class="state-opt" onclick="setStateFilter('Paused')">Paused</div>
-      <div class="state-opt" onclick="setStateFilter('Failed')">Failed</div>
-      <div class="state-opt" onclick="setStateFilter('Snapshotting')">Snapshotting</div>
-      <div class="state-opt" onclick="setStateFilter('In review')">In review</div>
-      <div class="state-opt" onclick="setStateFilter('Draft')">Draft</div>
     </div>
   </div>
   <div class="kpi-g" style="grid-template-columns:repeat(4,1fr);margin-bottom:18px">
@@ -820,7 +808,6 @@ var _srcMetrics = {};      // {srcId: {min_lag_ms, changes_per_sec, coll_count, 
 var _editConnId = null;    // null = create, int = edit
 var _curSrcId = null;
 var _curCollName = null;
-var _stateFilter = 'All states';
 var _rateUnit = 's';       // 's' | 'min' | 'hr' | 'day' — changes rate display unit
 var _setupStep = 1;
 var _connMode = 'all';     // 'all' | 'chosen' | 'pattern'
@@ -952,11 +939,8 @@ function loadSources(){
 function renderSources(){
   var q = (document.getElementById('src-q').value||'').toLowerCase();
   var rows = _sources.filter(function(s){
-    // Normalise API status 'error' → 'Failed' for filter matching
-    var normStatus = (s.status==='error'||s.status==='Error') ? 'Failed' : s.status;
-    var stMatch = _stateFilter==='All states' || normStatus===_stateFilter;
-    var qMatch  = !q || s.name.toLowerCase().includes(q) || (s.source_type||'').toLowerCase().includes(q);
-    return stMatch && qMatch;
+    var qMatch = !q || s.name.toLowerCase().includes(q) || (s.source_type||'').toLowerCase().includes(q);
+    return qMatch;
   });
   document.getElementById('sources-count').textContent = rows.length+' source'+(rows.length!==1?'s':'');
   var tb = document.getElementById('sources-tbody');
@@ -1063,9 +1047,6 @@ function renderKPIs(){
   });
 }
 
-function toggleStateMenu(e){ e.stopPropagation(); var m=document.getElementById('state-menu'); m.style.display=m.style.display==='none'?'block':'none'; }
-function setStateFilter(v){ _stateFilter=v; document.getElementById('state-label').textContent=v; document.getElementById('state-menu').style.display='none'; renderSources(); }
-document.addEventListener('click',function(e){ if(!e.target.closest('#state-btn')&&!e.target.closest('#state-menu')){ var m=document.getElementById('state-menu'); if(m) m.style.display='none'; } });
 
 // ═══════════════════════════════════════════════════════════
 // SOURCE DETAIL
