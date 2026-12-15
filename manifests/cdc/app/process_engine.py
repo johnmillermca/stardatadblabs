@@ -45,10 +45,8 @@ APPLY sequential guarantee:
 from __future__ import annotations
 
 import asyncio
-import base64
 import logging
 import os
-import re
 from datetime import datetime
 from typing import Optional
 
@@ -63,6 +61,9 @@ from app.models import (
 log = logging.getLogger(__name__)
 
 # ─── Environment ─────────────────────────────────────────────────────────────
+# SQL Gateway on 9091 — submit Flink SQL jobs via REST (correct approach)
+FLINK_GW        = os.getenv("CDC_FLINK_GW_URL",   "http://cdc-flink-rest.cdc.svc.cluster.local:9091")
+# Flink REST on 8081 — job status, cancel, metrics
 FLINK_REST      = os.getenv("CDC_FLINK_REST_URL", "http://cdc-flink-rest.cdc.svc.cluster.local:8081")
 FLINK_JM_POD    = os.getenv("CDC_FLINK_JM_POD",  "")
 FLINK_NAMESPACE = os.getenv("CDC_FLINK_NS",       "cdc")
@@ -116,6 +117,7 @@ async def _write_log(session: AsyncSession, pipeline_id: int,
 
 
 async def _flink_get(path: str) -> dict:
+    """GET from Flink REST (port 8081)."""
     async with httpx.AsyncClient(timeout=10) as c:
         r = await c.get(f"{FLINK_REST}{path}")
         r.raise_for_status()
@@ -123,92 +125,118 @@ async def _flink_get(path: str) -> dict:
 
 
 async def _flink_post(path: str, body: dict) -> dict:
+    """POST to Flink REST (port 8081)."""
     async with httpx.AsyncClient(timeout=30) as c:
         r = await c.post(f"{FLINK_REST}{path}", json=body)
         r.raise_for_status()
         return r.json()
 
 
-async def _get_jm_pod() -> str:
-    if FLINK_JM_POD:
-        return FLINK_JM_POD
-    proc = await asyncio.create_subprocess_exec(
-        "kubectl", "get", "pods", "-n", FLINK_NAMESPACE,
-        "-l", "component=jobmanager",
-        "-o", "jsonpath={.items[0].metadata.name}",
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-    )
-    out, _ = await asyncio.wait_for(proc.communicate(), timeout=10)
-    pod = out.decode().strip()
-    if not pod:
-        raise RuntimeError("No Flink JM pod found in namespace " + FLINK_NAMESPACE)
-    return pod
+async def _gw_get(path: str) -> dict:
+    """GET from SQL Gateway (port 9091)."""
+    async with httpx.AsyncClient(timeout=15) as c:
+        r = await c.get(f"{FLINK_GW}{path}")
+        r.raise_for_status()
+        return r.json()
 
 
-async def _submit_sql_via_sqlclient(sql_script: str, job_label: str) -> str:
+async def _gw_post(path: str, body: dict, timeout: int = 60) -> dict:
+    """POST to SQL Gateway (port 9091)."""
+    async with httpx.AsyncClient(timeout=timeout) as c:
+        r = await c.post(f"{FLINK_GW}{path}", json=body)
+        r.raise_for_status()
+        return r.json()
+
+
+async def _submit_sql_via_gateway(sql_script: str, job_label: str) -> str:
     """
-    Write SQL to a temp file inside the Flink JM container, run sql-client.sh -f.
-    Returns job ID (or 'submitted' if ID not captured in output).
+    Submit a Flink SQL script via the SQL Gateway REST API (port 9091).
+
+    This is the GoldenGate-equivalent submission path:
+      • CAPTURE SQL: creates source CDC table + filesystem sink, INSERT into staging
+      • APPLY SQL:   creates filesystem source + Doris sink, INSERT staging → Doris
+
+    Returns the Flink job ID string.
+    Raises RuntimeError on failure.
     """
-    jm_pod = await _get_jm_pod()
-    remote_sql = f"/tmp/cdc_{job_label}_{int(datetime.utcnow().timestamp())}.sql"
+    log.info("Submitting SQL via Gateway [%s]: %d chars", job_label, len(sql_script))
 
-    # Write SQL via base64 to avoid shell quoting issues
-    b64 = base64.b64encode(sql_script.encode()).decode()
-    write_cmd = [
-        "kubectl", "exec", "-n", FLINK_NAMESPACE, jm_pod,
-        "-c", "flink-main-container", "--",
-        "bash", "-c",
-        f"python3 -c \"import base64; open('{remote_sql}','w').write(base64.b64decode('{b64}').decode())\"",
-    ]
-    proc = await asyncio.create_subprocess_exec(
-        *write_cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+    # Open a session on the SQL Gateway
+    gw_resp = await _gw_post(
+        "/v1/sessions",
+        {"properties": {"execution.runtime-mode": "STREAMING"}},
+        timeout=30,
     )
-    _, err = await asyncio.wait_for(proc.communicate(), timeout=15)
-    if proc.returncode != 0:
-        raise RuntimeError(f"Failed to write SQL to JM pod {jm_pod}: {err.decode()}")
+    session_handle = gw_resp.get("sessionHandle")
+    if not session_handle:
+        raise RuntimeError(f"SQL Gateway did not return sessionHandle: {gw_resp}")
 
-    # Execute
-    exec_cmd = [
-        "kubectl", "exec", "-n", FLINK_NAMESPACE, jm_pod,
-        "-c", "flink-main-container", "--",
-        "/opt/flink/bin/sql-client.sh", "-f", remote_sql,
-    ]
-    proc = await asyncio.create_subprocess_exec(
-        *exec_cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-    )
-    out, err = await asyncio.wait_for(proc.communicate(), timeout=180)
-    output = (out + err).decode()
-    log.info("sql-client [%s] output:\n%s", job_label, output[:3000])
+    log.info("SQL Gateway session: %s", session_handle)
 
-    # Fatal errors (not "job submitted" cases)
-    if "Exception" in output and "Job ID" not in output and "successfully" not in output.lower():
-        # Check if it's a warning vs fatal
-        fatal_patterns = ["ConnectException", "ClassNotFoundException", "NoSuchMethodError",
-                          "UnsupportedOperationException", "NullPointerException"]
-        for pat in fatal_patterns:
-            if pat in output:
-                raise RuntimeError(f"SQL client fatal error [{pat}]:\n{output[:800]}")
+    job_id: Optional[str] = None
+    stmts = [st.strip() for st in sql_script.split(";") if st.strip() and not st.strip().startswith("--")]
 
-    # Extract job ID
-    m = re.search(r"[Jj]ob[\s_][Ii][Dd][:\s]+([0-9a-f]{32})", output)
-    if m:
-        return m.group(1)
-
-    # Fallback: scan /jobs endpoint for newest RUNNING job
-    await asyncio.sleep(5)
-    try:
-        jobs = await _flink_get("/jobs/overview")
-        running = sorted(
-            [j for j in jobs.get("jobs", []) if j.get("state") in ("RUNNING", "CREATED")],
-            key=lambda x: x.get("start-time", 0), reverse=True,
+    for stmt in stmts:
+        op_resp = await _gw_post(
+            f"/v1/sessions/{session_handle}/statements",
+            {"statement": stmt + ";"},
+            timeout=120,
         )
-        if running:
-            return running[0]["jid"]
-    except Exception:
-        pass
+        op_handle = op_resp.get("operationHandle")
+        if not op_handle:
+            continue
 
-    return "submitted"
+        # For INSERT statements, poll until RUNNING to capture the job ID
+        if stmt.upper().lstrip().startswith("INSERT"):
+            for _ in range(60):  # up to 120s
+                await asyncio.sleep(2)
+                try:
+                    status = await _gw_get(
+                        f"/v1/sessions/{session_handle}/operations/{op_handle}/status"
+                    )
+                    code = status.get("status", {}).get("statusCode", "")
+                    if code in ("RUNNING", "FINISHED"):
+                        try:
+                            result = await _gw_get(
+                                f"/v1/sessions/{session_handle}/operations/{op_handle}/result/0"
+                            )
+                            for row in result.get("results", {}).get("data", []):
+                                fields = row.get("fields", [])
+                                if fields and fields[0]:
+                                    job_id = str(fields[0])
+                                    break
+                        except Exception:
+                            pass
+                        break
+                    elif code in ("ERROR", "CANCELED", "CLOSED"):
+                        err = status.get("status", {}).get("errorMessage", "unknown")
+                        raise RuntimeError(f"SQL Gateway INSERT [{job_label}] failed: {err}")
+                except httpx.HTTPStatusError:
+                    break
+
+    # Fallback: scan /jobs/overview for the most recently started RUNNING job
+    if not job_id:
+        await asyncio.sleep(5)
+        try:
+            jobs = await _flink_get("/jobs/overview")
+            running = sorted(
+                [j for j in jobs.get("jobs", []) if j.get("state") in ("RUNNING", "CREATED")],
+                key=lambda x: x.get("start-time", 0), reverse=True,
+            )
+            if running:
+                job_id = running[0]["jid"]
+                log.info("Job ID from /jobs/overview fallback: %s", job_id)
+        except Exception as e:
+            log.warning("Could not poll /jobs/overview: %s", e)
+
+    if not job_id:
+        raise RuntimeError(
+            f"SQL Gateway accepted the SQL for [{job_label}] but returned no job ID. "
+            "Check: kubectl logs -n cdc <jm-pod> -c flink-sql-gateway"
+        )
+
+    log.info("SQL Gateway submission [%s] → job_id=%s", job_label, job_id)
+    return job_id
 
 
 async def _cancel_flink_job(job_id: str) -> None:
@@ -788,7 +816,7 @@ async def start_capture_process(session: AsyncSession, pipeline: Pipeline,
                      f"({len(tables)} tables, rolling at {STAGE_MAX_FILE_MB}MB)")
     await session.commit()
 
-    job_id = await _submit_sql_via_sqlclient(sql, f"capture-{stype}-{pipeline.id}")
+    job_id = await _submit_sql_via_gateway(sql, f"capture-{stype}-{pipeline.id}")
     await _write_log(session, pipeline.id, "capture", "INFO",
                      f"CAPTURE job submitted: {job_id}", flink_job_id=job_id)
     return job_id
@@ -819,7 +847,7 @@ async def start_apply_process(
     label = f"apply-{pipeline.source_type.lower()}-{pipeline.id}"
     if apply_label:
         label += f"-{apply_label}"
-    job_id = await _submit_sql_via_sqlclient(sql, label)
+    job_id = await _submit_sql_via_gateway(sql, label)
     await _write_log(session, pipeline.id, "apply", "INFO",
                      f"APPLY job submitted: {job_id}", flink_job_id=job_id)
     return job_id

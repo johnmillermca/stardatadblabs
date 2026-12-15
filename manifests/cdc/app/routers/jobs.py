@@ -100,13 +100,31 @@ class ResyncIn(BaseModel):
 # GET /{source_id}/status
 # ─────────────────────────────────────────────────────────────────────────────
 
+def _primary_job_id(raw: Optional[str]) -> Optional[str]:
+    """Extract the primary (capture) job ID from the composite flink_job_id field."""
+    if not raw or raw in ("pending", "unreachable", "unknown", "error"):
+        return None
+    if ":" in raw:
+        # "capture:abc123,apply:def456" → "abc123"
+        for token in raw.split(","):
+            token = token.strip()
+            if token.startswith("capture:"):
+                return token.split(":", 1)[1]
+        # If no capture: prefix, take first token's value
+        first = raw.split(",")[0].strip()
+        if ":" in first:
+            return first.split(":", 1)[1]
+    return raw
+
+
 @router.get("/{source_id}/status")
 async def job_status(source_id: int, session: AsyncSession = Depends(get_session)):
     p = await session.get(Pipeline, source_id)
     if not p:
         raise HTTPException(404, "Source not found")
 
-    if not p.flink_job_id or p.flink_job_id in ("pending", "unreachable", "unknown"):
+    primary_jid = _primary_job_id(p.flink_job_id)
+    if not primary_jid:
         return {
             "source_id":    source_id,
             "status":       p.status,
@@ -115,9 +133,8 @@ async def job_status(source_id: int, session: AsyncSession = Depends(get_session
         }
 
     try:
-        js = await _flink_get(f"/jobs/{p.flink_job_id}")
+        js = await _flink_get(f"/jobs/{primary_jid}")
         flink_state = js.get("state")
-        # Sync DB status from live Flink state
         status_map = {
             "RUNNING":   "running",
             "FINISHED":  "stopped",
@@ -135,13 +152,13 @@ async def job_status(source_id: int, session: AsyncSession = Depends(get_session
             "source_id":    source_id,
             "status":       p.status,
             "flink_state":  flink_state,
-            "flink_job_id": p.flink_job_id,
+            "flink_job_id": primary_jid,
+            "all_job_ids":  p.flink_job_id,
             "duration_ms":  js.get("duration"),
             "start_time":   js.get("start-time"),
         }
     except httpx.HTTPStatusError as e:
         if e.response.status_code == 404:
-            # Flink job no longer exists — mark stopped if not already failed
             if p.status not in ("error", "stopped", "failed"):
                 p.status = "stopped"
                 await session.commit()
@@ -161,7 +178,7 @@ async def preview_sql(source_id: int, session: AsyncSession = Depends(get_sessio
     s = await _get_settings(session, source_id)
     if not tables:
         return {"sql": "-- No tables configured yet", "table_count": 0}
-    sql = build_job_sql(p, conn, tables, s)
+    sql = await build_job_sql(session, p, conn, tables, s)
     return {"sql": sql, "table_count": len(tables), "settings": s}
 
 
@@ -298,22 +315,21 @@ async def pause_job(source_id: int, session: AsyncSession = Depends(get_session)
     savepoint_path = f"{SAVEPOINT_DIR}/{source_id}/pause-{int(datetime.utcnow().timestamp())}"
     sp_success = False
 
+    primary_jid = _primary_job_id(p.flink_job_id)
     try:
-        if p.flink_job_id and p.flink_job_id not in ("pending", "unreachable", "unknown", "error"):
+        if primary_jid:
             # Trigger savepoint + stop
             resp = await _flink_post(
-                f"/jobs/{p.flink_job_id}/stop",
+                f"/jobs/{primary_jid}/stop",
                 {"drain": False, "targetDirectory": savepoint_path},
             )
-            # /stop is async — the response may contain a request ID
             trigger_id = resp.get("request-id")
             if trigger_id:
-                # Poll up to 30s for completion
                 import asyncio
                 for _ in range(6):
                     await asyncio.sleep(5)
                     sp_status = await _flink_get(
-                        f"/jobs/{p.flink_job_id}/savepoints/{trigger_id}"
+                        f"/jobs/{primary_jid}/savepoints/{trigger_id}"
                     )
                     if sp_status.get("status", {}).get("id") == "COMPLETED":
                         actual_path = sp_status.get("operation", {}).get("location")
@@ -323,7 +339,7 @@ async def pause_job(source_id: int, session: AsyncSession = Depends(get_session)
                         break
             else:
                 sp_success = True
-            log.info("Savepoint triggered for job %s → %s", p.flink_job_id, savepoint_path)
+            log.info("Savepoint triggered for job %s → %s", primary_jid, savepoint_path)
     except Exception as e:
         log.warning("Flink savepoint failed for pipeline %d: %s — marking paused with recorded path", source_id, e)
         await _write_log(session, source_id, "capture", "WARN",
@@ -451,11 +467,12 @@ async def resync_job(
         raise HTTPException(422, "No matching tables found for resync")
 
     # Cancel current Flink job if running
-    if p.flink_job_id and p.flink_job_id not in ("pending", "unreachable", "unknown", "error", None):
+    primary_jid = _primary_job_id(p.flink_job_id)
+    if primary_jid:
         try:
-            await _flink_post(f"/jobs/{p.flink_job_id}", {"status": "cancel"})
+            await _flink_post(f"/jobs/{primary_jid}/cancel", {})
         except Exception as e:
-            log.warning("Could not cancel Flink job %s during resync: %s", p.flink_job_id, e)
+            log.warning("Could not cancel Flink job %s during resync: %s", primary_jid, e)
 
     desc = f"Resync requested for: {body.collections or 'all tables'}"
     if body.truncate_first:

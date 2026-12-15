@@ -1,0 +1,162 @@
+
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>ETL Studio Session Handover — Dec 11 2026</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, "Segoe UI", system-ui, sans-serif; font-size: 14px; line-height: 1.6; color: #1f2328; background: #fff; padding: 32px 24px; }
+  .page { max-width: 760px; margin: 0 auto; }
+  h1 { font-size: 20px; font-weight: 700; margin-bottom: 4px; }
+  .meta { color: #57606a; font-size: 13px; margin-bottom: 28px; }
+  h2 { font-size: 15px; font-weight: 700; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 1px solid #e5e7eb; }
+  h3 { font-size: 13px; font-weight: 700; margin: 16px 0 6px; color: #3b82d4; }
+  p { margin-bottom: 8px; }
+  ul, ol { padding-left: 20px; margin-bottom: 10px; }
+  li { margin-bottom: 3px; }
+  code { font-family: "SFMono-Regular", Consolas, monospace; font-size: 12px; background: #f7f8fa; border: 1px solid #e5e7eb; border-radius: 3px; padding: 1px 5px; }
+  pre { background: #f7f8fa; border: 1px solid #e5e7eb; border-radius: 6px; padding: 12px 14px; overflow-x: auto; font-size: 12px; font-family: "SFMono-Regular", Consolas, monospace; margin-bottom: 12px; white-space: pre-wrap; }
+  .badge { display: inline-block; font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 10px; }
+  .badge-done { background: #d1fae5; color: #065f46; }
+  .badge-wip  { background: #fef3c7; color: #92400e; }
+  .badge-info { background: #eff6ff; color: #1d4ed8; }
+  .badge-warn { background: #fff4e5; color: #7c4a00; }
+  table { width: 100%; border-collapse: collapse; margin-bottom: 14px; font-size: 13px; }
+  th { text-align: left; background: #f7f8fa; font-weight: 600; padding: 6px 10px; border: 1px solid #e5e7eb; }
+  td { padding: 6px 10px; border: 1px solid #e5e7eb; vertical-align: top; }
+  .section { margin-bottom: 24px; }
+  .callout { background: #fff4e5; border-left: 3px solid #f59e0b; padding: 10px 14px; border-radius: 0 6px 6px 0; margin-bottom: 12px; font-size: 13px; }
+  .callout.info { background: #eff6ff; border-color: #3b82d4; }
+  .callout.ok { background: #d1fae5; border-color: #10b981; }
+  footer { margin-top: 40px; padding-top: 14px; border-top: 1px solid #e5e7eb; text-align: center; font-size: 12px; color: #57606a; }
+</style>
+</head>
+<body>
+<div class="page">
+
+<h1>ETL Studio Session Handover</h1>
+<div class="meta">Branch: <code>main</code>  ·  Dec 11 2026  ·  Repo: <code>johnmillermca/stardatadblabs</code>  ·  Cluster: <code>192.168.1.50</code> (master.local)</div>
+
+
+<h2>✅ Completed This Session</h2>
+
+<h3>1. Removed stargraph, duckdb, memgraph from cluster &amp; codebase</h3>
+<ul>
+  <li>Deleted ArgoCD app <code>duckdb</code> (managed duckdb-worker8, stargraph-sql-proxy, stargraph-iceberg-sync)</li>
+  <li>Deleted all k8s resources: deployments, services, PVC, PV, ConfigMaps, secrets in <code>prod</code></li>
+  <li>Removed <code>duckdb</code> image from private registry + ran garbage collection</li>
+  <li>Deleted <code>docker/webconsole/stargraph.html</code>, <code>docker/duckdb/stargraph_*.py</code>, <code>manifests/duckdb/</code></li>
+  <li>Removed StarGraph nav link from <code>console/index.html</code></li>
+  <li>Removed <code>/api/iceberg/</code> proxy block and <code>/console.html</code> redirect from <code>docker/webconsole/nginx.conf</code></li>
+</ul>
+
+<h3>2. Fixed ETL Studio "redraw is not defined" error</h3>
+<ul>
+  <li><strong>Root cause:</strong> <code>etl-flink.html</code> line 3889 called <code>redraw()</code> — a stale reference to stargraph.html's graph renderer that no longer existed</li>
+  <li><strong>Fix:</strong> Replaced <code>redraw()</code> with <code>renderCanvas()</code> in the load-job-from-monitor flow</li>
+  <li>Built new webconsole image <code>v20261211-160545</code> (also fixed build script context bug for webconsole)</li>
+  <li>Updated <code>manifests/webconsole/webconsole-proxy.yaml</code> and <code>manifests/access/console-spa.yaml</code></li>
+</ul>
+
+<h3>3. dt2_topn ETL pipeline end-to-end testing</h3>
+<ul>
+  <li>Pipeline: Oracle <code>CACHE_TESTING.ORDERS</code> → Filter (<code>ORDER_ID BETWEEN 10000001 AND 10000008</code>) → Top-N (top 2 per STATUS by TOTAL_AMOUNT DESC) → Doris <code>ODS_CACHING.dt2_topn</code></li>
+  <li>Wrote targeted UPDATEs in Oracle (2 rounds): reranking, partition creation, partition eviction, STATUS changes — all reflected in Doris in real-time ✅</li>
+  <li>Confirmed: CANCELLED partition fully evicted, new RETURNED/CONFIRMED/DELIVERED partitions created correctly</li>
+</ul>
+
+<h3>4. Dynamic Source Connections for ETL Studio — code complete</h3>
+<p>All 7 backend layers changed. Commits: <code>a88eb01</code>, <code>a10911d</code></p>
+<table>
+  <tr><th>File</th><th>Change</th></tr>
+  <tr><td><code>app/models.py</code></td><td>Added <code>SourceConnection</code> model (table <code>source_connections</code>) + <code>connection_id</code> FK on <code>FlinkJob</code></td></tr>
+  <tr><td><code>app/schemas.py</code></td><td>Added <code>SourceConnectionCreate/Update/Out</code> schemas + <code>connection_id</code> on <code>FlinkJobCreate/Out</code></td></tr>
+  <tr><td><code>app/sql_generator.py</code></td><td><code>oracle/postgres/mongodb_cdc_source_ddl</code> now accept <code>conn_*</code> kwargs; added <code>_conn_to_kwargs()</code> helper; <code>generate_canvas_sql</code> accepts <code>conn=</code> param</td></tr>
+  <tr><td><code>app/routers/connections.py</code></td><td>New router: full CRUD + <code>/test</code> + <code>/tables</code> + <code>/columns</code> at <code>/api/etl/connections</code></td></tr>
+  <tr><td><code>app/routers/flink_etl.py</code></td><td><code>create_job</code> + <code>start_job</code> load <code>SourceConnection</code> and pass params to sql_generator + bulk_load</td></tr>
+  <tr><td><code>app/main.py</code></td><td>Registered <code>connections.router</code></td></tr>
+  <tr><td><code>manifests/etl-api/Dockerfile</code></td><td>Added <code>PYTHONDONTWRITEBYTECODE=1</code>, <code>PYTHONPYCACHEPREFIX=/tmp/pycache</code>, removed <code>__pycache__</code> at build — prevents stale pyc overriding ConfigMap-mounted files</td></tr>
+  <tr><td><code>manifests/etl-api/deployment.yaml</code></td><td>Added volumeMounts+volumes for <code>models.py</code>, <code>main.py</code>, <code>connections.py</code>; image → <code>etl-api:20261211-182701</code></td></tr>
+</table>
+
+
+<h2>⚠️ In Progress — Must Complete First</h2>
+
+<div class="callout">
+  <strong>etl-api pods are stuck in CrashLoopBackOff</strong> — dynamic connections code is correct but not live yet.
+</div>
+
+<h3>Root Cause</h3>
+<p>ArgoCD manages <code>etl-api-schemas</code> (and other Python-source ConfigMaps) from <code>manifests/etl-api/configmaps.yaml</code> in git. Every time ArgoCD syncs, it overwrites the manually-updated ConfigMaps with the old content from that file. The new <code>schemas.py</code> (440 lines, with <code>SourceConnectionCreate</code>) gets reverted to the old 332-line version.</p>
+
+<h3>Fix Required</h3>
+<p>Update <code>manifests/etl-api/configmaps.yaml</code> to embed the new Python source files. The file currently only contains <code>etl-api-github-config</code>. All the Python-source ConfigMaps (<code>etl-api-schemas</code>, <code>etl-api-sql-generator</code>, <code>etl-api-flink-etl-router</code>, <code>etl-api-models</code>, <code>etl-api-main</code>, <code>etl-api-connections-router</code>) need to be added as YAML entries here, with the full file content inlined.</p>
+
+<h3>Exact Steps to Complete</h3>
+<ol>
+  <li>Regenerate all Python-source ConfigMap YAML entries into <code>manifests/etl-api/configmaps.yaml</code>:
+    <pre>kubectl create configmap etl-api-schemas \
+  --from-file=schemas.py=manifests/etl-api/app/schemas.py \
+  -n prod --dry-run=client -o yaml &gt;&gt; manifests/etl-api/configmaps.yaml
+# repeat for: sql_generator, flink_etl_router, models, main, connections-router</pre>
+  </li>
+  <li>Commit + push to GitHub</li>
+  <li>Sync ArgoCD <code>etl-api</code> app — this will apply the correct ConfigMaps from git</li>
+  <li>Rollout restart <code>deployment/etl-api</code></li>
+  <li>Verify: <code>GET /api/etl/connections</code> returns <code>[]</code> (empty list, 200 OK)</li>
+  <li>Test creating a connection: <code>POST /api/etl/connections</code> with Oracle params</li>
+</ol>
+
+
+<h2>Cluster State</h2>
+<table>
+  <tr><th>Component</th><th>Status</th><th>Notes</th></tr>
+  <tr><td>etl-api pods (old: <code>85b97f97f5</code>)</td><td><span class="badge badge-done">Running</span></td><td>Old image, old code — serving current users fine</td></tr>
+  <tr><td>etl-api pods (new: <code>f9c5558cf</code>)</td><td><span class="badge badge-warn">CrashLoop</span></td><td>Waiting for ConfigMap fix above</td></tr>
+  <tr><td>etl-api image</td><td><span class="badge badge-done">Pushed</span></td><td><code>192.168.1.50:30500/stardata/etl-api:20261211-182701</code> (pyc-free)</td></tr>
+  <tr><td>ArgoCD etl-api app</td><td><span class="badge badge-info">Synced</span></td><td>Synced to HEAD <code>a10911d</code> but ConfigMap content not yet in git</td></tr>
+  <tr><td>webconsole</td><td><span class="badge badge-done">Healthy</span></td><td><code>v20261211-160545</code>, redraw() fix deployed</td></tr>
+  <tr><td>dt2_topn Flink job</td><td><span class="badge badge-done">Running</span></td><td>Checkpoint ~600+, 0 restarts, top-N verified</td></tr>
+  <tr><td>Oracle CACHE_TESTING.ORDERS</td><td><span class="badge badge-info">Modified</span></td><td>Test data written (ORDER_IDs 10000001–10000008 have new STATUS/AMOUNT values)</td></tr>
+</table>
+
+
+<h2>Git — Latest Commits</h2>
+<pre>a10911d fix: pyc-free etl-api image + deployment mounts for dynamic connections
+a88eb01 feat: dynamic source connections for ETL Studio
+4ca787a Fix webconsole build context in build-and-push script (use repo root)
+e6d6257 Deploy webconsole:v20261211-160545 — fix redraw() → renderCanvas()
+de612e2 Fix: replace redraw() with renderCanvas() in ETL job load
+811c0a3 Remove stargraph and duckdb from cluster and codebase</pre>
+
+
+<h2>New API Endpoints (once deployed)</h2>
+<table>
+  <tr><th>Method</th><th>Endpoint</th><th>Description</th></tr>
+  <tr><td><code>POST</code></td><td><code>/api/etl/connections</code></td><td>Create named source connection (Oracle/Postgres/MongoDB)</td></tr>
+  <tr><td><code>GET</code></td><td><code>/api/etl/connections</code></td><td>List all connections</td></tr>
+  <tr><td><code>GET</code></td><td><code>/api/etl/connections/{id}</code></td><td>Get one connection</td></tr>
+  <tr><td><code>PUT</code></td><td><code>/api/etl/connections/{id}</code></td><td>Update connection</td></tr>
+  <tr><td><code>DELETE</code></td><td><code>/api/etl/connections/{id}</code></td><td>Delete connection</td></tr>
+  <tr><td><code>POST</code></td><td><code>/api/etl/connections/{id}/test</code></td><td>Test connectivity via Doris catalog probe</td></tr>
+  <tr><td><code>GET</code></td><td><code>/api/etl/connections/{id}/tables</code></td><td>List tables through this connection</td></tr>
+  <tr><td><code>GET</code></td><td><code>/api/etl/connections/{id}/columns?table=X</code></td><td>List columns for a table</td></tr>
+  <tr><td><code>POST</code></td><td><code>/api/etl/flink/jobs</code></td><td>Now accepts <code>connection_id</code> field</td></tr>
+</table>
+
+
+<h2>Dynamic Connections — Design Summary</h2>
+<p>When a Flink ETL job is created with a <code>connection_id</code>:</p>
+<ol>
+  <li>The <code>SourceConnection</code> record is loaded from PostgreSQL</li>
+  <li>Column introspection uses the connection's <code>doris_catalog</code> + schema instead of the built-in hardcoded catalog names</li>
+  <li><code>_conn_to_kwargs(conn)</code> converts the ORM record to <code>conn_host/conn_port/conn_user/conn_pass/conn_schema</code> kwargs</li>
+  <li>These are passed into <code>oracle/postgres/mongodb_cdc_source_ddl()</code> — env-var defaults are used as fallback when a param is <code>None</code></li>
+  <li>On job start, the same connection is loaded and passed to both the SQL generator and <code>bulk_load_from_oracle(src_schema=...)</code></li>
+  <li>Jobs without a <code>connection_id</code> continue to use the existing env-var defaults — fully backward compatible</li>
+</ol>
+
+<footer>Made with IBM Bob  ·  Dec 11 2026</footer>
+</div>
+</body>
+</html>

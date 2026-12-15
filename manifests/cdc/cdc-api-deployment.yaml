@@ -82,7 +82,7 @@ spec:
         # MAIN: cdc-api  —  FastAPI CDC console backend
         # ════════════════════════════════════════════════════════════
         - name: cdc-api
-          image: 192.168.1.50:30500/cdc-api:v20261215-025500
+          image: 192.168.1.50:30500/cdc-api:v20261215-150000
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 8010
@@ -101,6 +101,9 @@ spec:
             # ── Flink CDC cluster ───────────────────────────────────
             - name: CDC_FLINK_REST_URL
               value: "http://cdc-flink-rest.cdc.svc.cluster.local:8081"
+            # SQL Gateway for SQL job submission (port 9091)
+            - name: CDC_FLINK_GW_URL
+              value: "http://cdc-flink-rest.cdc.svc.cluster.local:9091"
 
             # ── Doris (MySQL protocol) ──────────────────────────────
             - name: CDC_DORIS_HOST
@@ -229,7 +232,7 @@ spec:
         # reach Flink at localhost:8081 via the same CDC Flink REST service.
         # ════════════════════════════════════════════════════════════
         - name: cdc-monitor
-          image: 192.168.1.50:30500/cdc-api:v20261215-025500
+          image: 192.168.1.50:30500/cdc-api:v20261215-150000
           imagePullPolicy: IfNotPresent
           command:
             - python
@@ -248,6 +251,8 @@ spec:
               value: "postgresql+asyncpg://postgres:$(CDC_PG_PASS)@postgresql.prod.svc.cluster.local:5432/cdc_app"
             - name: CDC_FLINK_REST_URL
               value: "http://cdc-flink-rest.cdc.svc.cluster.local:8081"
+            - name: CDC_FLINK_GW_URL
+              value: "http://cdc-flink-rest.cdc.svc.cluster.local:9091"
             - name: CDC_DORIS_HOST
               value: "stardata-fe.prod.svc.cluster.local"
             - name: CDC_DORIS_PORT

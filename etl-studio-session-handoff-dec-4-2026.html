@@ -1,0 +1,195 @@
+
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>ETL Studio Session Handoff — Dec 4 2026</title>
+<style>
+  body { font: 14px/1.6 -apple-system, "Segoe UI", sans-serif; color: #1f2328; background: #fff; max-width: 820px; margin: 0 auto; padding: 32px 24px 60px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .lead { color: #57606a; margin: 0 0 24px; font-size: 15px; }
+  h2 { font-size: 15px; font-weight: 700; margin: 28px 0 8px; border-bottom: 1px solid #e5e7eb; padding-bottom: 4px; }
+  h3 { font-size: 13px; font-weight: 700; margin: 16px 0 4px; color: #3b82d4; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin-bottom: 12px; }
+  th { background: #f7f8fa; border: 1px solid #e5e7eb; padding: 6px 10px; text-align: left; font-size: 11px; text-transform: uppercase; color: #57606a; }
+  td { border: 1px solid #e5e7eb; padding: 6px 10px; vertical-align: top; }
+  code { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; background: #f3f4f6; padding: 1px 5px; border-radius: 4px; }
+  pre { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; background: #0f1117; color: #d4d9e5; border-radius: 8px; padding: 12px 14px; overflow-x: auto; white-space: pre; line-height: 1.6; margin: 8px 0 14px; }
+  .ok { color: #2b8a3e; font-weight: 700; }
+  .err { color: #c92a2a; font-weight: 700; }
+  .warn { color: #e67700; font-weight: 700; }
+  .info { color: #3b82d4; font-weight: 700; }
+  ul { margin: 4px 0 10px 0; padding-left: 20px; }
+  li { margin-bottom: 3px; }
+  .box { background: #f7f8fa; border: 1px solid #e5e7eb; border-radius: 8px; padding: 12px 14px; margin: 8px 0 14px; }
+  .warn-box { background: #fff9db; border-left: 3px solid #e67700; padding: 10px 14px; border-radius: 0 6px 6px 0; margin: 8px 0; }
+  .ok-box { background: #ebfbee; border-left: 3px solid #2b8a3e; padding: 10px 14px; border-radius: 0 6px 6px 0; margin: 8px 0; }
+  footer { margin-top: 40px; padding-top: 12px; border-top: 1px solid #e5e7eb; font-size: 12px; color: #57606a; text-align: center; }
+</style>
+</head>
+<body>
+
+<h1>ETL Studio Session Handoff</h1>
+<p class="lead">Dec 4 2026 · Oracle CDC → Doris pipeline debugging and fixes · repo: <code>johnmillermca/stardatadblabs</code></p>
+
+<h2>1. Cluster State (as of 04:10 UTC)</h2>
+<table>
+  <tr><th>Component</th><th>Pod / Image</th><th>Status</th></tr>
+  <tr><td>etl-api (×2)</td><td><code>192.168.1.50:30500/stardata/etl-api:20261204-034500</code></td><td class="ok">Running</td></tr>
+  <tr><td>flinksql-cluster (JM+SQL-GW)</td><td><code>192.168.1.50:30500/apache/flink:1.20.1-java17-cdc-20261204-034500</code></td><td class="ok">Running</td></tr>
+  <tr><td>flinksql-cluster TM-1-1</td><td>same image</td><td class="ok">Running</td></tr>
+  <tr><td>ArgoCD</td><td>both apps</td><td class="ok">Synced / Healthy</td></tr>
+</table>
+
+<h2>2. Active Job</h2>
+<div class="box">
+  <table>
+    <tr><th>Field</th><th>Value</th></tr>
+    <tr><td>DB id</td><td>10</td></tr>
+    <tr><td>Name</td><td><code>orders_gt50</code></td></tr>
+    <tr><td>Pipeline</td><td>Oracle <code>CACHE_TESTING.ORDERS</code> → filter <code>TOTAL_AMOUNT &gt; 50</code> → Doris <code>ODS_CACHING.ORDERS_GT50</code></td></tr>
+    <tr><td>Flink job ID</td><td><code>a5389379dc77434f3414c15e6bf2e2dc</code></td></tr>
+    <tr><td>DB status</td><td><code>running</code></td></tr>
+    <tr><td>Flink state</td><td class="warn">RUNNING but SCN=0 exception in history (see below)</td></tr>
+    <tr><td>Doris rows</td><td class="err">0 — no data landed yet</td></tr>
+  </table>
+</div>
+
+<h2>3. Root Cause Still In Progress — Oracle CDC SCN=0 Bug</h2>
+<div class="warn-box">
+  <strong>Bug:</strong> <code>flink-cdc-pipeline-connector-oracle-3.7.0-1.20.jar</code> — the <code>IncrementalSourceEnumerator</code> (JobManager side) creates the <code>StreamSplit</code> with <code>scn=0</code> <em>before</em> the snapshot is complete. When the streaming phase starts, Debezium gets <code>offsetScn=0</code> which is never in the redo logs → <code>DebeziumException: Online REDO LOG files do not contain the offset scn 0</code>.
+  <br /><br />
+  This is a <strong>Flink CDC framework bug</strong>, not a connector property or SchemalessHistory issue.
+  SchemalessHistory was fixed (storeRecord/recoverRecords now store records) but the SCN=0 is set by the Flink CDC enumerator, not by the history store.
+</div>
+
+<h2>4. Chosen Workaround (Code Written, NOT YET DEPLOYED)</h2>
+<div class="ok-box">
+  Two files were modified but <strong>not yet built/pushed/committed</strong> (build was cancelled):
+</div>
+
+<h3>File 1: <code>manifests/etl-api/app/routers/flink_etl.py</code></h3>
+<ul>
+  <li>Oracle CDC now always uses <code>scan.startup.mode=latest-offset</code> (avoids SCN=0 completely)</li>
+  <li>When user selects <code>startup_mode=snapshot</code>, a one-shot <strong>Doris JDBC bulk-load</strong> runs BEFORE Flink starts, to copy existing Oracle rows directly into Doris</li>
+  <li>The WHERE clause (e.g. <code>TOTAL_AMOUNT &gt; 50</code>) is auto-extracted from canvas filter nodes and applied to the bulk load</li>
+</ul>
+
+<h3>File 2: <code>manifests/etl-api/app/doris_client.py</code></h3>
+<ul>
+  <li>New function <code>bulk_load_from_oracle(src_schema, src_table, dst_db, dst_table, columns, where_clause)</code></li>
+  <li>Uses Doris JDBC catalog: <code>CREATE CATALOG oracle_etl_xxx PROPERTIES (type=jdbc, jdbc_url=jdbc:oracle:thin:@//...)</code></li>
+  <li>Runs <code>INSERT INTO ODS_CACHING.ORDERS_GT50 SELECT ... FROM oracle_catalog.CACHE_TESTING.ORDERS WHERE TOTAL_AMOUNT &gt; 50</code></li>
+  <li>Always drops the catalog after (cleanup)</li>
+</ul>
+
+<h2>5. Exact Next Steps to Complete</h2>
+<pre>
+# Step 1: Build + push new etl-api image
+TAG="20261204-040800"
+podman build --no-cache --format docker -q \
+  -t 192.168.1.50:30500/stardata/etl-api:$TAG \
+  /home/star_master/k8s-platform/manifests/etl-api/
+podman push --tls-verify=false 192.168.1.50:30500/stardata/etl-api:$TAG
+
+# Step 2: Update deployment.yaml image tag
+# Change: 192.168.1.50:30500/stardata/etl-api:20261204-034500
+# To:     192.168.1.50:30500/stardata/etl-api:20261204-040800
+# File: manifests/etl-api/deployment.yaml  line ~47
+
+# Step 3: Commit and push
+cd /home/star_master/k8s-platform
+git add manifests/etl-api/app/doris_client.py \
+        manifests/etl-api/app/routers/flink_etl.py \
+        manifests/etl-api/deployment.yaml
+git commit -m "fix(oracle-cdc): workaround SCN=0 Flink CDC 3.7.0 bug — bulk-load existing rows via Doris JDBC catalog, stream only new changes via latest-offset"
+git push origin main
+
+# Step 4: Force ArgoCD sync
+kubectl -n argocd annotate app etl-api argocd.argoproj.io/refresh=hard --overwrite
+kubectl rollout status deployment/etl-api -n prod --timeout=90s
+
+# Step 5: Stop current broken job and restart it
+# The current job a5389379dc77434f3414c15e6bf2e2dc was started with the old code
+# It needs to be stopped and restarted so the bulk-load runs
+# Do this via the ETL Studio UI: Stop → Start (Full snapshot then changes)
+# OR via API:
+kubectl exec -n prod $(kubectl get pods -n prod -l app=etl-api --no-headers | awk '{print $1}' | head -1) -- \
+  python3 -c "
+import json, urllib.request, time
+BASE='http://localhost:8000'
+def post(p,b,t=180):
+    req=urllib.request.Request(BASE+p,json.dumps(b).encode(),{'Content-Type':'application/json'},'POST')
+    r=urllib.request.urlopen(req,timeout=t); return json.loads(r.read()),r.status
+r,s=post('/api/etl/flink/jobs/10/stop',{'with_savepoint':False}); print('Stopped',s,r.get('status'))
+time.sleep(5)
+r,s=post('/api/etl/flink/jobs/10/start',{'startup_mode':'snapshot'},180)
+print('Started',s,r.get('status'),r.get('flink_job_id'))
+"
+
+# Step 6: Monitor logs during start (look for bulk-load)
+kubectl logs -n prod -l app=etl-api -f 2&gt;&amp;1 | grep -E "bulk.load|JDBC|catalog|rows loaded|Job 10"
+
+# Step 7: Verify rows in Doris (should appear within ~30s after start)
+kubectl exec -n prod $(kubectl get pods -n prod -l app=etl-api --no-headers | awk '{print $1}' | head -1) -- \
+  python3 -c "
+import asyncio,sys; sys.path.insert(0,'/app')
+async def q():
+    from app.doris_client import _conn
+    async with _conn() as c:
+        async with c.cursor() as cur:
+            await cur.execute('SELECT COUNT(*), MIN(TOTAL_AMOUNT), MAX(TOTAL_AMOUNT) FROM ODS_CACHING.ORDERS_GT50')
+            cnt,mn,mx=await cur.fetchone()
+            print('rows=%s min=%s max=%s all_gt50=%s' % (cnt,mn,mx, float(mn or 0)&gt;50))
+asyncio.run(q())
+"
+</pre>
+
+<h2>6. All Completed Fixes This Session</h2>
+<table>
+  <tr><th>#</th><th>File</th><th>Fix</th></tr>
+  <tr><td>1</td><td><code>flink_etl.py</code></td><td><code>start_job</code>: verifies real Flink state before blocking with "already running" (was: DB-only check)</td></tr>
+  <tr><td>2</td><td><code>flink_etl.py</code></td><td><code>list_jobs</code> and <code>get_job</code>: now commit reconciled status to DB (was: in-memory only)</td></tr>
+  <tr><td>3</td><td><code>main.py</code></td><td>Startup reconciliation: every pod restart verifies all <code>status=running</code> jobs against Flink and fixes DB</td></tr>
+  <tr><td>4</td><td><code>flink_client.py</code></td><td><code>get_job_status</code>: 404 → <code>NOT_FOUND</code> state (was: silently swallowed)</td></tr>
+  <tr><td>5</td><td><code>flink_client.py</code></td><td><code>get_job_metrics</code>: guards against dead job IDs returning empty 200 (made job look alive)</td></tr>
+  <tr><td>6</td><td><code>flink_client.py</code></td><td>Checkpoint interval: <code>30s → 5s</code> in session properties</td></tr>
+  <tr><td>7</td><td><code>sql_generator.py</code></td><td>Checkpoint interval: <code>30s → 5s</code> in SET statements; <code>sink.buffer-flush.max-rows=10000</code> (was 1)</td></tr>
+  <tr><td>8</td><td><code>SchemalessHistory.java</code></td><td>Fixed <code>storeRecord/recoverRecords</code> no-ops → stores in thread-safe in-memory list (fixes the original history crash; did not fix SCN=0 which is a Flink CDC framework bug)</td></tr>
+  <tr><td>9</td><td><code>etl-flink.html</code></td><td>All ETL Jobs table now queries backend API (not localStorage only); running/failed jobs get a blue "Monitor" button</td></tr>
+  <tr><td>10</td><td><code>doris_client.py</code></td><td>Added <code>bulk_load_from_oracle()</code> using Doris JDBC catalog — NOT YET DEPLOYED</td></tr>
+  <tr><td>11</td><td><code>flink_etl.py</code></td><td>Oracle CDC always uses <code>latest-offset</code>; <code>startup_mode=snapshot</code> triggers bulk-load — NOT YET DEPLOYED</td></tr>
+</table>
+
+<h2>7. Git State</h2>
+<table>
+  <tr><th>Branch</th><td><code>main</code></td></tr>
+  <tr><th>Last pushed commit</th><td><code>9811094</code> — fix(oracle-cdc): SchemalessHistory store/recover records</td></tr>
+  <tr><th>Uncommitted local changes</th><td><code>manifests/etl-api/app/doris_client.py</code>, <code>manifests/etl-api/app/routers/flink_etl.py</code> (bulk-load workaround)</td></tr>
+  <tr><th>Current deployed etl-api image</th><td><code>20261204-034500</code> (does NOT have bulk-load yet)</td></tr>
+  <tr><th>Current deployed flink image</th><td><code>20261204-034500</code> (has fixed SchemalessHistory)</td></tr>
+</table>
+
+<h2>8. Key Connection Details</h2>
+<table>
+  <tr><th>Service</th><th>Address</th></tr>
+  <tr><td>etl-api (in-cluster)</td><td><code>http://etl-api.prod.svc.cluster.local:8000</code></td></tr>
+  <tr><td>Flink REST</td><td><code>http://flinksql-gateway.flink.svc.cluster.local:8081</code></td></tr>
+  <tr><td>Flink SQL Gateway</td><td><code>http://flinksql-gateway.flink.svc.cluster.local:8083</code></td></tr>
+  <tr><td>Doris FE (MySQL)</td><td><code>stardata-fe.prod.svc.cluster.local:9030</code></td></tr>
+  <tr><td>Oracle</td><td><code>oracle-xe.prod.svc.cluster.local:1521</code> service <code>XE</code> user <code>C##DBZUSER</code></td></tr>
+  <tr><td>ETL Studio console</td><td><code>/home/star_master/k8s-platform/console/etl-flink.html</code></td></tr>
+</table>
+
+<h2>9. Important Namespace / Context</h2>
+<ul>
+  <li><strong>etl-api</strong> runs in namespace <code>prod</code></li>
+  <li><strong>Flink</strong> runs in namespace <code>flink</code></li>
+  <li><strong>ArgoCD</strong> auto-syncs from <code>https://github.com/johnmillermca/stardatadblabs.git</code> HEAD</li>
+  <li>Image registry: <code>192.168.1.50:30500</code> (local, no TLS verify needed for podman push)</li>
+  <li>Build tool: <strong>podman</strong> (docker not installed)</li>
+  <li>No curl in etl-api pods — use <code>python3 -c "import urllib.request..."</code> for HTTP calls inside pods</li>
+</ul>
+
+<footer>Made with IBM Bob</footer>
+</body>
+</html>

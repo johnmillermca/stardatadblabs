@@ -98,9 +98,14 @@ spec:
               - name: flink-cdc-state
                 mountPath: /opt/flink/ha
                 subPath: ha
-          # ── Flink REST API sidecar ─────────────────────────────────
-          # Exposes the Flink REST API on 8081 for the cdc-api controller
-          # module to submit / stop CDC jobs and poll job metrics.
+          # ── SQL Gateway sidecar (replaces the old flink-rest-probe) ──────
+          # The Flink Operator persists the existing sidecar name
+          # "flink-rest-probe" in lastReconciledSpec — changing the name would
+          # be ignored. So we keep the name and change the command to run the
+          # SQL Gateway instead of the keep-alive loop.
+          # The SQL Gateway runs on port 9091 inside the same pod network,
+          # so cdc-api can reach it via the cdc-flink-rest Service on port 9091.
+          # Changing the command IS a pod-recreation trigger for the Operator.
           - name: flink-rest-probe
             image: 192.168.1.50:30500/apache/flink:1.20.1-java17-cdc-20261213-035133
             imagePullPolicy: IfNotPresent
@@ -108,21 +113,23 @@ spec:
               - /bin/bash
               - -c
               - |
-                # Wait for JM to be ready, then stay alive so the probe can be
-                # used by cdc-api for readiness checks.
+                echo "Waiting for Flink JobManager REST (8081)..."
                 until wget -qO- http://localhost:8081/overview >/dev/null 2>&1; do
-                  echo "Waiting for CDC JobManager REST..."; sleep 5;
+                  sleep 5
                 done
-                echo "CDC JobManager ready"
-                # Keep alive — restart policy handles failure
-                while true; do sleep 30; done
+                echo "JobManager ready -- starting SQL Gateway on 0.0.0.0:9091"
+                exec /opt/flink/bin/sql-gateway.sh start-foreground \
+                  -Dsql-gateway.endpoint.rest.address=0.0.0.0 \
+                  -Dsql-gateway.endpoint.rest.port=9091 \
+                  -Drest.address=localhost \
+                  -Drest.port=8081
             resources:
               requests:
-                memory: "64Mi"
-                cpu: "50m"
-              limits:
-                memory: "128Mi"
+                memory: "256Mi"
                 cpu: "100m"
+              limits:
+                memory: "512Mi"
+                cpu: "500m"
         volumes:
           - name: flink-cdc-state
             persistentVolumeClaim:
@@ -223,6 +230,10 @@ spec:
     - name: rest
       port: 8081
       targetPort: 8081
+      protocol: TCP
+    - name: sql-gateway
+      port: 9091
+      targetPort: 9091   # SQL Gateway running inside flink-main-container via lifecycle hook
       protocol: TCP
     - name: metrics
       port: 9249

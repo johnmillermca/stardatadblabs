@@ -66,6 +66,34 @@ async def _get_lag_threshold(session, pipeline_id: int) -> int:
     return DEFAULT_LAG_THRESHOLD_MS
 
 
+def _extract_job_ids(raw: str) -> dict[str, str]:
+    """
+    Parse p.flink_job_id which can be:
+      "capture:abc123,apply:def456,apply:replica2:ghi789"
+    Returns e.g. {"capture": "abc123", "apply": "def456", "apply:replica2": "ghi789"}
+    If raw is a plain job ID (no prefix), it's treated as "capture".
+    """
+    if not raw:
+        return {}
+    result: dict[str, str] = {}
+    for token in raw.split(","):
+        token = token.strip()
+        if not token:
+            continue
+        if ":" in token:
+            # could be "capture:jobid" or "apply:jobid" or "apply:label:jobid"
+            parts = token.split(":")
+            if len(parts) == 2:
+                result[parts[0]] = parts[1]
+            elif len(parts) >= 3:
+                # apply:label:jobid
+                result[f"{parts[0]}:{parts[1]}"] = parts[2]
+        else:
+            # bare job ID → assume capture
+            result["capture"] = token
+    return result
+
+
 async def collect_metrics() -> None:
     factory = get_session_factory()
     async with factory() as session:
@@ -77,8 +105,20 @@ async def collect_metrics() -> None:
         for p in pipelines:
             if not p.flink_job_id or p.flink_job_id in ("pending", "unreachable", "unknown", "error"):
                 continue
+
+            # Parse composite job IDs (capture:xxx,apply:yyy)
+            job_ids = _extract_job_ids(p.flink_job_id)
+            # Monitor the capture job for source metrics; apply job for sink metrics
+            capture_job_id = job_ids.get("capture")
+            apply_job_ids  = {k: v for k, v in job_ids.items() if k.startswith("apply")}
+
+            # Use capture job ID for status checks (primary process)
+            monitor_job_id = capture_job_id or next(iter(job_ids.values()), None)
+            if not monitor_job_id:
+                continue
+
             try:
-                overview = await _flink_get(f"/jobs/{p.flink_job_id}")
+                overview = await _flink_get(f"/jobs/{monitor_job_id}")
                 state = overview.get("state", "UNKNOWN")
 
                 # ─── Sync pipeline status from Flink ───────────────────────
@@ -109,13 +149,12 @@ async def collect_metrics() -> None:
                 redo_log_scn_high = None
 
                 try:
-                    vertices = await _flink_get(f"/jobs/{p.flink_job_id}/vertices")
+                    vertices = await _flink_get(f"/jobs/{monitor_job_id}/vertices")
                     for v in vertices.get("vertices", []):
                         vname = v.get("name", "").lower()
                         if "source" in vname:
-                            # Core metrics
                             metrics = await _flink_get(
-                                f"/jobs/{p.flink_job_id}/vertices/{v['id']}/metrics"
+                                f"/jobs/{monitor_job_id}/vertices/{v['id']}/metrics"
                                 "?get=currentEmitEventTimeLag,numRecordsOutPerSecond,"
                                 "debezium.current_scn,debezium.min_scn,debezium.redo_log_name,"
                                 "debezium.log_mining_session_count"
@@ -133,23 +172,19 @@ async def collect_metrics() -> None:
                             if mmap.get("debezium.redo_log_name"):
                                 redo_log_name = mmap["debezium.redo_log_name"]
 
-                            # Write capture log every cycle if Oracle (redo log info)
                             if p.source_type == "oracle" and (redo_log_name or redo_log_scn_high):
                                 session.add(PipelineLog(
                                     pipeline_id=p.id,
                                     phase="capture",
                                     level="INFO",
                                     message=(
-                                        f"Oracle LogMiner reading: "
+                                        f"Oracle LogMiner: "
                                         f"redo_log={redo_log_name or 'unknown'}, "
-                                        f"scn_range=[{redo_log_scn_low},{redo_log_scn_high}], "
-                                        f"lag={lag_ms}ms, "
-                                        f"rate={changes_per_sec:.1f} changes/s" if changes_per_sec else
-                                        f"Oracle LogMiner reading: "
-                                        f"redo_log={redo_log_name or 'unknown'}, "
-                                        f"scn_range=[{redo_log_scn_low},{redo_log_scn_high}]"
+                                        f"scn=[{redo_log_scn_low},{redo_log_scn_high}], "
+                                        f"lag={lag_ms}ms"
+                                        + (f", rate={changes_per_sec:.1f}/s" if changes_per_sec else "")
                                     ),
-                                    flink_job_id=p.flink_job_id,
+                                    flink_job_id=monitor_job_id,
                                     redo_log_name=redo_log_name,
                                     redo_log_scn_low=redo_log_scn_low,
                                     redo_log_scn_high=redo_log_scn_high,
@@ -160,11 +195,10 @@ async def collect_metrics() -> None:
                                     phase="capture",
                                     level="INFO",
                                     message=(
-                                        f"PostgreSQL WAL reader: lag={lag_ms}ms, "
-                                        f"rate={changes_per_sec:.1f} changes/s" if changes_per_sec else
-                                        f"PostgreSQL WAL reader: lag={lag_ms}ms"
+                                        f"PostgreSQL WAL: lag={lag_ms}ms"
+                                        + (f", rate={changes_per_sec:.1f}/s" if changes_per_sec else "")
                                     ),
-                                    flink_job_id=p.flink_job_id,
+                                    flink_job_id=monitor_job_id,
                                 ))
                             elif p.source_type == "mongodb" and lag_ms is not None:
                                 session.add(PipelineLog(
@@ -172,11 +206,10 @@ async def collect_metrics() -> None:
                                     phase="capture",
                                     level="INFO",
                                     message=(
-                                        f"MongoDB oplog reader: lag={lag_ms}ms, "
-                                        f"rate={changes_per_sec:.1f} changes/s" if changes_per_sec else
-                                        f"MongoDB oplog reader: lag={lag_ms}ms"
+                                        f"MongoDB oplog: lag={lag_ms}ms"
+                                        + (f", rate={changes_per_sec:.1f}/s" if changes_per_sec else "")
                                     ),
-                                    flink_job_id=p.flink_job_id,
+                                    flink_job_id=monitor_job_id,
                                 ))
                 except Exception as e:
                     log.debug("Could not collect source metrics for pipeline %d: %s", p.id, e)
@@ -185,7 +218,7 @@ async def collect_metrics() -> None:
                 checkpoint_age_s = None
                 checkpoint_id = None
                 try:
-                    chk = await _flink_get(f"/jobs/{p.flink_job_id}/checkpoints")
+                    chk = await _flink_get(f"/jobs/{monitor_job_id}/checkpoints")
                     latest = chk.get("latest", {}).get("completed", {})
                     if latest and latest.get("trigger_timestamp"):
                         age = (datetime.utcnow().timestamp() * 1000 - latest["trigger_timestamp"]) / 1000
@@ -199,10 +232,9 @@ async def collect_metrics() -> None:
                             level="INFO",
                             message=(
                                 f"Checkpoint #{checkpoint_id} OK — "
-                                f"duration={dur_ms}ms, state_size={sz}B, "
-                                f"age={checkpoint_age_s}s"
+                                f"duration={dur_ms}ms, size={sz}B, age={checkpoint_age_s}s"
                             ),
-                            flink_job_id=p.flink_job_id,
+                            flink_job_id=monitor_job_id,
                             flink_checkpoint=checkpoint_id,
                         ))
                 except Exception:
@@ -211,13 +243,15 @@ async def collect_metrics() -> None:
                 # ─── Apply phase: sink vertex metrics ─────────────────────
                 rows_applied_total = 0
                 try:
-                    vertices2 = await _flink_get(f"/jobs/{p.flink_job_id}/vertices")
+                    # Check apply jobs separately if they exist
+                    apply_jid = next(iter(apply_job_ids.values()), None) or monitor_job_id
+                    vertices2 = await _flink_get(f"/jobs/{apply_jid}/vertices")
                     for v in vertices2.get("vertices", []):
                         vname = v.get("name", "").lower()
                         if "sink" in vname or "doris" in vname:
                             try:
                                 sm = await _flink_get(
-                                    f"/jobs/{p.flink_job_id}/vertices/{v['id']}/metrics"
+                                    f"/jobs/{apply_jid}/vertices/{v['id']}/metrics"
                                     "?get=numRecordsIn,numRecordsInPerSecond,numBytesIn"
                                 )
                                 smmap = {m.get("id"): m.get("value") for m in sm}
@@ -232,7 +266,7 @@ async def collect_metrics() -> None:
                                         f"Doris sink '{v.get('name')}': "
                                         f"total_rows={rows_in}, rate={rps_in} rows/s"
                                     ),
-                                    flink_job_id=p.flink_job_id,
+                                    flink_job_id=apply_jid,
                                     rows_applied=rows_applied_total,
                                 ))
                             except Exception:

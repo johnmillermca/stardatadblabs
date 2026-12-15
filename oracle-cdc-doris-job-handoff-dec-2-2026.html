@@ -1,0 +1,231 @@
+
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>Oracle CDC Handoff — Dec 2 2026</title>
+<style>
+  body { font-family: -apple-system, "Segoe UI", system-ui, sans-serif; font-size: 14px; line-height: 1.6; color: #1f2328; background: #fff; margin: 0; padding: 24px; }
+  .wrap { max-width: 760px; margin: 0 auto; }
+  h1 { font-size: 20px; margin-bottom: 4px; }
+  .subtitle { color: #57606a; font-size: 13px; margin-bottom: 28px; }
+  h2 { font-size: 15px; font-weight: 600; border-bottom: 1px solid #e5e7eb; padding-bottom: 6px; margin-top: 28px; }
+  h3 { font-size: 13px; font-weight: 600; margin: 16px 0 6px; }
+  pre { background: #f7f8fa; border: 1px solid #e5e7eb; border-radius: 4px; padding: 10px 12px; font-size: 12px; overflow-x: auto; white-space: pre-wrap; word-break: break-all; }
+  code { font-family: "SFMono-Regular", Consolas, monospace; font-size: 12px; background: #f7f8fa; border: 1px solid #e5e7eb; border-radius: 3px; padding: 1px 4px; }
+  .badge { display: inline-block; font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 10px; }
+  .green  { background: #dcfce7; color: #166534; }
+  .yellow { background: #fef9c3; color: #854d0e; }
+  .red    { background: #fee2e2; color: #991b1b; }
+  .blue   { background: #dbeafe; color: #1e40af; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; margin: 10px 0; }
+  th { background: #f7f8fa; text-align: left; padding: 6px 10px; border: 1px solid #e5e7eb; font-weight: 600; }
+  td { padding: 6px 10px; border: 1px solid #e5e7eb; vertical-align: top; }
+  .step { display: flex; gap: 10px; margin: 8px 0; }
+  .step-num { flex-shrink: 0; width: 22px; height: 22px; border-radius: 50%; background: #3b82d4; color: #fff; font-size: 11px; font-weight: 700; display: flex; align-items: center; justify-content: center; }
+  .done { background: #16a34a; }
+  .warn { background: #d97706; }
+  .pending { background: #57606a; }
+  .step-body { flex: 1; padding-top: 2px; }
+  ul { margin: 6px 0; padding-left: 20px; }
+  li { margin: 3px 0; }
+  .footer { margin-top: 40px; padding-top: 12px; border-top: 1px solid #e5e7eb; text-align: center; font-size: 12px; color: #57606a; }
+  .alert { background: #fef9c3; border: 1px solid #fde047; border-radius: 4px; padding: 10px 14px; margin: 12px 0; font-size: 13px; }
+  .alert-red { background: #fee2e2; border-color: #fca5a5; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<h1>Oracle CDC → Doris Pipeline — Session Handoff</h1>
+<div class="subtitle">Dec 2, 2026 · 05:41 UTC  |  k8s-platform / manifests/etl-api/app/sql_generator.py</div>
+
+
+<h2>Current State</h2>
+<table>
+  <tr><th>Item</th><th>Value</th><th>Status</th></tr>
+  <tr><td>Pipeline ID (ETL API)</td><td><code>11</code> — <em>oracle-orders-cdc</em></td><td><span class="badge green">stored</span></td></tr>
+  <tr><td>Active Flink Job ID</td><td><code>0e63fabce9416a20cb1cc41beabe5cc3</code></td><td><span class="badge yellow">RUNNING / restarting</span></td></tr>
+  <tr><td>TM pod</td><td><code>flinksql-cluster-taskmanager-1-6</code> — worker7.local</td><td><span class="badge green">Running</span></td></tr>
+  <tr><td>ETL API pod</td><td><code>etl-api-65cd65fb9c-mz45b</code> — worker2.local</td><td><span class="badge green">Running</span></td></tr>
+  <tr><td>ETL API image</td><td><code>192.168.1.50:30500/stardata/etl-api:latest</code></td><td><span class="badge green">pushed this session</span></td></tr>
+  <tr><td>Source</td><td>Oracle XE CDB=XE, schema=CACHE_TESTING, table=ORDERS</td><td></td></tr>
+  <tr><td>Sink</td><td>Doris ODS_CACHING.cdc_orders (Merge-on-Write)</td><td></td></tr>
+  <tr><td>Records flowing</td><td>0 — job is at checkpoint 5, SCN stuck at 0</td><td><span class="badge yellow">not yet</span></td></tr>
+</table>
+
+
+<h2>What Was Done This Session (all complete)</h2>
+
+<div class="step">
+  <div class="step-num done">1</div>
+  <div class="step-body"><strong>Root cause confirmed</strong> — <code>FileDatabaseHistory</code> wrote to <code>file:///opt/flink/ha/debezium-history-oracle-ORDERS</code> on the JM PVC (worker6). TM runs on worker7 with a separate PVC — file never accessible → silent stall / "db history topic missing".</div>
+</div>
+<div class="step">
+  <div class="step-num done">2</div>
+  <div class="step-body"><strong>JAR inspection confirmed available history classes</strong> — <code>cat oracle-cdc.jar | tr | grep</code> on the binary revealed three classes inside <code>flink-cdc-pipeline-connector-oracle-3.7.0-1.20.jar</code>:
+    <ul>
+      <li><code>org.apache.flink.cdc.debezium.internal.FlinkDatabaseHistory</code></li>
+      <li><code>org.apache.flink.cdc.debezium.internal.FlinkDatabaseSchemaHistory</code></li>
+      <li><code>org.apache.flink.cdc.connectors.base.source.EmbeddedFlinkDatabaseHistory</code> ← correct one</li>
+    </ul>
+  </div>
+</div>
+<div class="step">
+  <div class="step-num done">3</div>
+  <div class="step-body"><strong>Tried FlinkDatabaseSchemaHistory</strong> — class loaded OK but <code>exists()</code> returned false during the streaming phase because nothing had written to its ConcurrentMap yet. Same error, different cause.</div>
+</div>
+<div class="step">
+  <div class="step-num done">4</div>
+  <div class="step-body"><strong>Decompiled with javap</strong> — confirmed <code>EmbeddedFlinkDatabaseHistory</code> uses a <em>static</em> <code>TABLE_SCHEMAS</code> map populated by <code>registerHistory()</code>. The <code>IncrementalSourceReader</code> calls <code>registerHistory()</code> after snapshot; the stream fetcher reads from the same static map. No filesystem, no cross-node dependency.</div>
+</div>
+<div class="step">
+  <div class="step-num done">5</div>
+  <div class="step-body"><strong>Fix applied in <code>sql_generator.py</code></strong>:
+    <pre>'debezium.database.history' = 'org.apache.flink.cdc.connectors.base.source.EmbeddedFlinkDatabaseHistory'</pre>
+    Removed: <code>FileDatabaseHistory</code> + <code>debezium.database.history.file.filename</code> property.
+  </div>
+</div>
+<div class="step">
+  <div class="step-num done">6</div>
+  <div class="step-body"><strong>Image rebuilt &amp; pushed</strong>, deployment rolled, all stale checkpoints wiped from <code>/opt/flink/checkpoints/</code> (9 dirs removed), pipeline restarted with <code>startup_mode=initial</code>.</div>
+</div>
+<div class="step">
+  <div class="step-num done">7</div>
+  <div class="step-body"><strong>Class error resolved</strong> — TM logs confirm <code>isSnapshotCompleted=true</code> in the stream split, no ClassNotFoundException, no DebeziumException on class load. Job reached checkpoint 5 without crashing on history validation.</div>
+</div>
+
+
+<h2>Remaining Issue — SCN Stuck at 0</h2>
+
+<div class="alert alert-red">
+  The job is RUNNING and <code>isSnapshotCompleted=true</code> is set, but the stream split SCN stays at 0 and LogMiner hasn't started yet. The job restarts every ~30s (attempt #2 at last check). Records = 0.
+</div>
+
+<h3>What "SCN 0" means here</h3>
+<p>When <code>startup_mode=initial</code>, the oracle-cdc connector should first do a JDBC snapshot of the table (reading all rows via SELECT), then switch to streaming via LogMiner. The fact that SCN stays 0 and <code>isSnapshotCompleted=true</code> was already set from checkpoint suggests the snapshot phase was recorded as complete in a prior run, but the actual SCN was never committed — the stream phase is trying to start LogMiner at SCN 0 which is invalid.</p>
+
+<h3>Most likely causes to investigate next session</h3>
+<ul>
+  <li><strong>Hypothesis A:</strong> Prior checkpoint data (from the <code>FlinkDatabaseSchemaHistory</code> run) survives in the Flink JM HA store (<code>/opt/flink/ha/flinksql-cluster/</code>) even after the checkpoint dirs were cleared. The job restores <code>isSnapshotCompleted=true</code> + <code>scn=0</code> from there.</li>
+  <li><strong>Hypothesis B:</strong> With <code>EmbeddedFlinkDatabaseHistory</code> the snapshot phase still runs, but the JDBC snapshot is not completing (Oracle connection issue, LogMiner privilege issue, or the ORDERS table has no rows).</li>
+  <li><strong>Hypothesis C:</strong> The <code>online_catalog</code> LogMiner strategy doesn't work with this Oracle XE version and needs to fall back to <code>redo_log_catalog</code>.</li>
+</ul>
+
+
+<h2>Next Session — Exact Steps</h2>
+
+<div class="step">
+  <div class="step-num pending">1</div>
+  <div class="step-body"><strong>Get current state</strong>
+    <pre>kubectl logs -n flink $(kubectl get pods -n flink -l component=taskmanager -o jsonpath='{.items[0].metadata.name}') --tail=50 2&gt;&amp;1 | grep -v "WARN\|RocksDB\|deprecated"</pre>
+  </div>
+</div>
+
+<div class="step">
+  <div class="step-num pending">2</div>
+  <div class="step-body"><strong>If still stuck at SCN 0 — cancel and clear HA state too</strong>
+    <pre># Cancel via ETL API
+kubectl exec -n prod $(kubectl get pods -n prod -l app=etl-api -o jsonpath='{.items[0].metadata.name}') -- python3 -c "
+import urllib.request, json
+req = urllib.request.Request('http://localhost:8000/api/etl/cdc/pipelines/11/stop', data=b'{}', method='POST', headers={'Content-Type':'application/json'})
+urllib.request.urlopen(req)
+print('stopped')
+"
+
+# Cancel via Flink REST (use current job ID from logs)
+kubectl exec -n flink $(kubectl get pods -n flink -l component=jobmanager -o jsonpath='{.items[0].metadata.name}') -c flink-main-container -- \
+  wget -qO- --method=PATCH "http://localhost:8081/jobs/&lt;JOB_ID&gt;?mode=cancel"
+
+# Clear checkpoints
+kubectl exec -n flink $(kubectl get pods -n flink -l component=jobmanager -o jsonpath='{.items[0].metadata.name}') -c flink-main-container -- \
+  bash -c 'rm -rf /opt/flink/checkpoints/*; echo done'
+
+# ALSO clear HA job store (this is the key new step)
+kubectl exec -n flink $(kubectl get pods -n flink -l component=jobmanager -o jsonpath='{.items[0].metadata.name}') -c flink-main-container -- \
+  bash -c 'ls /opt/flink/ha/flinksql-cluster/; rm -rf /opt/flink/ha/job-result-store/*; echo done'</pre>
+  </div>
+</div>
+
+<div class="step">
+  <div class="step-num pending">3</div>
+  <div class="step-body"><strong>Restart fresh</strong>
+    <pre>kubectl exec -n prod $(kubectl get pods -n prod -l app=etl-api -o jsonpath='{.items[0].metadata.name}') -- python3 -c "
+import urllib.request, json
+body = json.dumps({'startup_mode': 'initial'}).encode()
+req = urllib.request.Request('http://localhost:8000/api/etl/cdc/pipelines/11/start', data=body, method='POST', headers={'Content-Type':'application/json'})
+r = urllib.request.urlopen(req)
+d = json.loads(r.read())
+print('status:', d['status'], 'job_id:', d['flink_job_ids'])
+"</pre>
+  </div>
+</div>
+
+<div class="step">
+  <div class="step-num pending">4</div>
+  <div class="step-body"><strong>Watch TM logs for snapshot start and LogMiner</strong> — look for:
+    <ul>
+      <li><code>Snapshot step 1</code> / <code>Completed snapshot</code> / <code>numSnapshotRecords</code> &gt; 0</li>
+      <li><code>LogMiner started</code> / <code>OracleStreamingChangeEventSource</code></li>
+      <li><code>io.debezium.connector.oracle.OracleStreamingChangeEventSource [] - Connected to Oracle</code></li>
+    </ul>
+    If still failing, check Hypothesis C — change <code>online_catalog</code> to <code>redo_log_catalog</code> in <code>sql_generator.py</code> line 108.
+  </div>
+</div>
+
+<div class="step">
+  <div class="step-num pending">5</div>
+  <div class="step-body"><strong>Verify records in Doris once flowing</strong>
+    <pre>kubectl exec -n prod $(kubectl get pods -n prod -l app=etl-api -o jsonpath='{.items[0].metadata.name}') -- python3 -c "
+import urllib.request, json
+req = urllib.request.urlopen('http://localhost:8000/api/etl/cdc/pipelines/11/status')
+d = json.loads(req.read())
+print(json.dumps(d, indent=2))
+"</pre>
+  </div>
+</div>
+
+
+<h2>File State (sql_generator.py)</h2>
+<table>
+  <tr><th>File</th><td><code>manifests/etl-api/app/sql_generator.py</code></td></tr>
+  <tr><th>Function</th><td><code>oracle_cdc_source_ddl()</code> — line 76</td></tr>
+  <tr><th>Current history class</th><td><code>org.apache.flink.cdc.connectors.base.source.EmbeddedFlinkDatabaseHistory</code></td></tr>
+  <tr><th>Removed</th><td><code>FileDatabaseHistory</code>, <code>debezium.database.history.file.filename</code> property, <code>history_path</code> variable</td></tr>
+  <tr><th>Tried &amp; rejected</th><td><code>io.debezium.relational.history.FlinkDatabaseSchemaHistory</code> — ClassNotFoundException<br /><code>org.apache.flink.cdc.debezium.internal.FlinkDatabaseSchemaHistory</code> — exists() returns false during stream phase</td></tr>
+</table>
+
+
+<h2>JAR &amp; Class Reference</h2>
+<table>
+  <tr><th>JAR</th><td><code>/opt/flink/lib/flink-cdc-pipeline-connector-oracle-3.7.0-1.20.jar</code> (25 MB)</td></tr>
+  <tr><th>EmbeddedFlinkDatabaseHistory</th><td>Static TABLE_SCHEMAS map, registerHistory() / removeHistory(). IncrementalSourceReader calls registerHistory() post-snapshot; stream fetcher reads from same map.</td></tr>
+  <tr><th>FlinkDatabaseSchemaHistory</th><td>Instance ConcurrentMap. exists() returns false until something is written — fails during stream phase on a fresh start.</td></tr>
+  <tr><th>FlinkDatabaseHistory</th><td>Extends AbstractDatabaseHistory. Uses ConcurrentLinkedQueue of SchemaRecord. Older API.</td></tr>
+</table>
+
+
+<h2>Quick Reference Commands</h2>
+
+<h3>Get Flink job overview</h3>
+<pre>kubectl exec -n flink $(kubectl get pods -n flink -l component=jobmanager -o jsonpath='{.items[0].metadata.name}') -c flink-main-container -- wget -qO- http://localhost:8081/jobs/overview 2&gt;/dev/null | python3 -m json.tool | grep -E '"jid"|"state"|"name"'</pre>
+
+<h3>Tail TM logs (clean)</h3>
+<pre>kubectl logs -n flink $(kubectl get pods -n flink -l component=taskmanager -o jsonpath='{.items[0].metadata.name}') --tail=40 2&gt;&amp;1 | grep -v "WARN\|RocksDB\|deprecated\|MetricGroup\|pendingCommit"</pre>
+
+<h3>Record count metric</h3>
+<pre>JOB_ID=&lt;from jobs/overview&gt;
+VID=cbc357ccb763df2852fee8c4fc7d55f2
+kubectl exec -n flink $(kubectl get pods -n flink -l component=jobmanager -o jsonpath='{.items[0].metadata.name}') -c flink-main-container -- wget -qO- \
+  "http://localhost:8081/jobs/${JOB_ID}/vertices/${VID}/metrics?get=0.numRecordsIn,0.numRecordsOut" 2&gt;/dev/null</pre>
+
+<h3>Rebuild &amp; push etl-api image</h3>
+<pre>cd /home/star_master/k8s-platform
+podman build -t 192.168.1.50:30500/stardata/etl-api:latest -f manifests/etl-api/Dockerfile manifests/etl-api/
+podman push --tls-verify=false 192.168.1.50:30500/stardata/etl-api:latest
+kubectl rollout restart deployment/etl-api -n prod
+kubectl rollout status deployment/etl-api -n prod --timeout=90s</pre>
+
+<div class="footer">Made with IBM Bob</div>
+</div>
+</body>
+</html>

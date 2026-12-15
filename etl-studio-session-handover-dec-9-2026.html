@@ -1,0 +1,180 @@
+
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>ETL Studio Handover — Dec 9 2026</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font:14px/1.6 -apple-system,"Segoe UI",system-ui,sans-serif;color:#1f2328;background:#fff;padding:32px 0 60px}
+.wrap{max-width:760px;margin:0 auto;padding:0 24px}
+h1{font-size:22px;font-weight:700;margin-bottom:4px}
+.sub{color:#57606a;font-size:14px;margin-bottom:28px}
+h2{font-size:15px;font-weight:700;margin:28px 0 10px;padding-bottom:5px;border-bottom:1px solid #e5e7eb}
+h3{font-size:13px;font-weight:700;margin:14px 0 5px;color:#1f2328}
+p{margin-bottom:10px}
+ul,ol{padding-left:20px;margin-bottom:10px}
+li{margin-bottom:5px}
+code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;background:#f3f4f6;padding:1px 5px;border-radius:4px;color:#1f2328}
+pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;background:#f7f8fa;border:1px solid #e5e7eb;border-radius:6px;padding:12px 14px;overflow-x:auto;white-space:pre;margin-bottom:12px;line-height:1.6}
+.badge{display:inline-block;font-size:11px;font-weight:700;padding:2px 8px;border-radius:10px}
+.ok{background:#ebfbee;color:#2b8a3e}
+.warn{background:#fff9db;color:#e67700}
+.err{background:#fff0f0;color:#c92a2a}
+.info{background:#edf1ff;color:#3b5bdb}
+.card{border:1px solid #e5e7eb;border-radius:8px;padding:14px 16px;margin-bottom:12px;background:#f7f8fa}
+.card-title{font-weight:700;font-size:13px;margin-bottom:6px}
+table{border-collapse:collapse;width:100%;font-size:13px;margin-bottom:14px}
+th{background:#f7f8fa;text-align:left;padding:7px 10px;border-bottom:1px solid #e5e7eb;font-weight:600;color:#57606a;font-size:11px;text-transform:uppercase}
+td{padding:7px 10px;border-bottom:1px solid #f3f4f6;vertical-align:top}
+tr:last-child td{border-bottom:none}
+.block{background:#fff3bf;border-left:3px solid #e67700;padding:10px 12px;border-radius:0 6px 6px 0;margin:12px 0;font-size:13px}
+.note{background:#edf1ff;border-left:3px solid #3b5bdb;padding:10px 12px;border-radius:0 6px 6px 0;margin:12px 0;font-size:13px}
+footer{margin-top:40px;padding-top:12px;border-top:1px solid #e5e7eb;text-align:center;color:#8a93a3;font-size:12px}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<h1>ETL Studio Session Handover</h1>
+<p class="sub">Dec 9 2026 · Workspace: <code>/home/star_master/k8s-platform</code> · Cluster: local k8s</p>
+
+
+<h2>✅ Completed This Session</h2>
+
+<div class="card">
+  <div class="card-title">1. Validate page — Job selector added</div>
+  <p>The Validate page (page 9) previously had no way to pick a job. A <strong>Job dropdown</strong> was added that loads all jobs from <code>/api/etl/flink/jobs</code> on every navigation, falls back to localStorage when the API is unreachable, and includes a ↻ refresh button.</p>
+  <p>When a job is selected, its canvas nodes are loaded into the active context so <code>runValidate()</code> validates that job's actual graph. <span class="badge ok">Deployed</span></p>
+</div>
+
+<div class="card">
+  <div class="card-title">2. Preview page — Job list always populated</div>
+  <p>The <code>loadPreviewJobs()</code> function had a cache-guard that skipped re-fetching if already populated. Removed. Added a localStorage fallback in the <code>.catch()</code> block so the dropdown is never empty even with no API connectivity. <span class="badge ok">Deployed</span></p>
+</div>
+
+<div class="card">
+  <div class="card-title">3. Job name uniqueness enforced</div>
+  <p>No validation previously prevented two jobs from using the same name. Three enforcement points added:</p>
+  <ul>
+    <li><strong>On every keystroke</strong> in the job-name input — red border + inline warning</li>
+    <li><strong>On Save Draft</strong> — blocks save with toast if name is taken</li>
+    <li><strong>On Start job</strong> — blocks <code>_autoCreateJobThenStart</code> with toast</li>
+  </ul>
+  <p><code>_isJobNameTaken()</code> checks both localStorage and the backend job cache. Allows the current job's own name through (edit-in-place). <span class="badge ok">Deployed</span></p>
+</div>
+
+<div class="card">
+  <div class="card-title">4. Preview — filter-node WHERE clause + sample-data only</div>
+  <p><strong>Root cause of empty preview for <code>orders_gt50</code>:</strong> the preview endpoint queried the raw <code>ORDERS</code> table with no filter. The job has a canvas filter node (<code>TOTAL_AMOUNT &gt; 50</code>) that was completely ignored.</p>
+  <p><strong>Also:</strong> the old preview polled the source repeatedly for 30 seconds — the user expects a quick sample, not a live stream.</p>
+  <p><strong>Changes made to <code>manifests/etl-api/app/routers/flink_etl.py</code>:</strong></p>
+  <ul>
+    <li>Added <code>_extract_canvas_where(canvas_nodes_json)</code> — walks canvas nodes, collects all <code>kind=trf, sub=filter</code> conditions (from <code>data.condition</code> or label line 2), returns them <code>AND</code>-joined</li>
+    <li>Rewrote <code>_preview_event_stream</code> — single-shot fetch (one query, no polling loop), injects the WHERE clause</li>
+    <li>Updated <code>preview_source</code> endpoint — extracts WHERE from the job record when <code>job_id</code> is supplied</li>
+  </ul>
+  <span class="badge warn">Code done, deployment blocked — see below</span>
+</div>
+
+
+<h2>🔴 Blocked — Preview Backend Not Yet Live</h2>
+
+<div class="block">
+  <strong>Problem:</strong> The <code>etl-api-flink-etl-router</code> ConfigMap uses a <code>subPath</code> volume mount. Kubernetes does NOT hot-reload subPath mounts when a ConfigMap is updated — the pod must be restarted AND the ConfigMap must already contain the new content before the pod starts.<br /><br />
+  During this session the ConfigMap was deleted and recreated correctly (confirmed: 59176 bytes, 2 occurrences of <code>_extract_canvas_where</code>) but each subsequent rollout produced pods that still served the old file (1397 lines, MD5 <code>5eb0a77d</code>). The local file has MD5 <code>5c573a51</code> (1418 lines).<br /><br />
+  <strong>Likely cause:</strong> There may be a second ConfigMap or baked-in layer providing the old file — possibly a Helm release or ArgoCD-managed resource that keeps overwriting the ConfigMap back to the previous version.
+</div>
+
+
+<h2>⚡ Exact Next Steps (new session)</h2>
+
+<h3>Step 1 — Confirm the stale ConfigMap source</h3>
+<pre>kubectl get configmap etl-api-flink-etl-router -n prod -o jsonpath='{.data.flink_etl\.py}' | grep -c "_extract_canvas_where"
+# Expected: 2  (new)  — if 0, something overwrote it
+
+kubectl get configmap etl-api-flink-etl-router -n prod -o yaml | grep -E "managed-by|argocd|helm"
+# Check if ArgoCD or Helm is managing this configmap</pre>
+
+<h3>Step 2 — Check for ArgoCD overwrite</h3>
+<pre>kubectl get application -n argocd | grep etl
+# If etl-api is managed by ArgoCD, sync may have reverted the configmap.
+# In that case update the source file in the ArgoCD repo path, not just locally.</pre>
+
+<h3>Step 3 — Apply the fix</h3>
+<p>The correct local file is at:</p>
+<pre>manifests/etl-api/app/routers/flink_etl.py
+# MD5: 5c573a51aff847d48f09a67cec59bde2
+# Lines: 1418</pre>
+<p>Force-replace the ConfigMap and roll:</p>
+<pre>kubectl delete configmap etl-api-flink-etl-router -n prod
+kubectl create configmap etl-api-flink-etl-router \
+  --from-file=flink_etl.py=manifests/etl-api/app/routers/flink_etl.py \
+  -n prod
+
+# Verify before rolling:
+kubectl get configmap etl-api-flink-etl-router -n prod \
+  -o jsonpath='{.data.flink_etl\.py}' | grep -c "_extract_canvas_where"
+# Must print 2
+
+kubectl patch deployment etl-api -n prod -p \
+  "{\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"configmap-reload\":\"$(date +%s)\"}}}}}"
+kubectl rollout status deployment/etl-api -n prod --timeout=120s</pre>
+
+<h3>Step 4 — Verify</h3>
+<pre>NEW_POD=$(kubectl get pods -n prod -l app=etl-api \
+  --field-selector=status.phase=Running \
+  -o jsonpath='{.items[0].metadata.name}')
+
+kubectl exec -n prod "$NEW_POD" -- python3 -c "
+import sys, json, warnings; warnings.filterwarnings('ignore')
+sys.path.insert(0, '/app')
+from app.routers.flink_etl import _extract_canvas_where
+nodes = [
+  {'id':'Oracle_orders','kind':'src','sub':'oracle','label':'Oracle_orders\nORDERS'},
+  {'id':'TOTAL_AMOUNT','kind':'trf','sub':'filter','label':'TOTAL_AMOUNT\nTOTAL_AMOUNT &gt; 50'},
+]
+where = _extract_canvas_where(json.dumps(nodes))
+print('WHERE:', where)
+assert where == 'TOTAL_AMOUNT &gt; 50'
+print('OK')
+"</pre>
+<p>Then test in the browser: <strong>Preview → orders_gt50 → Run preview</strong> — should show only orders with TOTAL_AMOUNT &gt; 50, returned immediately as a sample.</p>
+
+
+<h2>Key Files Changed</h2>
+<table>
+  <tr><th>File</th><th>Status</th><th>Notes</th></tr>
+  <tr><td><code>console/etl-flink.html</code></td><td><span class="badge ok">Live</span></td><td>Validate job selector, preview force-refresh, job name uniqueness</td></tr>
+  <tr><td><code>manifests/access/etl-flink-html-configmap.yaml</code></td><td><span class="badge ok">Live</span></td><td>Namespace: <code>access</code>, applied to cluster, console-spa rolled</td></tr>
+  <tr><td><code>manifests/etl-api/app/routers/flink_etl.py</code></td><td><span class="badge warn">Edited locally</span></td><td>Preview WHERE filter + single-shot. ConfigMap update blocked — see above</td></tr>
+</table>
+
+
+<h2>Current Cluster State</h2>
+<table>
+  <tr><th>Resource</th><th>Namespace</th><th>State</th></tr>
+  <tr><td><code>deployment/console-spa</code></td><td>access</td><td><span class="badge ok">Rolled — new HTML live</span></td></tr>
+  <tr><td><code>deployment/etl-api</code></td><td>prod</td><td><span class="badge warn">Running old flink_etl.py — pending fix above</span></td></tr>
+  <tr><td><code>configmap/etl-flink-html</code></td><td>access</td><td><span class="badge ok">Updated</span></td></tr>
+  <tr><td><code>configmap/etl-api-flink-etl-router</code></td><td>prod</td><td><span class="badge warn">Shows new content but pod gets old file — investigate ArgoCD</span></td></tr>
+</table>
+
+
+<h2>Job Error State Context (not a bug)</h2>
+<p>Several jobs show <code>[error]</code> in the Job selector — this is <strong>correct behaviour</strong>, not a bug:</p>
+<table>
+  <tr><th>Job</th><th>Error</th><th>Reason</th></tr>
+  <tr><td>new_pipeline, test_oracle_orders</td><td>Flink cluster restarted — job no longer exists</td><td>Flink was restarted; job IDs are gone from memory. Use ▶ Start to resubmit.</td></tr>
+  <tr><td>orders_gt50</td><td>Detected on startup: Flink state was UNKNOWN</td><td>Flink was unreachable at etl-api startup. Use ▶ Start to resubmit.</td></tr>
+  <tr><td>api_test_customers_gold</td><td>No Flink job ID recorded</td><td>Submission never got a valid Flink job ID. Use ▶ Start to resubmit.</td></tr>
+</table>
+<p>All can be restarted from <strong>Run &amp; monitor → ▶ (play button)</strong>.</p>
+
+<div class="note">
+  <strong>Git status:</strong> <code>console/etl-flink.html</code>, <code>manifests/access/etl-flink-html-configmap.yaml</code>, and <code>manifests/etl-api/app/routers/flink_etl.py</code> are all modified but uncommitted. Commit after the preview fix is confirmed live.
+</div>
+
+<footer>Made with IBM Bob</footer>
+</div>
+</body>
+</html>

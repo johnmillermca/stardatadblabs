@@ -1,0 +1,245 @@
+
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>ETL Canvas Data Test — Session Handover Dec 10 2026</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, "Segoe UI", system-ui, sans-serif; font-size: 14px; line-height: 1.6; color: #1f2328; background: #fff; padding: 32px 16px 48px; }
+  .page { max-width: 760px; margin: 0 auto; }
+  h1 { font-size: 20px; font-weight: 700; margin-bottom: 4px; }
+  .meta { color: #57606a; font-size: 13px; margin-bottom: 24px; }
+  .meta span { margin-right: 18px; }
+  .badge-green  { display:inline-block; padding:1px 7px; border-radius:10px; font-size:11px; font-weight:600; background:#d1fae5; color:#065f46; }
+  .badge-blue   { display:inline-block; padding:1px 7px; border-radius:10px; font-size:11px; font-weight:600; background:#dbeafe; color:#1e40af; }
+  .badge-orange { display:inline-block; padding:1px 7px; border-radius:10px; font-size:11px; font-weight:600; background:#ffedd5; color:#9a3412; }
+  .badge-red    { display:inline-block; padding:1px 7px; border-radius:10px; font-size:11px; font-weight:600; background:#fee2e2; color:#991b1b; }
+  h2 { font-size: 15px; font-weight: 700; margin: 26px 0 10px; border-bottom: 1px solid #e5e7eb; padding-bottom: 6px; }
+  h3 { font-size: 13px; font-weight: 700; margin: 14px 0 5px; color: #3b82d4; }
+  p  { margin-bottom: 8px; }
+  ul { margin: 0 0 8px 20px; } li { margin-bottom: 3px; }
+  code { font-family: "SF Mono", Consolas, monospace; font-size: 12px; background: #f3f4f6; padding: 1px 4px; border-radius: 3px; }
+  table { width:100%; border-collapse:collapse; font-size:12.5px; margin-bottom:14px; }
+  th { background:#f7f8fa; border:1px solid #e5e7eb; padding:5px 9px; text-align:left; font-weight:600; color:#57606a; }
+  td { border:1px solid #e5e7eb; padding:5px 9px; }
+  tr:nth-child(even) td { background:#fafafa; }
+  td.mono { font-family:"SF Mono",Consolas,monospace; font-size:11.5px; }
+  pre { background:#1e1e2e; color:#cdd6f4; border-radius:6px; padding:14px 16px; font-family:"SF Mono",Consolas,monospace; font-size:11.5px; line-height:1.65; overflow-x:auto; margin-bottom:14px; white-space:pre; border:1px solid #313244; }
+  .step-label { display:inline-block; background:#3b82d4; color:#fff; font-weight:700; font-size:11px; border-radius:4px; padding:1px 8px; margin-bottom:5px; }
+  .step-note  { color:#57606a; font-size:12px; margin:-6px 0 7px; }
+  .box { background:#f7f8fa; border:1px solid #e5e7eb; border-radius:6px; padding:12px 16px; margin-bottom:14px; }
+  .box-warn { background:#fff7ed; border-color:#fed7aa; }
+  .box-err  { background:#fef2f2; border-color:#fecaca; }
+  .box-ok   { background:#f0fdf4; border-color:#bbf7d0; }
+  .footer { margin-top:40px; border-top:1px solid #e5e7eb; padding-top:10px; text-align:center; font-size:12px; color:#57606a; }
+</style>
+</head>
+<body>
+<div class="page">
+
+<h1>ETL Canvas Data Test — Session Handover</h1>
+<div class="meta">
+  <span>📅 Dec 10 2026 · ~05:35 UTC</span>
+  <span>Workspace: <code>/home/star_master/k8s-platform</code></span>
+  <span>Cluster: local k8s</span>
+  <span>Git: <code>70ce2f1</code> <span class="badge-green">pushed</span></span>
+  <span>ArgoCD: <span class="badge-green">Synced / Healthy</span></span>
+</div>
+
+
+<h2>Current State of the 8 Jobs</h2>
+<table>
+  <thead><tr><th>ID</th><th>Name</th><th>DB status</th><th>Flink</th><th>Doris rows</th><th>Blocking issue</th></tr></thead>
+  <tbody>
+    <tr><td class="mono">39</td><td class="mono">dt2_filter</td>    <td><span class="badge-orange">running/unknown</span></td><td>❌ not in Flink</td><td>0</td><td>Oracle SCN 0 — see Issue 1</td></tr>
+    <tr><td class="mono">40</td><td class="mono">dt2_dedup</td>     <td><span class="badge-orange">running/unknown</span></td><td>❌ not in Flink</td><td>0</td><td>Oracle SCN 0 — see Issue 1</td></tr>
+    <tr><td class="mono">41</td><td class="mono">dt2_groupagg</td>  <td><span class="badge-orange">running/unknown</span></td><td>❌ not in Flink</td><td>0</td><td>Oracle SCN 0 — see Issue 1</td></tr>
+    <tr><td class="mono">42</td><td class="mono">dt2_topn</td>      <td><span class="badge-orange">running/unknown</span></td><td>✅ RUNNING <code>2f64d520</code></td><td><strong>8 rows ✅</strong></td><td>flink_id not captured, but data is flowing</td></tr>
+    <tr><td class="mono">43</td><td class="mono">dt2_quality</td>   <td><span class="badge-orange">running/unknown</span></td><td>❌ not in Flink</td><td>0</td><td>Oracle SCN 0 — see Issue 1</td></tr>
+    <tr><td class="mono">44</td><td class="mono">dt2_customsql</td> <td><span class="badge-orange">running/unknown</span></td><td>❌ not in Flink</td><td>0</td><td>Oracle SCN 0 — see Issue 1</td></tr>
+    <tr><td class="mono">45</td><td class="mono">dt2_pg</td>        <td><span class="badge-orange">running/unknown</span></td><td>❌ not in Flink</td><td>0</td><td>postgres-cdc OK in classpath, but SCN-equivalent issue — see Issue 2</td></tr>
+    <tr><td class="mono">46</td><td class="mono">dt2_mongo</td>     <td><span class="badge-orange">running/unknown</span></td><td>❌ not in Flink</td><td>0</td><td>mongodb-cdc JAR missing — see Issue 3</td></tr>
+  </tbody>
+</table>
+
+
+<h2>Root Causes Found This Session</h2>
+
+<div class="box box-err">
+  <h3>Issue 1 — Oracle CDC: SCN 0 not in redo logs (jobs 39–44)</h3>
+  <p>Flink gateway log:</p>
+  <code>io.debezium.DebeziumException: Online REDO LOG files or archive log files do not contain the offset scn 0. Please perform a new snapshot.</code>
+  <p style="margin-top:8px">The <code>scan.startup.timestamp-millis</code> we're sending resolves to SCN 0 inside Oracle — probably because the timestamp is too far in the past relative to the available redo log window, or the Oracle XE instance has recycled its redo logs. The SQL Gateway returns <code>status: ERROR</code> immediately and the job is never dispatched to Flink.</p>
+  <p><strong>Fix:</strong> Switch Oracle CDC jobs to <code>startup_mode=initial</code> (snapshot scan) or use a very recent timestamp (within the current redo log window). The simplest fix for a data test is <code>initial</code> — it snapshots the full table, which is exactly what we want for 8 rows of test data.</p>
+</div>
+
+<div class="box box-err">
+  <h3>Issue 2 — PostgreSQL CDC: Likely same timestamp/slot issue (job 45)</h3>
+  <p><code>postgres-cdc</code> connector IS in the classpath. The job silently fails with the same SQL Gateway <code>ERROR</code> pattern. Most likely cause: the replication slot <code>etl_cdc_orders</code> doesn't exist or the WAL position is stale. Use <code>startup_mode=initial</code> for the test.</p>
+</div>
+
+<div class="box box-err">
+  <h3>Issue 3 — MongoDB CDC: JAR not in Flink classpath (job 46)</h3>
+  <p>Flink gateway log:</p>
+  <code>Could not find any factory for identifier 'mongodb-cdc'. Available: mongodb, postgres-cdc</code>
+  <p style="margin-top:8px">The <code>flink-connector-mongodb-cdc</code> JAR is missing from the Flink cluster's plugin/lib path. <code>mongodb</code> (the non-CDC connector) is present but <code>mongodb-cdc</code> is not.</p>
+  <p><strong>Fix:</strong> Add the <code>flink-cdc-pipeline-connector-mongodb-*.jar</code> to the Flink cluster image or mounted plugin volume, then restart the Flink cluster pod.</p>
+</div>
+
+<div class="box box-ok">
+  <h3>Fixes already committed in this session (permanent, in git)</h3>
+  <ul>
+    <li><strong>Comment-before-INSERT classifier</strong> (<code>_is_insert()</code>) — fixes dt2_dedup and dt2_groupagg DDL submission errors. Commit <code>7fe4efc</code></li>
+    <li><strong>REST fallback retries 5×3s</strong> — fixes flink_id capture for slow-starting CDC connectors. Commit <code>70ce2f1</code></li>
+    <li><strong>Doris table schemas</strong> — dt2_groupagg, dt2_customsql, dt2_quality_rejects, dt2_pg, dt2_mongo all recreated with correct schemas (runtime fix, not in git)</li>
+  </ul>
+</div>
+
+
+<h2>Exact Steps for Next Session</h2>
+
+<div class="step-label">STEP 1</div>
+<p class="step-note">Stop all 8 current stale jobs (they all have flink_id=unknown and no data).</p>
+<pre>BASE="http://10.102.31.111:8000"
+for jid in 39 40 41 42 43 44 45 46; do
+  curl -s -X POST "$BASE/api/etl/flink/jobs/$jid/stop" \
+    -H "Content-Type: application/json" -d '{"stop_mode":"cancel"}' \
+    | python3 -c "import sys,json; d=json.load(sys.stdin); print(f'  {d[\"id\"]} {d[\"name\"]}: {d[\"status\"]}')"
+done</pre>
+
+<div class="step-label">STEP 2</div>
+<p class="step-note">Restart Oracle jobs (39–44) and PG job (45) with <strong>startup_mode=initial</strong> (snapshot — no SCN issue).</p>
+<pre>BASE="http://10.102.31.111:8000"
+for entry in "39:dt2_filter" "40:dt2_dedup" "41:dt2_groupagg" \
+             "42:dt2_topn" "43:dt2_quality" "44:dt2_customsql" "45:dt2_pg"; do
+  jid="${entry%%:*}"; label="${entry##*:}"
+  res=$(curl -s --max-time 90 -X POST "$BASE/api/etl/flink/jobs/$jid/start" \
+    -H "Content-Type: application/json" \
+    -d '{"startup_mode":"initial"}')
+  flink_id=$(echo "$res" | python3 -c "import sys,json; print(json.load(sys.stdin).get('flink_job_id','?'))" 2&gt;/dev/null)
+  status=$(echo   "$res" | python3 -c "import sys,json; print(json.load(sys.stdin).get('status','?'))" 2&gt;/dev/null)
+  echo "  $jid ($label): status=$status flink_id=$flink_id"
+done</pre>
+
+<div class="step-label">STEP 3 (before job 46)</div>
+<p class="step-note">Add the MongoDB CDC JAR to the Flink cluster. Check which volume the JARs are mounted from:</p>
+<pre># Find the Flink cluster pod and check its lib/plugin path
+kubectl exec -n flink flinksql-cluster-b75bdf659-l8dsh -c flinksql-gateway -- \
+  find /opt/flink -name "*.jar" | grep -i mongo
+
+# If the JAR is missing, copy it in (or mount via ConfigMap/PVC)
+# The JAR needed: flink-cdc-pipeline-connector-mongodb-3.x.x-1.20.jar
+# Download from: https://repo.maven.apache.org/maven2/org/apache/flink/
+#   flink-cdc-pipeline-connector-mongodb/3.7.0/
+#   flink-cdc-pipeline-connector-mongodb-3.7.0-1.20.jar
+
+# Quick test — copy the oracle CDC jar path to find where JARs live:
+kubectl exec -n flink flinksql-cluster-b75bdf659-l8dsh -c flinksql-gateway -- \
+  find /opt/flink -name "*oracle*cdc*" -o -name "*mongodb*" 2&gt;/dev/null</pre>
+
+<div class="step-label">STEP 4</div>
+<p class="step-note">After MongoDB JAR is added and Flink pod restarted, start job 46:</p>
+<pre>curl -s --max-time 90 -X POST "$BASE/api/etl/flink/jobs/46/start" \
+  -H "Content-Type: application/json" \
+  -d '{"startup_mode":"initial"}' \
+  | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('status'), d.get('flink_job_id'))"</pre>
+
+<div class="step-label">STEP 5</div>
+<p class="step-note">Wait 60s (initial snapshot mode takes longer than timestamp), then verify all Doris tables.</p>
+<pre>sleep 60
+
+POD=$(kubectl get pods -n prod -l app=etl-api --field-selector=status.phase=Running \
+      -o jsonpath='{.items[0].metadata.name}')
+
+kubectl exec -n prod "$POD" -- python3 -c "
+import sys; sys.path.insert(0,'/app')
+from app import doris_client as dc
+import asyncio
+
+async def q(sql):
+    try:
+        r = await dc.query('ODS_CACHING', sql, limit=20)
+        return r['rows']
+    except Exception as e:
+        return [f'ERR:{e}']
+
+async def main():
+    checks = [
+        ('dt2_filter  expect 4 rows (TOTAL_AMOUNT&gt;100)',
+         'SELECT ORDER_ID,STATUS,TOTAL_AMOUNT FROM ODS_CACHING.dt2_filter ORDER BY ORDER_ID'),
+        ('dt2_dedup   expect 8 rows',
+         'SELECT ORDER_ID,STATUS FROM ODS_CACHING.dt2_dedup ORDER BY ORDER_ID'),
+        ('dt2_groupagg expect 5 rows',
+         'SELECT STATUS,order_count,total_spend FROM ODS_CACHING.dt2_groupagg ORDER BY STATUS'),
+        ('dt2_topn    expect &lt;=10 rows',
+         'SELECT STATUS,ORDER_ID,TOTAL_AMOUNT FROM ODS_CACHING.dt2_topn ORDER BY STATUS,TOTAL_AMOUNT DESC'),
+        ('dt2_quality expect 7 pass rows',
+         'SELECT ORDER_ID,TOTAL_AMOUNT FROM ODS_CACHING.dt2_quality ORDER BY ORDER_ID'),
+        ('dt2_quality_rejects expect 1 row (id 10000007)',
+         'SELECT ORDER_ID,TOTAL_AMOUNT,_reject_reason FROM ODS_CACHING.dt2_quality_rejects ORDER BY ORDER_ID'),
+        ('dt2_customsql expect 8 rows with STATUS_UPPER',
+         'SELECT ORDER_ID,TOTAL_AMOUNT,STATUS_UPPER FROM ODS_CACHING.dt2_customsql ORDER BY ORDER_ID'),
+        ('dt2_pg      expect 5 rows from PostgreSQL',
+         'SELECT id,customer_id,status,total_amount FROM ODS_CACHING.dt2_pg ORDER BY id'),
+        ('dt2_mongo   expect 3 rows (status=paid)',
+         'SELECT order_id,customer_id,status,total_amount FROM ODS_CACHING.dt2_mongo ORDER BY order_id'),
+    ]
+    for label, sql in checks:
+        rows = await q(sql)
+        if rows and str(rows[0]).startswith('ERR'):
+            print(f'FAIL {label} -&gt; {rows[0]}')
+        else:
+            icon = 'PASS' if len(rows) &gt; 0 else 'EMPTY'
+            print(f'{icon} {label} -&gt; {len(rows)} rows')
+            for row in rows[:4]: print(f'     {row}')
+
+asyncio.run(main())
+"</pre>
+
+
+<h2>Doris Table Schemas — Already Fixed</h2>
+<p>These were recreated during this session (runtime, not in git). If they get dropped, recreate with:</p>
+<table>
+  <thead><tr><th>Table</th><th>Key</th><th>Columns</th></tr></thead>
+  <tbody>
+    <tr><td class="mono">dt2_groupagg</td><td><code>UNIQUE KEY(STATUS, created_at)</code></td><td>STATUS VARCHAR(64), created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, order_count BIGINT, total_spend DECIMAL(18,6)</td></tr>
+    <tr><td class="mono">dt2_customsql</td><td><code>UNIQUE KEY(ORDER_ID, created_at)</code></td><td>ORDER_ID BIGINT, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, CUSTOMER_ID BIGINT, TOTAL_AMOUNT DECIMAL(18,6), STATUS_UPPER VARCHAR(64)</td></tr>
+    <tr><td class="mono">dt2_quality_rejects</td><td><code>UNIQUE KEY(ORDER_ID, created_at)</code></td><td>Full Oracle schema + _reject_reason VARCHAR(512)</td></tr>
+    <tr><td class="mono">dt2_pg</td><td><code>UNIQUE KEY(id, created_at)</code></td><td>id BIGINT, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, customer_id, status, total_amount, product_id, shipping_address, updated_at</td></tr>
+    <tr><td class="mono">dt2_mongo</td><td><code>UNIQUE KEY(order_id, created_at)</code></td><td>order_id BIGINT, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, customer_id, status, total_amount, discount_amount, tax_amount, shipping_city, shipping_country, payment_method, order_date, shipped_date, delivered_date, updated_at</td></tr>
+  </tbody>
+</table>
+<p><small>All other tables (dt2_filter, dt2_dedup, dt2_topn, dt2_quality) already have correct schemas from the original auto-create.</small></p>
+
+
+<h2>Infrastructure Reference</h2>
+<table>
+  <thead><tr><th>Component</th><th>Location</th></tr></thead>
+  <tbody>
+    <tr><td>ETL API pod</td><td><code>kubectl get pods -n prod -l app=etl-api</code> — ClusterIP <code>10.102.31.111:8000</code></td></tr>
+    <tr><td>Flink cluster pod</td><td><code>flinksql-cluster-b75bdf659-l8dsh</code> in namespace <code>flink</code></td></tr>
+    <tr><td>Flink SQL Gateway</td><td><code>flinksql-gateway.flink.svc.cluster.local:8083</code></td></tr>
+    <tr><td>Flink REST API</td><td><code>flinksql-gateway.flink.svc.cluster.local:8081</code></td></tr>
+    <tr><td>Doris FE</td><td><code>stardata-fe.prod.svc.cluster.local:8030</code></td></tr>
+    <tr><td>Oracle XE</td><td><code>oracle-xe.prod.svc.cluster.local:1521</code> · schema <code>CACHE_TESTING.ORDERS</code></td></tr>
+    <tr><td>PostgreSQL</td><td><code>postgresql.prod.svc.cluster.local:5432</code> · db <code>cache_testing</code> · table <code>public.orders</code></td></tr>
+    <tr><td>MongoDB</td><td><code>mongodb.prod.svc.cluster.local:27017</code> · db <code>cache_testing</code> · collection <code>orders</code></td></tr>
+    <tr><td>ArgoCD app</td><td><code>etl-api</code> — sync via <code>kubectl exec -n argocd deploy/argocd-server -- argocd app sync etl-api --force</code></td></tr>
+  </tbody>
+</table>
+
+
+<h2>Git Commits This Session</h2>
+<table>
+  <thead><tr><th>Commit</th><th>File</th><th>Change</th></tr></thead>
+  <tbody>
+    <tr><td class="mono">7fe4efc</td><td class="mono">flink_client.py + configmaps.yaml</td><td><code>_is_insert()</code> strips leading <code>--</code> comments before classifying INSERT vs DDL — fixed dt2_dedup, dt2_groupagg</td></tr>
+    <tr><td class="mono">70ce2f1</td><td class="mono">flink_client.py + configmaps.yaml</td><td>REST fallback retries 5× with 3s gaps (up to 15s) for slow CDC job registration</td></tr>
+  </tbody>
+</table>
+
+<div class="footer">Made with IBM Bob</div>
+</div>
+</body>
+</html>
