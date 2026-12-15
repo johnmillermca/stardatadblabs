@@ -282,6 +282,9 @@ spec:
           volumeMounts:
             - name: cdc-staging
               mountPath: /staging
+            - name: cdc-monitor-fix
+              mountPath: /app/app/monitor.py
+              subPath: monitor.py
 
           resources:
             requests:
@@ -295,6 +298,9 @@ spec:
         - name: cdc-staging
           persistentVolumeClaim:
             claimName: cdc-staging
+        - name: cdc-monitor-fix
+          configMap:
+            name: cdc-monitor-fix
 
 ---
 apiVersion: v1
