@@ -218,13 +218,22 @@ table.t tbody tr:hover td{background:#fafbfc;cursor:pointer}
     <div class="kc"><small>Source logs</small><b id="kpi-log" style="font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:block;max-width:100%">—</b><span class="kh" id="kpi-log-hint" style="cursor:pointer"></span></div>
   </div>
   <div class="card">
-    <div style="display:flex;justify-content:space-between;padding:12px 16px;border-bottom:1px solid var(--line)">
+    <div style="display:flex;justify-content:space-between;align-items:center;padding:12px 16px;border-bottom:1px solid var(--line)">
       <b id="sources-count">0 sources</b>
-      <span class="sub">One row per source · needs attention first</span>
+      <div style="display:flex;align-items:center;gap:10px">
+        <span class="sub">Changes per:</span>
+        <div class="pr" id="rate-pills" style="gap:4px">
+          <span class="pill on" onclick="setRateUnit('s',this)">/s</span>
+          <span class="pill"    onclick="setRateUnit('min',this)">/min</span>
+          <span class="pill"    onclick="setRateUnit('hr',this)">/hr</span>
+          <span class="pill"    onclick="setRateUnit('day',this)">/day</span>
+        </div>
+        <span class="sub" style="margin-left:6px">One row per source · needs attention first</span>
+      </div>
     </div>
     <div style="overflow-x:auto">
       <table class="t">
-        <thead><tr><th>Source</th><th>State</th><th>Lag</th><th>Changes / s</th><th>Collections / tables</th><th>Problems</th></tr></thead>
+        <thead><tr><th>Source</th><th>Min lag</th><th id="changes-col-header">Changes / s</th><th>Collections / tables</th><th>Problems</th></tr></thead>
         <tbody id="sources-tbody"></tbody>
       </table>
     </div>
@@ -807,13 +816,38 @@ var _sources  = [];        // [{id,name,connection_id,source_type,status,...}] �
 var _alerts   = [];        // loaded from /api/cdc/alerts
 var _tables   = [];        // legacy alias — kept for buildS4Summary compat
 var _rules    = [];        // [{field, action}] cross-collection name rules
-var _srcMetrics = {};      // {srcId: {lag_ms, changes_per_sec, db_count, coll_count, doris_db}} — per-source metrics
+var _srcMetrics = {};      // {srcId: {min_lag_ms, changes_per_sec, coll_count, db_count, doris_db}} — per-source metrics
 var _editConnId = null;    // null = create, int = edit
 var _curSrcId = null;
 var _curCollName = null;
 var _stateFilter = 'All states';
+var _rateUnit = 's';       // 's' | 'min' | 'hr' | 'day' — changes rate display unit
 var _setupStep = 1;
 var _connMode = 'all';     // 'all' | 'chosen' | 'pattern'
+
+// ── Rate unit helpers ─────────────────────────────────────────────────────────
+var _rateMultiplier = { 's':1, 'min':60, 'hr':3600, 'day':86400 };
+var _rateLabel      = { 's':'/ s', 'min':'/ min', 'hr':'/ hr', 'day':'/ day' };
+
+function formatRate(cps){
+  // cps is changes_per_sec (float). Multiply by _rateMultiplier for the chosen unit.
+  if(cps == null) return '—';
+  var val = cps * _rateMultiplier[_rateUnit];
+  if(val === 0) return '0';
+  if(val >= 1e6) return (val/1e6).toFixed(1)+' M';
+  if(val >= 1e3) return (val/1e3).toFixed(1)+' k';
+  return val >= 10 ? Math.round(val).toLocaleString() : val.toFixed(2);
+}
+
+function setRateUnit(unit, el){
+  _rateUnit = unit;
+  document.querySelectorAll('#rate-pills .pill').forEach(function(p){ p.classList.remove('on'); });
+  el.classList.add('on');
+  // Update the column header dynamically
+  var hdr = document.getElementById('changes-col-header');
+  if(hdr) hdr.textContent = 'Changes ' + _rateLabel[unit];
+  renderSources();
+}
 
 // ═══════════════════════════════════════════════════════════
 // API HELPERS — all data comes from /api/cdc/* endpoints
@@ -881,23 +915,24 @@ function loadSources(){
     _sources = list;
     renderSources();
     renderKPIs();
-    // Fetch per-source metrics + collection stats in parallel so table columns populate
+    // Fetch per-collection metrics for each source in parallel.
+    // We use the collections endpoint (which joins the latest Metric row per table)
+    // to compute: min lag across all tables, sum of changes_per_sec, count, doris_db.
     _srcMetrics = {};
     list.forEach(function(s){
-      apiGet('/metrics/'+s.id, function(m){
-        _srcMetrics[s.id] = _srcMetrics[s.id] || {};
-        _srcMetrics[s.id].lag_ms          = m.lag_ms;
-        _srcMetrics[s.id].changes_per_sec = m.changes_per_sec;
-        renderSources();
-      }, function(){});
-      // Collections: count, unique source DBs, and first non-null doris_db
       apiGet('/collections?pipeline_id='+s.id, function(colls){
         _srcMetrics[s.id] = _srcMetrics[s.id] || {};
         _srcMetrics[s.id].coll_count = colls.length;
         var dbs = {};
         colls.forEach(function(c){ if(c.source_database) dbs[c.source_database]=1; });
         _srcMetrics[s.id].db_count = Object.keys(dbs).length || null;
-        // Pick the first non-null doris_db as the destination database
+        // Min lag across all tables that have a lag value (worst latency seen first)
+        var lags = colls.map(function(c){ return c.lag_ms; }).filter(function(v){ return v != null; });
+        _srcMetrics[s.id].min_lag_ms = lags.length ? Math.min.apply(null, lags) : null;
+        // Sum of changes_per_sec across all tables
+        var cpsVals = colls.map(function(c){ return c.changes_per_sec||0; });
+        _srcMetrics[s.id].changes_per_sec = cpsVals.length ? cpsVals.reduce(function(a,b){return a+b;},0) : null;
+        // Pick the first non-null doris_db
         var dorisDb = null;
         for(var i=0; i<colls.length; i++){
           if(colls[i].doris_db){ dorisDb = colls[i].doris_db; break; }
@@ -926,7 +961,7 @@ function renderSources(){
   document.getElementById('sources-count').textContent = rows.length+' source'+(rows.length!==1?'s':'');
   var tb = document.getElementById('sources-tbody');
   if(!rows.length){
-    tb.innerHTML = '<tr><td colspan="6" class="empty">No sources match. <a href="#" onclick="startAddSource()" style="color:var(--acc)">Add one →</a></td></tr>';
+    tb.innerHTML = '<tr><td colspan="5" class="empty">No sources match. <a href="#" onclick="startAddSource()" style="color:var(--acc)">Add one →</a></td></tr>';
     return;
   }
   tb.innerHTML = rows.map(function(s){
@@ -935,8 +970,10 @@ function renderSources(){
     var prob = s.error_msg
       ? '<span class="chip e">'+esc(s.error_msg.substring(0,40))+'</span>'
       : '<span class="sub">—</span>';
-    var lagTxt  = m.lag_ms != null ? (m.lag_ms/1000).toFixed(1)+' s' : '—';
-    var cpsTxt  = m.changes_per_sec != null ? m.changes_per_sec.toLocaleString() : '—';
+    // Min lag across all tables in this source
+    var lagTxt = m.min_lag_ms != null ? (m.min_lag_ms/1000).toFixed(1)+' s' : '—';
+    // Changes rate — converted from per-sec using the current _rateUnit
+    var cpsTxt = formatRate(m.changes_per_sec);
     // Label the count column correctly per source type
     var isMongo  = (s.source_type||'').toLowerCase() === 'mongodb';
     var collCount = m.coll_count != null ? String(m.coll_count) : '—';
@@ -946,7 +983,6 @@ function renderSources(){
       : '—';
     return '<tr onclick="showSourceDetail(\''+esc(s.id)+'\')">' +
       '<td><b>'+esc(s.name)+'</b><div class="sub">'+esc(s.source_type||'')+(conn.host?' · '+esc(conn.host):'')+'</div></td>'+
-      '<td>'+stateChip(s.status||'draft')+'</td>'+
       '<td>'+esc(lagTxt)+'</td>'+
       '<td>'+esc(cpsTxt)+'</td>'+
       '<td>'+esc(collTxt)+'</td>'+
