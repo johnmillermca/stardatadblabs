@@ -1881,12 +1881,15 @@ function setCollMode(el,mode){
   if(_allTables.length) renderTableList();
 }
 document.addEventListener('click',function(e){
-  // Fix: .closest('.og .opt') is a compound descendant selector — unreliable in
-  // closest(). Check the two conditions separately instead.
   var opt = e.target.closest('.opt');
-  if(opt && opt.closest('.og')) optPick(opt);
-  // Global .ck toggle — only fires for .ck elements that have NOT set their own
-  // onclick (i.e. not toggleCk / toggleTableRow labels).
+  // Only call optPick via the global handler when the .opt does NOT already have
+  // its own onclick (e.g. s1DbTypePick, setCollMode).  Those handlers manage
+  // selection state themselves; calling optPick on top would double-fire and the
+  // wasOn-toggle logic would immediately undo the selection.
+  if(opt && opt.closest('.og') && !opt.getAttribute('onclick')){
+    optPick(opt);
+  }
+  // Global .ck toggle — skip labels that manage their own onclick (toggleCk etc.)
   var ck = e.target.closest('.ck');
   if(ck && !ck.getAttribute('onclick')){ var i=ck.querySelector('i'); if(i) i.classList.toggle('on'); }
 });
