@@ -224,7 +224,7 @@ table.t tbody tr:hover td{background:#fafbfc;cursor:pointer}
     </div>
     <div style="overflow-x:auto">
       <table class="t">
-        <thead><tr><th>Source</th><th>Lands in Doris</th><th>State</th><th>Lag</th><th>Changes / s</th><th>Collections / tables</th><th>Problems</th></tr></thead>
+        <thead><tr><th>Source</th><th>State</th><th>Lag</th><th>Changes / s</th><th>Collections / tables</th><th>Problems</th></tr></thead>
         <tbody id="sources-tbody"></tbody>
       </table>
     </div>
@@ -328,7 +328,7 @@ table.t tbody tr:hover td{background:#fafbfc;cursor:pointer}
         <div class="search-row" style="flex:1"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg><input id="coll-q" placeholder="Find a collection or table" oninput="renderCollections()"></div>
       </div>
       <div class="pr" style="padding:10px 16px;border-bottom:1px solid var(--line2)" id="coll-pills"></div>
-      <div style="overflow-x:auto"><table class="t"><thead><tr><th>Collection / table</th><th>State</th><th>Lag</th><th>Changes / s</th><th>Deletes</th><th>History</th><th></th></tr></thead><tbody id="coll-tbody"></tbody></table></div>
+      <div style="overflow-x:auto"><table class="t"><thead><tr><th>Collection / table</th><th>Lands in Doris</th><th>State</th><th>Lag</th><th>Changes / s</th><th>Deletes</th><th>History</th><th></th></tr></thead><tbody id="coll-tbody"></tbody></table></div>
     </div>
   </div>
 
@@ -926,7 +926,7 @@ function renderSources(){
   document.getElementById('sources-count').textContent = rows.length+' source'+(rows.length!==1?'s':'');
   var tb = document.getElementById('sources-tbody');
   if(!rows.length){
-    tb.innerHTML = '<tr><td colspan="7" class="empty">No sources match. <a href="#" onclick="startAddSource()" style="color:var(--acc)">Add one →</a></td></tr>';
+    tb.innerHTML = '<tr><td colspan="6" class="empty">No sources match. <a href="#" onclick="startAddSource()" style="color:var(--acc)">Add one →</a></td></tr>';
     return;
   }
   tb.innerHTML = rows.map(function(s){
@@ -935,8 +935,6 @@ function renderSources(){
     var prob = s.error_msg
       ? '<span class="chip e">'+esc(s.error_msg.substring(0,40))+'</span>'
       : '<span class="sub">—</span>';
-    // doris_db comes from the collections API; show placeholder until it loads
-    var dorisDb = m.doris_db || (Object.keys(m).length ? 'ods_'+s.name : '—');
     var lagTxt  = m.lag_ms != null ? (m.lag_ms/1000).toFixed(1)+' s' : '—';
     var cpsTxt  = m.changes_per_sec != null ? m.changes_per_sec.toLocaleString() : '—';
     // Label the count column correctly per source type
@@ -948,7 +946,6 @@ function renderSources(){
       : '—';
     return '<tr onclick="showSourceDetail(\''+esc(s.id)+'\')">' +
       '<td><b>'+esc(s.name)+'</b><div class="sub">'+esc(s.source_type||'')+(conn.host?' · '+esc(conn.host):'')+'</div></td>'+
-      '<td><span style="font-family:var(--mono);font-size:12px">'+esc(dorisDb)+'</span></td>'+
       '<td>'+stateChip(s.status||'draft')+'</td>'+
       '<td>'+esc(lagTxt)+'</td>'+
       '<td>'+esc(cpsTxt)+'</td>'+
@@ -1095,22 +1092,42 @@ function renderDbList(src, conn){
 
 function renderCollections(){
   var q = (document.getElementById('coll-q').value||'').toLowerCase();
+  // Active pill filter ('Pending' | 'Running' | '' = all)
+  var activePill = (document.querySelector('#coll-pills .pill.on')||{}).textContent||'';
+  var pillFilter = activePill.replace(/All \d+/,'').trim();
   var rows = _srcColls.filter(function(c){
-    return !q || (c.collection_name||'').toLowerCase().includes(q);
+    var nameMatch = !q || (c.collection_name||'').toLowerCase().includes(q)
+                       || (c.source_database||'').toLowerCase().includes(q)
+                       || (c.doris_db||'').toLowerCase().includes(q)
+                       || (c.doris_table||'').toLowerCase().includes(q);
+    var pillMatch = !pillFilter || (c.status||'').toLowerCase() === pillFilter.toLowerCase();
+    return nameMatch && pillMatch;
   });
   var pills = ['All '+_srcColls.length,'Pending','Running'];
   document.getElementById('coll-pills').innerHTML = pills.map(function(p,i){
     return '<span class="pill'+(i===0?' on':'')+'" onclick="filterCollPill(this)">'+esc(p)+'</span>';
   }).join('');
   var tb = document.getElementById('coll-tbody');
-  if(!rows.length){ tb.innerHTML = '<tr><td colspan="7" class="empty">No collections/tables yet. Add one in Setup.</td></tr>'; return; }
+  if(!rows.length){ tb.innerHTML = '<tr><td colspan="8" class="empty">No collections/tables yet. Add one in Setup.</td></tr>'; return; }
   tb.innerHTML = rows.map(function(c){
-    var st = c.status||'pending';
-    var stC = st==='running'?'ok': st==='error'?'e': 'w';
+    // State — use same stateChip normalisation; API returns lowercase 'running', 'pending', 'failed', 'error'
+    var rawSt = c.status || 'pending';
+    var stDisplay = rawSt.charAt(0).toUpperCase() + rawSt.slice(1);  // capitalise for stateChip
+    // Lag and changes/s come from metric fields attached by collections API
+    var lagTxt = c.lag_ms != null ? (c.lag_ms/1000).toFixed(1)+' s' : '—';
+    var cpsTxt = c.changes_per_sec != null ? c.changes_per_sec.toLocaleString() : '—';
+    // Lands in Doris: each table has its own doris_db + doris_table
+    var dorisDb  = c.doris_db    || '—';
+    var dorisTbl = c.doris_table || c.collection_name || '—';
+    var dorisLand = dorisDb !== '—'
+      ? '<span style="font-family:var(--mono);font-size:11px">'+esc(dorisDb)+'.'+esc(dorisTbl)+'</span>'
+      : '<span class="sub">—</span>';
     return '<tr onclick="showCollDetail('+c.id+')">'+
       '<td><b>'+esc(c.collection_name||'—')+'</b><div class="sub">'+esc(c.source_database||'')+'</div></td>'+
-      '<td><span class="chip '+stC+'">'+esc(st)+'</span></td>'+
-      '<td>—</td><td>—</td>'+
+      '<td>'+dorisLand+'</td>'+
+      '<td>'+stateChip(stDisplay)+'</td>'+
+      '<td>'+esc(lagTxt)+'</td>'+
+      '<td>'+esc(cpsTxt)+'</td>'+
       '<td>'+esc(c.delete_mode||c.del_mode||'—')+'</td>'+
       '<td>'+(c.history_on?'<span class="chip a">on</span>':'<span class="sub">off</span>')+'</td>'+
       '<td><button class="btn sm" onclick="event.stopPropagation();showCollDetail('+c.id+')">Open</button></td></tr>';
