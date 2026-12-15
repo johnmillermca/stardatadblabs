@@ -275,6 +275,26 @@ table.t tbody tr:hover td{background:#fafbfc;cursor:pointer}
       <div style="overflow-x:auto"><table class="t"><thead><tr><th>Collection / table</th><th>State</th><th>Lag</th><th>Changes / s</th><th>Deletes</th><th>History</th><th></th></tr></thead><tbody id="coll-tbody"></tbody></table></div>
     </div>
   </div>
+
+  <!-- ── Capture logs ── -->
+  <div class="card" style="margin-top:18px">
+    <div style="display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid var(--line)">
+      <div style="display:flex;align-items:center;gap:10px">
+        <b>Capture logs</b>
+        <div class="pr" id="log-level-pills" style="gap:5px">
+          <span class="pill on" onclick="setLogLevel(this,'','')">All</span>
+          <span class="pill" onclick="setLogLevel(this,'capture','')">Capture</span>
+          <span class="pill" onclick="setLogLevel(this,'apply','')">Apply</span>
+          <span class="pill" onclick="setLogLevel(this,'','WARN')">Warnings</span>
+          <span class="pill" onclick="setLogLevel(this,'','ERROR')">Errors</span>
+        </div>
+      </div>
+      <button class="btn sm" onclick="loadCaptureLogs(_curSrcId)">↻ Refresh</button>
+    </div>
+    <div id="src-logs-wrap" style="font-family:var(--mono);font-size:12px;line-height:1.6;max-height:320px;overflow-y:auto;padding:12px 16px;background:#fafbfc">
+      <div class="sub" style="font-family:inherit">Loading…</div>
+    </div>
+  </div>
 </div>
 </div>
 
@@ -731,6 +751,7 @@ var _sources  = [];        // [{id,name,connection_id,source_type,status,...}] �
 var _alerts   = [];        // loaded from /api/cdc/alerts
 var _tables   = [];        // legacy alias — kept for buildS4Summary compat
 var _rules    = [];        // [{field, action}] cross-collection name rules
+var _srcMetrics = {};      // {srcId: {lag_ms, changes_per_sec, db_count, coll_count, doris_db}} — per-source metrics
 var _editConnId = null;    // null = create, int = edit
 var _curSrcId = null;
 var _curCollName = null;
@@ -802,6 +823,31 @@ function loadSources(){
     _sources = list;
     renderSources();
     renderKPIs();
+    // Fetch per-source metrics + collection stats in parallel so table columns populate
+    _srcMetrics = {};
+    list.forEach(function(s){
+      apiGet('/metrics/'+s.id, function(m){
+        _srcMetrics[s.id] = _srcMetrics[s.id] || {};
+        _srcMetrics[s.id].lag_ms          = m.lag_ms;
+        _srcMetrics[s.id].changes_per_sec = m.changes_per_sec;
+        renderSources();
+      }, function(){});
+      // Collections: count, unique source DBs, and first non-null doris_db
+      apiGet('/collections?pipeline_id='+s.id, function(colls){
+        _srcMetrics[s.id] = _srcMetrics[s.id] || {};
+        _srcMetrics[s.id].coll_count = colls.length;
+        var dbs = {};
+        colls.forEach(function(c){ if(c.source_database) dbs[c.source_database]=1; });
+        _srcMetrics[s.id].db_count = Object.keys(dbs).length || null;
+        // Pick the first non-null doris_db as the destination database
+        var dorisDb = null;
+        for(var i=0; i<colls.length; i++){
+          if(colls[i].doris_db){ dorisDb = colls[i].doris_db; break; }
+        }
+        _srcMetrics[s.id].doris_db = dorisDb;
+        renderSources();
+      }, function(){});
+    });
   }, function(){
     // API not reachable — show empty state with guidance
     document.getElementById('sources-tbody').innerHTML =
@@ -825,17 +871,24 @@ function renderSources(){
   }
   tb.innerHTML = rows.map(function(s){
     var conn = _allConns.find(function(c){ return c.id===s.connection_id; }) || {};
+    var m    = _srcMetrics[s.id] || {};
     var prob = s.error_msg
       ? '<span class="chip e">'+esc(s.error_msg.substring(0,40))+'</span>'
       : '<span class="sub">—</span>';
+    // doris_db comes from the collections API; show placeholder until it loads
+    var dorisDb = m.doris_db || (Object.keys(m).length ? 'ods_'+s.name : '—');
+    var lagTxt  = m.lag_ms != null ? (m.lag_ms/1000).toFixed(1)+' s' : '—';
+    var cpsTxt  = m.changes_per_sec != null ? m.changes_per_sec.toLocaleString() : '—';
+    var dbTxt   = m.db_count != null ? String(m.db_count) : '—';
+    var collTxt = m.coll_count != null ? String(m.coll_count) : '—';
     return '<tr onclick="showSourceDetail(\''+esc(s.id)+'\')">' +
       '<td><b>'+esc(s.name)+'</b><div class="sub">'+esc(s.source_type||'')+(conn.host?' · '+esc(conn.host):'')+'</div></td>'+
-      '<td>'+esc(conn.database||'—')+'</td>'+
+      '<td><span style="font-family:var(--mono);font-size:12px">'+esc(dorisDb)+'</span></td>'+
       '<td>'+stateChip(s.status||'draft')+'</td>'+
-      '<td>—</td>'+
-      '<td>—</td>'+
-      '<td>—</td>'+
-      '<td>—</td>'+
+      '<td>'+esc(lagTxt)+'</td>'+
+      '<td>'+esc(cpsTxt)+'</td>'+
+      '<td>'+esc(dbTxt)+'</td>'+
+      '<td>'+esc(collTxt)+'</td>'+
       '<td>'+prob+'</td>'+
     '</tr>';
   }).join('');
@@ -893,6 +946,11 @@ function showSourceDetail(srcId){
     renderLagChart(srcId);
     renderCollections();
     _loadCollectionsForSource(srcId);
+    // Reset log filters and load for this source
+    _logPhaseFilter = '';
+    _logLevelFilter = '';
+    document.querySelectorAll('#log-level-pills .pill').forEach(function(p,i){ p.classList.toggle('on', i===0); });
+    loadCaptureLogs(srcId);
   }, function(){ toast('Could not load source details'); });
 }
 
@@ -958,6 +1016,74 @@ function renderLagChart(srcId){
       return '<div title="'+v+' s" style="flex:1;height:'+Math.max(6,v/8*100)+'%;background:var(--acc);border-radius:2px 2px 0 0;opacity:.85"></div>';
     }).join('');
   });
+}
+
+// ═══════════════════════════════════════════════════════════
+// CAPTURE LOGS
+// ═══════════════════════════════════════════════════════════
+var _logPhaseFilter = '';  // 'capture' | 'apply' | '' = all
+var _logLevelFilter = '';  // 'WARN' | 'ERROR' | '' = all
+var _logLines = [];
+
+function loadCaptureLogs(srcId){
+  if(!srcId) return;
+  var wrap = document.getElementById('src-logs-wrap');
+  if(!wrap) return;
+  wrap.innerHTML = '<div class="sub" style="font-family:var(--mono)">Loading…</div>';
+  // GET /api/cdc/logs/{id}         → all phases, last 60 min
+  // GET /api/cdc/logs/{id}/capture → capture phase only
+  // GET /api/cdc/logs/{id}/apply   → apply phase only
+  var subpath = _logPhaseFilter ? '/'+_logPhaseFilter : '';
+  apiGet('/logs/'+srcId+subpath, function(resp){
+    _logLines = Array.isArray(resp) ? resp : (resp.logs || []);
+    renderLogs();
+  }, function(){
+    _logLines = [];
+    wrap.innerHTML = '<div class="sub" style="font-family:var(--mono);color:var(--warn)">Could not load logs — check the CDC API is running (cdc-api in the cdc namespace).</div>';
+  });
+}
+
+function renderLogs(){
+  var wrap = document.getElementById('src-logs-wrap');
+  if(!wrap) return;
+  var lines = _logLines;
+  // Client-side level filter (WARN/ERROR) applied on top of already-fetched lines
+  if(_logLevelFilter){
+    lines = lines.filter(function(l){ return (l.level||'').toUpperCase() === _logLevelFilter; });
+  }
+  if(!lines.length){
+    var hint = _logPhaseFilter || _logLevelFilter
+      ? ' matching the selected filter'
+      : ' — replication hasn\'t started yet or logs expired (60 min window)';
+    wrap.innerHTML = '<div class="sub" style="font-family:var(--mono)">No log entries'+hint+'.</div>';
+    return;
+  }
+  wrap.innerHTML = lines.map(function(l){
+    var lvl   = (l.level||'INFO').toUpperCase();
+    var phase = l.phase ? '<span style="color:var(--faint);margin-right:8px">['+esc(l.phase)+']</span>' : '';
+    var color = lvl==='ERROR'?'var(--err)': lvl==='WARN'?'var(--warn)': lvl==='DEBUG'?'var(--faint)': 'var(--ink)';
+    var ts    = l.created_at||l.ts||l.timestamp||l.time||'';
+    // Trim to seconds for readability
+    if(ts && ts.length>19) ts = ts.substring(0,19).replace('T',' ');
+    var msg   = esc(l.message||l.msg||JSON.stringify(l));
+    var tsStr = ts ? '<span style="color:var(--faint);margin-right:10px">'+esc(ts)+'</span>' : '';
+    var lvlStr = '<span style="color:'+color+';font-weight:600;min-width:50px;display:inline-block;margin-right:6px">'+esc(lvl)+'</span>';
+    // Extra context (table, rows_applied, flink_job_id)
+    var extra = '';
+    if(l.table_name)    extra += ' <span class="sub">['+esc(l.table_name)+']</span>';
+    if(l.rows_applied!=null) extra += ' <span class="sub">rows:'+l.rows_applied+'</span>';
+    if(l.flink_job_id)  extra += ' <span class="sub">job:'+esc(l.flink_job_id)+'</span>';
+    return '<div style="padding:3px 0;border-bottom:1px solid var(--line2);white-space:pre-wrap;word-break:break-all">'+tsStr+lvlStr+phase+msg+extra+'</div>';
+  }).join('');
+  wrap.scrollTop = wrap.scrollHeight;
+}
+
+function setLogLevel(el, phase, level){
+  _logPhaseFilter = phase || '';
+  _logLevelFilter = level || '';
+  document.querySelectorAll('#log-level-pills .pill').forEach(function(p){ p.classList.remove('on'); });
+  el.classList.add('on');
+  loadCaptureLogs(_curSrcId);
 }
 
 function togglePause(){
