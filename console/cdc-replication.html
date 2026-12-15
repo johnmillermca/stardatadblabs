@@ -255,7 +255,7 @@ table.t tbody tr:hover td{background:#fafbfc;cursor:pointer}
     </div>
     <div class="kc"><small id="src-colls-label">Tables</small><b id="src-colls">—</b><span class="kh">streaming</span></div>
     <div class="kc"><small>Last checkpoint</small><b id="src-chk">—</b><span class="kh" id="src-chk-hint">from Flink</span></div>
-    <div class="kc" id="src-oplog-card"><small>Oplog window</small><b id="src-oplog">—</b><span class="kh">longest safe pause</span></div>
+    <div class="kc" id="src-oplog-card"><small id="src-oplog-label">Log window</small><b id="src-oplog">—</b><span class="kh">longest safe pause</span></div>
   </div>
 
   <!-- ── Task Manager panel ── -->
@@ -1059,13 +1059,20 @@ function showSourceDetail(srcId){
     document.getElementById('src-sub').textContent = (src.source_type||'')+(conn.host?' · '+conn.host+':'+conn.port:'');
 
     // ── Source-type-aware labels ──────────────────────────────────────────────
-    var isMongo  = (src.source_type||'').toLowerCase() === 'mongodb';
-    var isOracle = (src.source_type||'').toLowerCase() === 'oracle';
-    var collLabelEl = document.getElementById('src-colls-label');
+    var srcType  = (src.source_type||'').toLowerCase();
+    var isMongo  = srcType === 'mongodb';
+    var isOracle = srcType === 'oracle';
+    var collLabelEl  = document.getElementById('src-colls-label');
     if(collLabelEl) collLabelEl.textContent = isMongo ? 'Collections' : 'Tables';
-    // Oplog window is only meaningful for MongoDB; hide it for Oracle/PostgreSQL
+    // Log-window card shown for ALL source types — label changes per type
+    var oplogLabelEl = document.getElementById('src-oplog-label');
+    if(oplogLabelEl){
+      oplogLabelEl.textContent = isMongo ? 'Oplog window'
+                               : isOracle ? 'Archive log window'
+                               : 'WAL retention';
+    }
     var oplogCard = document.getElementById('src-oplog-card');
-    if(oplogCard) oplogCard.style.display = isMongo ? '' : 'none';
+    if(oplogCard) oplogCard.style.display = '';   // always visible — populated by monitor
 
     // ── Checkpoint + oplog from /metrics/{id} ────────────────────────────────
     apiGet('/metrics/'+srcId, function(m){

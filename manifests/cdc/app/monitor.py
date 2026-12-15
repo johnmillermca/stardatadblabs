@@ -29,7 +29,7 @@ import httpx
 from sqlalchemy import select
 
 from app.database import get_session_factory, init_db
-from app.models import Alert, Metric, Pipeline, PipelineLog, PipelineSetting, Setting
+from app.models import Alert, Connection, Metric, Pipeline, PipelineLog, PipelineSetting, Setting
 
 log = logging.getLogger(__name__)
 
@@ -274,12 +274,101 @@ async def collect_metrics() -> None:
                 except Exception:
                     pass
 
+                # ─── Log-window retention (oplog_hours equivalent) ─────────
+                # Oracle  → archive log window: how far back V$ARCHIVED_LOG goes
+                # PostgreSQL → WAL window: age of oldest restart_lsn in pg_replication_slots
+                # MongoDB → oplog window written separately (not handled here)
+                oplog_hours: float | None = None
+                try:
+                    conn_row = (await session.execute(
+                        select(Connection).where(Connection.id == p.connection_id)
+                    )).scalar_one_or_none()
+
+                    if conn_row and p.source_type == "oracle":
+                        # How many hours of archive logs are still available on disk.
+                        # LogMiner needs this window to restart from the last checkpoint SCN.
+                        import cx_Oracle  # type: ignore
+                        pdb = conn_row.database or "XEPDB1"
+                        dsn = cx_Oracle.makedsn(conn_row.host, conn_row.port, service_name=pdb)
+                        oc  = cx_Oracle.connect(conn_row.username, conn_row.password, dsn)
+                        cur = oc.cursor()
+                        cur.execute(
+                            "SELECT ROUND((SYSDATE - MIN(FIRST_TIME)) * 24, 2) "
+                            "FROM V$ARCHIVED_LOG "
+                            "WHERE STANDBY_DEST='NO' AND STATUS='A'"
+                        )
+                        row_a = cur.fetchone()
+                        oc.close()
+                        if row_a and row_a[0] is not None:
+                            oplog_hours = float(row_a[0])
+                            session.add(PipelineLog(
+                                pipeline_id=p.id,
+                                phase="capture",
+                                level="INFO",
+                                message=(
+                                    f"Oracle archive log window: {oplog_hours:.1f} h "
+                                    f"({round(oplog_hours/24,1)} days) — safe to pause this long"
+                                ),
+                                flink_job_id=monitor_job_id,
+                            ))
+
+                    elif conn_row and p.source_type == "postgresql":
+                        # Oldest restart_lsn still retained for our replication slot.
+                        # PostgreSQL keeps WAL back to MIN(restart_lsn) across all slots.
+                        import asyncpg  # type: ignore
+                        db_name = conn_row.database or "postgres"
+                        pg = await asyncpg.connect(
+                            host=conn_row.host, port=conn_row.port,
+                            user=conn_row.username, password=conn_row.password,
+                            database=db_name, timeout=5,
+                        )
+                        try:
+                            # Age of the oldest restart_lsn — how long ago that WAL was written
+                            row_w = await pg.fetchrow(
+                                "SELECT ROUND(EXTRACT(EPOCH FROM ("
+                                "  NOW() - MIN(restart_lsn_age)"
+                                ")) / 3600.0, 2) AS wal_hours "
+                                "FROM ("
+                                "  SELECT "
+                                "    NOW() - (pg_current_wal_lsn() - MIN(restart_lsn)) "
+                                "    * INTERVAL '1 second' / 1000000.0 AS restart_lsn_age "
+                                "  FROM pg_replication_slots "
+                                "  WHERE restart_lsn IS NOT NULL"
+                                ") s"
+                            )
+                            if row_w is None or row_w["wal_hours"] is None:
+                                # Fallback: age based on pg_stat_replication write_time
+                                row_w = await pg.fetchrow(
+                                    "SELECT ROUND(EXTRACT(EPOCH FROM "
+                                    "  (NOW() - MIN(write_time))) / 3600.0, 2) AS wal_hours "
+                                    "FROM pg_stat_replication"
+                                )
+                            if row_w and row_w["wal_hours"] is not None:
+                                oplog_hours = float(row_w["wal_hours"])
+                                session.add(PipelineLog(
+                                    pipeline_id=p.id,
+                                    phase="capture",
+                                    level="INFO",
+                                    message=(
+                                        f"PostgreSQL WAL retention window: {oplog_hours:.1f} h "
+                                        f"({round(oplog_hours/24,1)} days) — safe to pause this long"
+                                    ),
+                                    flink_job_id=monitor_job_id,
+                                ))
+                        finally:
+                            await pg.close()
+
+                except Exception as e:
+                    log.debug("Log-window query failed for pipeline %d (%s): %s",
+                              p.id, p.source_type, e)
+
                 # ─── Write metric row ──────────────────────────────────────
                 session.add(Metric(
                     pipeline_id=p.id,
                     lag_ms=lag_ms,
                     changes_per_sec=changes_per_sec,
                     changes_today=rows_applied_total,
+                    oplog_hours=oplog_hours,
                     checkpoint_age_s=checkpoint_age_s,
                     collection_state=state,
                     recorded_at=datetime.utcnow(),
