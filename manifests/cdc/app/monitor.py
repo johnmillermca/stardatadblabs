@@ -1,8 +1,18 @@
 """
 CDC monitor — runs every 30 seconds as a sidecar.
 
-Reads Flink job metrics for each running pipeline and writes to cdc_app.metric.
-Opens or closes alerts based on lag, oplog window, and checkpoint age.
+Reads Flink job metrics for each running pipeline and writes to:
+  - cdc_app.metric        (lag, changes/s, checkpoint age)
+  - cdc_app.pipeline_log  (capture / routing / apply structured logs)
+  - cdc_app.alert         (opens / closes lag, oplog, checkpoint alerts)
+
+For Oracle: additionally collects LogMiner redo log activity (SCN range,
+  archive log file being read) and writes it to pipeline_log.capture rows
+  with redo_log_name / redo_log_seq / redo_log_scn_low / redo_log_scn_high
+  populated.  This mirrors GoldenGate's capture process log.
+
+For apply phase: collects Doris sink vertex metrics (numRecordsIn,
+  numBytesOut) and writes apply log entries.
 
 Usage:
   python -m app.monitor --interval 30
@@ -19,11 +29,14 @@ import httpx
 from sqlalchemy import select
 
 from app.database import get_session_factory, init_db
-from app.models import Alert, Metric, Pipeline
+from app.models import Alert, Metric, Pipeline, PipelineLog, PipelineSetting, Setting
 
 log = logging.getLogger(__name__)
 
 FLINK_REST = os.getenv("CDC_FLINK_REST_URL", "http://cdc-flink-rest.cdc.svc.cluster.local:8081")
+
+# Default lag-alert threshold (overridable via Setting row)
+DEFAULT_LAG_THRESHOLD_MS = 300_000  # 5 minutes
 
 
 async def _flink_get(path: str) -> dict:
@@ -33,69 +46,213 @@ async def _flink_get(path: str) -> dict:
         return r.json()
 
 
+async def _get_lag_threshold(session, pipeline_id: int) -> int:
+    """Read lag_alert_threshold_s from pipeline_setting > workspace setting > default."""
+    ps = (await session.execute(
+        select(PipelineSetting).where(
+            PipelineSetting.pipeline_id == pipeline_id,
+            PipelineSetting.key == "lag_alert_threshold_s",
+        )
+    )).scalar_one_or_none()
+    if ps:
+        return int(float(ps.value)) * 1000
+
+    ws = (await session.execute(
+        select(Setting).where(Setting.key == "lag_alert_threshold_s")
+    )).scalar_one_or_none()
+    if ws:
+        return int(float(ws.value)) * 1000
+
+    return DEFAULT_LAG_THRESHOLD_MS
+
+
 async def collect_metrics() -> None:
     factory = get_session_factory()
     async with factory() as session:
+        # Collect for running and snapshotting pipelines
         pipelines = (await session.execute(
-            select(Pipeline).where(Pipeline.status.in_(["running", "snapshotting"]))
+            select(Pipeline).where(Pipeline.status.in_(["running", "snapshotting", "starting"]))
         )).scalars().all()
 
         for p in pipelines:
-            if not p.flink_job_id or p.flink_job_id in ("pending", "unreachable", "unknown"):
+            if not p.flink_job_id or p.flink_job_id in ("pending", "unreachable", "unknown", "error"):
                 continue
             try:
                 overview = await _flink_get(f"/jobs/{p.flink_job_id}")
                 state = overview.get("state", "UNKNOWN")
 
-                # Lag from source vertex metrics
+                # ─── Sync pipeline status from Flink ───────────────────────
+                status_map = {
+                    "RUNNING":    "running",
+                    "FINISHED":   "stopped",
+                    "CANCELED":   "stopped",
+                    "FAILED":     "error",
+                    "RESTARTING": "starting",
+                }
+                new_status = status_map.get(state)
+                if new_status and new_status != p.status:
+                    # Don't downgrade snapshotting → running until confirmed
+                    if not (p.status == "snapshotting" and new_status == "starting"):
+                        p.status = new_status
+                        if new_status == "error":
+                            exc = overview.get("exceptions", {})
+                            p.error_msg = (exc.get("root-exception") or
+                                           exc.get("truncated") or
+                                           f"Flink state: {state}")
+                        log.info("Pipeline %d status synced from Flink: %s", p.id, new_status)
+
+                # ─── Source vertex metrics (CAPTURE phase) ─────────────────
                 lag_ms = None
                 changes_per_sec = None
+                redo_log_name = None
+                redo_log_scn_low = None
+                redo_log_scn_high = None
+
                 try:
                     vertices = await _flink_get(f"/jobs/{p.flink_job_id}/vertices")
                     for v in vertices.get("vertices", []):
-                        if "source" in v.get("name", "").lower():
+                        vname = v.get("name", "").lower()
+                        if "source" in vname:
+                            # Core metrics
                             metrics = await _flink_get(
                                 f"/jobs/{p.flink_job_id}/vertices/{v['id']}/metrics"
-                                "?get=currentEmitEventTimeLag,numRecordsInPerSecond"
+                                "?get=currentEmitEventTimeLag,numRecordsOutPerSecond,"
+                                "debezium.current_scn,debezium.min_scn,debezium.redo_log_name,"
+                                "debezium.log_mining_session_count"
                             )
-                            for m in metrics:
-                                if m.get("id") == "currentEmitEventTimeLag":
-                                    lag_ms = int(float(m.get("value", 0)))
-                                if m.get("id") == "numRecordsInPerSecond":
-                                    changes_per_sec = float(m.get("value", 0))
-                except Exception:
-                    pass
+                            mmap = {m.get("id"): m.get("value") for m in metrics}
 
-                # Checkpoint age
+                            if mmap.get("currentEmitEventTimeLag"):
+                                lag_ms = int(float(mmap["currentEmitEventTimeLag"]))
+                            if mmap.get("numRecordsOutPerSecond"):
+                                changes_per_sec = float(mmap["numRecordsOutPerSecond"])
+                            if mmap.get("debezium.current_scn"):
+                                redo_log_scn_high = int(float(mmap["debezium.current_scn"]))
+                            if mmap.get("debezium.min_scn"):
+                                redo_log_scn_low = int(float(mmap["debezium.min_scn"]))
+                            if mmap.get("debezium.redo_log_name"):
+                                redo_log_name = mmap["debezium.redo_log_name"]
+
+                            # Write capture log every cycle if Oracle (redo log info)
+                            if p.source_type == "oracle" and (redo_log_name or redo_log_scn_high):
+                                session.add(PipelineLog(
+                                    pipeline_id=p.id,
+                                    phase="capture",
+                                    level="INFO",
+                                    message=(
+                                        f"Oracle LogMiner reading: "
+                                        f"redo_log={redo_log_name or 'unknown'}, "
+                                        f"scn_range=[{redo_log_scn_low},{redo_log_scn_high}], "
+                                        f"lag={lag_ms}ms, "
+                                        f"rate={changes_per_sec:.1f} changes/s" if changes_per_sec else
+                                        f"Oracle LogMiner reading: "
+                                        f"redo_log={redo_log_name or 'unknown'}, "
+                                        f"scn_range=[{redo_log_scn_low},{redo_log_scn_high}]"
+                                    ),
+                                    flink_job_id=p.flink_job_id,
+                                    redo_log_name=redo_log_name,
+                                    redo_log_scn_low=redo_log_scn_low,
+                                    redo_log_scn_high=redo_log_scn_high,
+                                ))
+                            elif p.source_type == "postgresql" and lag_ms is not None:
+                                session.add(PipelineLog(
+                                    pipeline_id=p.id,
+                                    phase="capture",
+                                    level="INFO",
+                                    message=(
+                                        f"PostgreSQL WAL reader: lag={lag_ms}ms, "
+                                        f"rate={changes_per_sec:.1f} changes/s" if changes_per_sec else
+                                        f"PostgreSQL WAL reader: lag={lag_ms}ms"
+                                    ),
+                                    flink_job_id=p.flink_job_id,
+                                ))
+                            elif p.source_type == "mongodb" and lag_ms is not None:
+                                session.add(PipelineLog(
+                                    pipeline_id=p.id,
+                                    phase="capture",
+                                    level="INFO",
+                                    message=(
+                                        f"MongoDB oplog reader: lag={lag_ms}ms, "
+                                        f"rate={changes_per_sec:.1f} changes/s" if changes_per_sec else
+                                        f"MongoDB oplog reader: lag={lag_ms}ms"
+                                    ),
+                                    flink_job_id=p.flink_job_id,
+                                ))
+                except Exception as e:
+                    log.debug("Could not collect source metrics for pipeline %d: %s", p.id, e)
+
+                # ─── Routing phase: checkpoint info ────────────────────────
                 checkpoint_age_s = None
+                checkpoint_id = None
                 try:
                     chk = await _flink_get(f"/jobs/{p.flink_job_id}/checkpoints")
                     latest = chk.get("latest", {}).get("completed", {})
                     if latest and latest.get("trigger_timestamp"):
                         age = (datetime.utcnow().timestamp() * 1000 - latest["trigger_timestamp"]) / 1000
                         checkpoint_age_s = int(age)
+                        checkpoint_id = latest.get("id")
+                        dur_ms = latest.get("end_to_end_duration")
+                        sz = latest.get("state_size")
+                        session.add(PipelineLog(
+                            pipeline_id=p.id,
+                            phase="routing",
+                            level="INFO",
+                            message=(
+                                f"Checkpoint #{checkpoint_id} OK — "
+                                f"duration={dur_ms}ms, state_size={sz}B, "
+                                f"age={checkpoint_age_s}s"
+                            ),
+                            flink_job_id=p.flink_job_id,
+                            flink_checkpoint=checkpoint_id,
+                        ))
                 except Exception:
                     pass
 
-                # Write metric
+                # ─── Apply phase: sink vertex metrics ─────────────────────
+                rows_applied_total = 0
+                try:
+                    vertices2 = await _flink_get(f"/jobs/{p.flink_job_id}/vertices")
+                    for v in vertices2.get("vertices", []):
+                        vname = v.get("name", "").lower()
+                        if "sink" in vname or "doris" in vname:
+                            try:
+                                sm = await _flink_get(
+                                    f"/jobs/{p.flink_job_id}/vertices/{v['id']}/metrics"
+                                    "?get=numRecordsIn,numRecordsInPerSecond,numBytesIn"
+                                )
+                                smmap = {m.get("id"): m.get("value") for m in sm}
+                                rows_in = smmap.get("numRecordsIn")
+                                rps_in  = smmap.get("numRecordsInPerSecond")
+                                rows_applied_total = int(float(rows_in)) if rows_in else 0
+                                session.add(PipelineLog(
+                                    pipeline_id=p.id,
+                                    phase="apply",
+                                    level="INFO",
+                                    message=(
+                                        f"Doris sink '{v.get('name')}': "
+                                        f"total_rows={rows_in}, rate={rps_in} rows/s"
+                                    ),
+                                    flink_job_id=p.flink_job_id,
+                                    rows_applied=rows_applied_total,
+                                ))
+                            except Exception:
+                                pass
+                except Exception:
+                    pass
+
+                # ─── Write metric row ──────────────────────────────────────
                 session.add(Metric(
                     pipeline_id=p.id,
                     lag_ms=lag_ms,
                     changes_per_sec=changes_per_sec,
+                    changes_today=rows_applied_total,
                     checkpoint_age_s=checkpoint_age_s,
                     collection_state=state,
                     recorded_at=datetime.utcnow(),
                 ))
 
-                # Update pipeline status from Flink
-                if state == "RUNNING" and p.status not in ("running",):
-                    p.status = "running"
-                elif state in ("FAILED", "CANCELED") and p.status not in ("error", "stopped"):
-                    p.status = "error" if state == "FAILED" else "stopped"
-                    p.error_msg = f"Flink state: {state}"
-
-                # Lag alert
-                lag_threshold_ms = 300_000  # 5 minutes default
+                # ─── Lag alert ─────────────────────────────────────────────
+                lag_threshold_ms = await _get_lag_threshold(session, p.id)
                 if lag_ms and lag_ms > lag_threshold_ms:
                     existing_alert = (await session.execute(
                         select(Alert).where(
@@ -108,11 +265,17 @@ async def collect_metrics() -> None:
                         session.add(Alert(
                             pipeline_id=p.id,
                             kind="lag_high",
-                            title=f"Change lag is {lag_ms/1000:.1f} s — above 5 min threshold",
+                            title=f"Change lag is {lag_ms/1000:.1f} s — above {lag_threshold_ms//1000} s threshold",
                             status="open",
                         ))
+                        session.add(PipelineLog(
+                            pipeline_id=p.id,
+                            phase="routing",
+                            level="WARN",
+                            message=f"Alert opened: lag {lag_ms/1000:.1f}s exceeds threshold {lag_threshold_ms//1000}s",
+                            flink_job_id=p.flink_job_id,
+                        ))
                 else:
-                    # Close lag alert if lag recovered
                     stale = (await session.execute(
                         select(Alert).where(
                             Alert.pipeline_id == p.id,
@@ -123,9 +286,37 @@ async def collect_metrics() -> None:
                     if stale:
                         stale.status = "closed"
                         stale.closed_at = datetime.utcnow()
+                        session.add(PipelineLog(
+                            pipeline_id=p.id,
+                            phase="routing",
+                            level="INFO",
+                            message=f"Lag alert auto-closed: lag recovered to {lag_ms}ms",
+                            flink_job_id=p.flink_job_id,
+                        ))
+
+                # ─── Checkpoint age alert ──────────────────────────────────
+                if checkpoint_age_s and checkpoint_age_s > 300:
+                    existing = (await session.execute(
+                        select(Alert).where(
+                            Alert.pipeline_id == p.id,
+                            Alert.kind == "checkpoint_old",
+                            Alert.status == "open",
+                        )
+                    )).scalar_one_or_none()
+                    if not existing:
+                        session.add(Alert(
+                            pipeline_id=p.id,
+                            kind="checkpoint_old",
+                            title=f"Last checkpoint is {checkpoint_age_s}s old — expected every 60s",
+                            status="open",
+                        ))
 
             except Exception as e:
                 log.warning("Error collecting metrics for pipeline %d: %s", p.id, e)
+                # If Flink returns 404 for the job, mark as stopped
+                if "404" in str(e) and p.status in ("running", "snapshotting"):
+                    p.status = "stopped"
+                    p.error_msg = "Flink job not found — may have been cancelled"
 
         await session.commit()
     log.info("Metrics collected at %s", datetime.utcnow().isoformat())

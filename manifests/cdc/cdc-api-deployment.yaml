@@ -82,7 +82,7 @@ spec:
         # MAIN: cdc-api  —  FastAPI CDC console backend
         # ════════════════════════════════════════════════════════════
         - name: cdc-api
-          image: 192.168.1.50:30500/cdc-api:v20261214-231900
+          image: 192.168.1.50:30500/cdc-api:v20261215-021234
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 8010
@@ -194,11 +194,6 @@ spec:
             periodSeconds: 30
             timeoutSeconds: 5
 
-          volumeMounts:
-            - name: metrics-fix
-              mountPath: /app/app/routers/metrics.py
-              subPath: metrics.py
-
           resources:
             requests:
               cpu: "250m"
@@ -209,12 +204,12 @@ spec:
 
         # ════════════════════════════════════════════════════════════
         # SIDECAR: cdc-monitor
-        # Polls Flink every 30 s, writes metrics, opens / closes alerts.
-        # Shares the pod network so it can reach Flink at localhost:8081
-        # via the same CDC Flink REST service.
+        # Polls Flink every 30 s, writes metrics + pipeline_log rows,
+        # opens / closes alerts.  Shares the pod network so it can
+        # reach Flink at localhost:8081 via the same CDC Flink REST service.
         # ════════════════════════════════════════════════════════════
         - name: cdc-monitor
-          image: 192.168.1.50:30500/cdc-api:v20261214-231900
+          image: 192.168.1.50:30500/cdc-api:v20261215-021234
           imagePullPolicy: IfNotPresent
           command:
             - python
@@ -255,11 +250,6 @@ spec:
             - name: LOG_LEVEL
               value: "INFO"
 
-          volumeMounts:
-            - name: metrics-fix
-              mountPath: /app/app/routers/metrics.py
-              subPath: metrics.py
-
           resources:
             requests:
               cpu: "100m"
@@ -268,10 +258,7 @@ spec:
               cpu: "400m"
               memory: "512Mi"
 
-      volumes:
-        - name: metrics-fix
-          configMap:
-            name: cdc-api-metrics-fix
+      # No extra volumes required — metrics.py fix now lives in the image
 
 ---
 apiVersion: v1

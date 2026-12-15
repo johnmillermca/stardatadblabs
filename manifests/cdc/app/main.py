@@ -9,9 +9,10 @@ Mounts all routers:
   /api/cdc/collections/    — pipeline_table CRUD and field-map
   /api/cdc/releases/       — release (draft → in review → approved → live)
   /api/cdc/alerts/         — alert queue
-  /api/cdc/jobs/           — Flink job control (start, pause, resume, resync)
+  /api/cdc/jobs/           — Flink job control (start, pause, resume, resync, sql preview)
   /api/cdc/metrics/        — cached metrics from monitor
   /api/cdc/settings/       — source settings and workspace defaults
+  /api/cdc/logs/           — capture/routing/apply pipeline logs (Oracle redo log, WAL, oplog)
 
 Database: PostgreSQL cdc_app (async via SQLAlchemy asyncpg)
 Tables are created with create_all on startup.
@@ -30,6 +31,7 @@ from app.routers import (
     collections,
     connections,
     jobs,
+    logs,
     metrics,
     releases,
     settings,
@@ -77,6 +79,7 @@ app.include_router(alerts.router)
 app.include_router(jobs.router)
 app.include_router(metrics.router)
 app.include_router(settings.router)
+app.include_router(logs.router)
 
 
 @app.on_event("startup")
@@ -120,7 +123,7 @@ async def stats() -> dict:
 async def root() -> dict:
     return {
         "service": "StarData CDC API",
-        "version": "1.0.0",
+        "version": "1.1.0",
         "endpoints": [
             "/api/cdc/health",
             "/api/cdc/docs",
@@ -133,5 +136,6 @@ async def root() -> dict:
             "/api/cdc/jobs",
             "/api/cdc/metrics",
             "/api/cdc/settings",
+            "/api/cdc/logs",
         ],
     }
