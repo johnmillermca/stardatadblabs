@@ -213,9 +213,9 @@ table.t tbody tr:hover td{background:#fafbfc;cursor:pointer}
   </div>
   <div class="kpi-g" style="grid-template-columns:repeat(4,1fr);margin-bottom:18px">
     <div class="kc"><small>Needs you</small><b id="kpi-alerts">— alerts</b><span class="kh"><a href="#" onclick="showTab('alerts')" style="color:#d9480f" id="kpi-alerts-link">open alerts</a></span></div>
-    <div class="kc"><small>Worst change lag</small><b id="kpi-lag">—</b><span class="kh">running sources</span></div>
+    <div class="kc"><small>Worst change lag</small><b id="kpi-lag">—</b><span class="kh" id="kpi-lag-hint">running sources</span></div>
     <div class="kc"><small>Changes today</small><b id="kpi-changes">—</b><span class="kh" id="kpi-changes-hint">—</span></div>
-    <div class="kc"><small>Source logs</small><b id="kpi-log">—</b><span class="kh" id="kpi-log-hint">—</span></div>
+    <div class="kc"><small>Source logs</small><b id="kpi-log" style="font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:block;max-width:100%">—</b><span class="kh" id="kpi-log-hint" style="cursor:pointer"></span></div>
   </div>
   <div class="card">
     <div style="display:flex;justify-content:space-between;padding:12px 16px;border-bottom:1px solid var(--line)">
@@ -959,21 +959,74 @@ function renderSources(){
 }
 
 function renderKPIs(){
-  // Enrich from /api/cdc/sources/summary
-  document.getElementById('kpi-alerts').textContent = _alerts.length + ' alert'+ (_alerts.length!==1?'s':'');
-  document.getElementById('alert-badge').textContent = _alerts.length;
-  apiGet('/sources/summary', function(s){
-    document.getElementById('kpi-lag').textContent = s.worst_lag_s ? s.worst_lag_s.toFixed(1)+' s' : '—';
-    document.getElementById('kpi-changes').textContent = s.changes_today >= 1e6 ? (s.changes_today/1e6).toFixed(1)+' M' : (s.changes_today||0).toLocaleString();
-    document.getElementById('kpi-changes-hint').textContent = _sources.length+' source'+(_sources.length!==1?'s':'');
-    document.getElementById('kpi-log').textContent = s.min_oplog_h ? s.min_oplog_h.toFixed(1)+' days' : '—';
-    document.getElementById('kpi-log-hint').textContent = s.min_oplog_h ? 'smallest oplog window' : 'No running sources';
+  // ── Alerts count comes from _alerts (already loaded) ──────────────────────
+  var alertCount = _alerts.length;
+  document.getElementById('kpi-alerts').textContent      = alertCount + ' alert'+ (alertCount!==1?'s':'');
+  document.getElementById('alert-badge').textContent     = alertCount;
+  document.getElementById('kpi-alerts-link').textContent = alertCount ? 'open alerts' : 'all clear';
+
+  // ── All other KPIs come from /api/cdc/metrics/dashboard ───────────────────
+  // This endpoint returns per-running-source metrics, the latest log entry,
+  // and total source counts — giving accurate numbers regardless of error state.
+  apiGet('/metrics/dashboard', function(d){
+    // Worst change lag — only meaningful when sources are running
+    var lagEl   = document.getElementById('kpi-lag');
+    var lagHint = document.getElementById('kpi-lag-hint');
+    if(d.worst_lag_s != null && d.running_sources > 0){
+      lagEl.textContent   = d.worst_lag_s.toFixed(1) + ' s';
+      lagHint.textContent = d.running_sources + ' running source' + (d.running_sources!==1?'s':'');
+    } else if(d.running_sources === 0 && d.total_sources > 0){
+      lagEl.textContent   = '—';
+      lagHint.textContent = 'no sources running — ' + d.total_sources + ' in error';
+    } else {
+      lagEl.textContent   = '—';
+      lagHint.textContent = 'no sources yet';
+    }
+
+    // Changes today — always show the real number, even if 0
+    var changesEl   = document.getElementById('kpi-changes');
+    var changesHint = document.getElementById('kpi-changes-hint');
+    var ct = d.changes_today || 0;
+    changesEl.textContent   = ct >= 1e9 ? (ct/1e9).toFixed(1)+' B' : ct >= 1e6 ? (ct/1e6).toFixed(1)+' M' : ct.toLocaleString();
+    changesHint.textContent = (d.total_sources||_sources.length) + ' source' + ((d.total_sources||_sources.length)!==1?'s':'');
+
+    // Source logs — show the latest capture log message; click to open that source
+    var logEl   = document.getElementById('kpi-log');
+    var logHint = document.getElementById('kpi-log-hint');
+    if(d.source_log_latest && d.source_log_latest.message){
+      var lvl = (d.source_log_latest.level||'INFO').toUpperCase();
+      var color = lvl==='ERROR'?'var(--err)': lvl==='WARN'?'var(--warn)': 'var(--ink)';
+      logEl.textContent   = d.source_log_latest.message;
+      logEl.style.color   = color;
+      // Format relative timestamp
+      var ts = d.source_log_latest.created_at || '';
+      var ago = '';
+      if(ts){
+        var diff = Math.round((Date.now() - new Date(ts).getTime()) / 1000);
+        ago = diff < 60 ? diff+'s ago' : diff < 3600 ? Math.round(diff/60)+'m ago' : Math.round(diff/3600)+'h ago';
+      }
+      logHint.textContent = (d.source_log_latest.phase||'')+(ago?' · '+ago:'');
+      logHint.onclick     = d.source_log_latest.pipeline_id
+        ? function(){ showSourceDetail(d.source_log_latest.pipeline_id); }
+        : null;
+      logHint.style.color = logHint.onclick ? 'var(--acc)' : '';
+    } else {
+      logEl.textContent   = '—';
+      logEl.style.color   = '';
+      logHint.textContent = d.running_sources > 0 ? 'no recent log entries' : 'no sources running';
+      logHint.onclick     = null;
+      logHint.style.color = '';
+    }
   }, function(){
-    document.getElementById('kpi-lag').textContent = '—';
-    document.getElementById('kpi-changes').textContent = '0';
-    document.getElementById('kpi-changes-hint').textContent = _sources.length+' source'+(_sources.length!==1?'s':'');
-    document.getElementById('kpi-log').textContent = '—';
-    document.getElementById('kpi-log-hint').textContent = 'No paused sources';
+    // Fallback when /metrics/dashboard is unreachable — show counts from cached _sources
+    var total = _sources.length;
+    var errored = _sources.filter(function(s){ return s.status==='error'||s.status==='Error'||s.status==='Failed'; }).length;
+    document.getElementById('kpi-lag').textContent        = '—';
+    document.getElementById('kpi-lag-hint').textContent   = total ? (total-errored)+' running, '+errored+' failed' : 'no sources';
+    document.getElementById('kpi-changes').textContent    = '—';
+    document.getElementById('kpi-changes-hint').textContent = total+' source'+(total!==1?'s':'');
+    document.getElementById('kpi-log').textContent        = '—';
+    document.getElementById('kpi-log-hint').textContent   = 'metrics API unavailable';
   });
 }
 
