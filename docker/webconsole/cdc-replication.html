@@ -257,6 +257,62 @@ table.t tbody tr:hover td{background:#fafbfc;cursor:pointer}
     <div class="kc"><small>Last checkpoint</small><b>42 s ago</b><span class="kh">every 60 s</span></div>
     <div class="kc"><small>Oplog window</small><b id="src-oplog">—</b><span class="kh">longest safe pause</span></div>
   </div>
+
+  <!-- ── Task Manager panel ── -->
+  <div class="card" style="margin-bottom:18px;padding:0">
+    <div style="display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid var(--line)">
+      <div style="display:flex;align-items:center;gap:10px">
+        <b>Task Managers</b>
+        <span class="chip" id="tm-mode-chip" style="background:#eff1f4;color:var(--mute)">shared pool</span>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px">
+        <button class="btn sm" onclick="loadTMStatus(_curSrcId)">↻ Refresh</button>
+        <button class="btn sm" id="tm-isolate-btn" onclick="toggleTMIsolation()" style="display:none">Isolate TM</button>
+      </div>
+    </div>
+    <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:0;border-bottom:1px solid var(--line)">
+      <div style="padding:12px 16px;border-right:1px solid var(--line2)">
+        <div class="sub" style="font-size:12px;margin-bottom:3px">Task Managers</div>
+        <div style="display:flex;align-items:center;gap:8px">
+          <b style="font-size:20px" id="tm-replicas">—</b>
+          <div style="display:flex;flex-direction:column;gap:3px">
+            <button class="btn sm" id="tm-scale-up"   onclick="scaleTM(+1)" title="Add one Task Manager"    style="padding:1px 7px;font-size:13px;line-height:1.4">＋</button>
+            <button class="btn sm" id="tm-scale-down" onclick="scaleTM(-1)" title="Remove one Task Manager" style="padding:1px 7px;font-size:13px;line-height:1.4">－</button>
+          </div>
+        </div>
+        <div class="sub" style="font-size:11px;margin-top:3px" id="tm-replicas-hint">loading…</div>
+      </div>
+      <div style="padding:12px 16px;border-right:1px solid var(--line2)">
+        <div class="sub" style="font-size:12px;margin-bottom:3px">Slots / TM</div>
+        <div style="display:flex;align-items:center;gap:8px">
+          <b style="font-size:20px" id="tm-slots">—</b>
+          <div style="display:flex;flex-direction:column;gap:3px">
+            <button class="btn sm" id="tm-slots-up"   onclick="scaleTMSlots(+1)" title="Add one slot per TM" style="padding:1px 7px;font-size:13px;line-height:1.4">＋</button>
+            <button class="btn sm" id="tm-slots-down" onclick="scaleTMSlots(-1)" title="Remove one slot per TM" style="padding:1px 7px;font-size:13px;line-height:1.4">－</button>
+          </div>
+        </div>
+        <div class="sub" style="font-size:11px;margin-top:3px">parallel readers per TM</div>
+      </div>
+      <div style="padding:12px 16px;border-right:1px solid var(--line2)">
+        <div class="sub" style="font-size:12px;margin-bottom:3px">Memory / TM</div>
+        <b style="font-size:20px" id="tm-memory">—</b>
+        <div class="sub" style="font-size:11px;margin-top:3px" id="tm-memory-hint">total process size</div>
+      </div>
+      <div style="padding:12px 16px">
+        <div class="sub" style="font-size:12px;margin-bottom:3px">Running jobs</div>
+        <b style="font-size:20px" id="tm-jobs">—</b>
+        <div class="sub" style="font-size:11px;margin-top:3px" id="tm-jobs-hint">on this cluster</div>
+      </div>
+    </div>
+    <!-- TM pods table -->
+    <div style="overflow-x:auto">
+      <table class="t">
+        <thead><tr><th>Pod</th><th>Node</th><th>Status</th><th>Free slots</th><th>CPU</th><th>Memory</th></tr></thead>
+        <tbody id="tm-pods-tbody"><tr><td colspan="6" class="empty">Loading…</td></tr></tbody>
+      </table>
+    </div>
+  </div>
+
   <div style="display:grid;grid-template-columns:280px 1fr;gap:18px">
     <div class="card">
       <div style="padding:12px 16px;border-bottom:1px solid var(--line)"><b>Databases / schemas</b></div>
@@ -959,6 +1015,8 @@ function showSourceDetail(srcId){
     _logLevelFilter = '';
     document.querySelectorAll('#log-level-pills .pill').forEach(function(p,i){ p.classList.toggle('on', i===0); });
     loadCaptureLogs(srcId);
+    // Load Task Manager status for this source
+    loadTMStatus(srcId);
   }, function(){ toast('Could not load source details'); });
 }
 
@@ -1093,6 +1151,155 @@ function setLogLevel(el, phase, level){
   el.classList.add('on');
   loadCaptureLogs(_curSrcId);
 }
+
+// ═══════════════════════════════════════════════════════════
+// TASK MANAGER  — live status + dynamic scale
+// ═══════════════════════════════════════════════════════════
+var _tmState = {};   // cached TM info for the current source
+
+function loadTMStatus(srcId){
+  if(!srcId) return;
+  // Reset display while loading
+  ['tm-replicas','tm-slots','tm-memory','tm-jobs'].forEach(function(id){
+    var el=document.getElementById(id); if(el) el.textContent='—';
+  });
+  document.getElementById('tm-replicas-hint').textContent = 'loading…';
+  document.getElementById('tm-pods-tbody').innerHTML = '<tr><td colspan="6" class="empty">Loading…</td></tr>';
+
+  apiGet('/sources/'+srcId+'/taskmanagers', function(d){
+    _tmState = d || {};
+    _renderTMStatus(d);
+  }, function(){
+    // Fallback: read Flink cluster spec via /api/cdc/flink/cluster
+    apiGet('/flink/cluster', function(d){
+      _tmState = { replicas: d.task_manager_replicas, slots: d.task_slots, memory: d.task_manager_memory, jobs: d.running_jobs, pods: [] };
+      _renderTMStatus(_tmState);
+    }, function(){
+      document.getElementById('tm-replicas-hint').textContent = 'API unavailable';
+      document.getElementById('tm-pods-tbody').innerHTML = '<tr><td colspan="6" class="empty" style="color:var(--warn)">Could not load Task Manager info — check CDC API.</td></tr>';
+    });
+  });
+}
+
+function _renderTMStatus(d){
+  var replicas = d.replicas != null ? d.replicas : '—';
+  var slots    = d.slots    != null ? d.slots    : '—';
+  var memory   = d.memory   || '—';
+  var jobs     = d.jobs     != null ? d.jobs     : '—';
+  var isolated = !!d.isolated;
+  var maxReplicas = d.max_replicas || 16;
+  var minReplicas = d.min_replicas || 1;
+
+  document.getElementById('tm-replicas').textContent = replicas;
+  document.getElementById('tm-slots').textContent    = slots;
+  document.getElementById('tm-memory').textContent   = memory;
+  document.getElementById('tm-jobs').textContent     = jobs;
+
+  // Mode chip: dedicated vs shared
+  var chip = document.getElementById('tm-mode-chip');
+  if(isolated){
+    chip.textContent = 'dedicated'; chip.style.background='var(--acc-bg)'; chip.style.color='var(--acc)';
+  } else {
+    chip.textContent = 'shared pool'; chip.style.background='#eff1f4'; chip.style.color='var(--mute)';
+  }
+
+  // Isolate button: show only when API supports it
+  var isoBtn = document.getElementById('tm-isolate-btn');
+  if(d.isolation_supported){
+    isoBtn.style.display = '';
+    isoBtn.textContent   = isolated ? 'Share TM' : 'Isolate TM';
+  } else {
+    isoBtn.style.display = 'none';
+  }
+
+  // Scale buttons: disable at bounds
+  var scaleUp   = document.getElementById('tm-scale-up');
+  var scaleDown = document.getElementById('tm-scale-down');
+  if(scaleUp)   scaleUp.disabled   = (typeof replicas==='number' && replicas >= maxReplicas);
+  if(scaleDown) scaleDown.disabled = (typeof replicas==='number' && replicas <= minReplicas);
+
+  var slotsUp   = document.getElementById('tm-slots-up');
+  var slotsDown = document.getElementById('tm-slots-down');
+  if(slotsUp)   slotsUp.disabled   = (typeof slots==='number' && slots >= 16);
+  if(slotsDown) slotsDown.disabled = (typeof slots==='number' && slots <= 1);
+
+  document.getElementById('tm-replicas-hint').textContent =
+    (typeof replicas==='number' && typeof slots==='number')
+      ? (replicas * slots) + ' total task slots'
+      : 'scale with ＋ / －';
+
+  // Pods table
+  var pods = d.pods || [];
+  var tbody = document.getElementById('tm-pods-tbody');
+  if(!pods.length){
+    tbody.innerHTML = '<tr><td colspan="6" class="empty">No Task Manager pods reported — Flink may be starting up.</td></tr>';
+    return;
+  }
+  tbody.innerHTML = pods.map(function(p){
+    var stCls = p.status==='Running'?'ok': p.status==='Pending'?'w': 'e';
+    var free  = p.free_slots!=null ? p.free_slots : '—';
+    var cpu   = p.cpu_millicores!=null ? p.cpu_millicores+'m' : '—';
+    var mem   = p.memory_mb!=null ? p.memory_mb+' MB' : '—';
+    return '<tr>'+
+      '<td style="font-family:var(--mono);font-size:12px">'+esc(p.pod_name||p.name||'—')+'</td>'+
+      '<td class="sub">'+esc(p.node||'—')+'</td>'+
+      '<td><span class="chip '+stCls+'">'+esc(p.status||'—')+'</span></td>'+
+      '<td>'+esc(String(free))+'</td>'+
+      '<td class="sub">'+esc(cpu)+'</td>'+
+      '<td class="sub">'+esc(mem)+'</td>'+
+    '</tr>';
+  }).join('');
+}
+
+function scaleTM(delta){
+  if(!_curSrcId) return;
+  var cur = parseInt(document.getElementById('tm-replicas').textContent, 10);
+  if(isNaN(cur)) return;
+  var next = Math.max(1, cur + delta);
+  if(next === cur) return;
+  var btn = delta > 0 ? document.getElementById('tm-scale-up') : document.getElementById('tm-scale-down');
+  if(btn){ btn.disabled=true; btn.textContent = delta>0?'…＋':'…－'; }
+  apiPost('/sources/'+_curSrcId+'/taskmanagers/scale', {replicas: next}, function(){
+    toast('Scaling to '+next+' Task Manager'+(next!==1?'s':'')+'…');
+    _tmState.replicas = next;
+    _renderTMStatus(_tmState);
+    setTimeout(function(){ loadTMStatus(_curSrcId); }, 4000);
+  }, function(e){
+    toast('⚠ Scale failed: '+(e.message||e));
+    if(btn){ btn.disabled=false; btn.textContent = delta>0?'＋':'－'; }
+  });
+}
+
+function scaleTMSlots(delta){
+  if(!_curSrcId) return;
+  var cur = parseInt(document.getElementById('tm-slots').textContent, 10);
+  if(isNaN(cur)) return;
+  var next = Math.max(1, cur + delta);
+  if(next === cur) return;
+  var btn = delta > 0 ? document.getElementById('tm-slots-up') : document.getElementById('tm-slots-down');
+  if(btn){ btn.disabled=true; btn.textContent = delta>0?'…＋':'…－'; }
+  apiPost('/sources/'+_curSrcId+'/taskmanagers/slots', {slots: next}, function(){
+    toast('Updating to '+next+' slot'+(next!==1?'s':'')+' per TM — requires TM restart…');
+    _tmState.slots = next;
+    _renderTMStatus(_tmState);
+    setTimeout(function(){ loadTMStatus(_curSrcId); }, 5000);
+  }, function(e){
+    toast('⚠ Slot update failed: '+(e.message||e));
+    if(btn){ btn.disabled=false; btn.textContent = delta>0?'＋':'－'; }
+  });
+}
+
+function toggleTMIsolation(){
+  if(!_curSrcId) return;
+  var isolated = !!_tmState.isolated;
+  apiPost('/sources/'+_curSrcId+'/taskmanagers/isolation', {isolated: !isolated}, function(){
+    _tmState.isolated = !isolated;
+    _renderTMStatus(_tmState);
+    toast((!isolated ? 'Dedicated' : 'Shared')+' Task Manager set — restarting pipeline…');
+    setTimeout(function(){ loadTMStatus(_curSrcId); }, 5000);
+  }, function(e){ toast('⚠ '+(e.message||e)); });
+}
+
 
 function togglePause(){
   var src = _sources.find(function(s){ return s.id==_curSrcId; });
