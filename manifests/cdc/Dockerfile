@@ -6,8 +6,13 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
+# Install system packages + kubectl (for sql-client.sh submission to Flink JM pod)
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    gcc libpq-dev \
+    gcc libpq-dev curl ca-certificates findutils \
+    && KUBE_VER=$(curl -sL https://dl.k8s.io/release/stable.txt) \
+    && curl -sLo /usr/local/bin/kubectl \
+       "https://dl.k8s.io/release/${KUBE_VER}/bin/linux/amd64/kubectl" \
+    && chmod +x /usr/local/bin/kubectl \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .
