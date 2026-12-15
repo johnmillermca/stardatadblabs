@@ -12,6 +12,23 @@ RUN mkdir -p /tmp/classes/stardata && \
           /tmp/stardata/SchemalessHistory.java && \
     jar cf /tmp/stardata-history.jar -C /tmp/classes .
 
+# ── Download Flink SQL CDC source connectors from Maven Central ───────────────
+# These are the standard SQL-level CDC connectors (3.0.1) for use with
+# Flink SQL / Table API — separate from the pipeline-connector variants above.
+#   flink-sql-connector-postgres-cdc  3.0.1  — PostgreSQL WAL (SQL source)
+#   flink-sql-connector-oracle-cdc    3.0.1  — Oracle LogMiner (SQL source)
+#   flink-sql-connector-mongodb-cdc   3.0.1  — MongoDB change streams (SQL source)
+FROM docker.io/eclipse-temurin:17-jdk AS cdc-downloader
+RUN apt-get update && apt-get install -y --no-install-recommends wget && rm -rf /var/lib/apt/lists/*
+
+ARG MVN=https://repo1.maven.org/maven2/com/ververica
+RUN wget -q -O /tmp/flink-sql-connector-postgres-cdc-3.0.1.jar \
+      "${MVN}/flink-sql-connector-postgres-cdc/3.0.1/flink-sql-connector-postgres-cdc-3.0.1.jar" && \
+    wget -q -O /tmp/flink-sql-connector-oracle-cdc-3.0.1.jar \
+      "${MVN}/flink-sql-connector-oracle-cdc/3.0.1/flink-sql-connector-oracle-cdc-3.0.1.jar" && \
+    wget -q -O /tmp/flink-sql-connector-mongodb-cdc-3.0.1.jar \
+      "${MVN}/flink-sql-connector-mongodb-cdc/3.0.1/flink-sql-connector-mongodb-cdc-3.0.1.jar"
+
 # ─────────────────────────────────────────────────────────────────────────────
 FROM docker.io/apache/flink:1.20.1-java17
 
@@ -37,6 +54,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 #   flink-doris-connector-1.20       26.3.0       — Doris sink (stream load)
 #   ojdbc11                          23.x         — Oracle JDBC driver
 #   stardata-history                 local        — SchemalessHistory fix
+#   flink-sql-connector-postgres-cdc 3.0.1        — PostgreSQL CDC (SQL API)
+#   flink-sql-connector-oracle-cdc   3.0.1        — Oracle CDC (SQL API)
+#   flink-sql-connector-mongodb-cdc  3.0.1        — MongoDB CDC (SQL API)
 
 COPY jars/flink-sql-connector-kafka-3.4.0-1.20.jar          /opt/flink/lib/
 COPY jars/flink-cdc-runtime-3.7.0-1.20.jar                  /opt/flink/lib/
@@ -46,6 +66,10 @@ COPY jars/flink-connector-mongodb-2.0.0-1.20.0.jar          /opt/flink/lib/
 COPY jars/flink-doris-connector-1.20-26.3.0.jar             /opt/flink/lib/
 COPY jars/ojdbc11.jar                                        /opt/flink/lib/
 COPY --from=builder /tmp/stardata-history.jar                /opt/flink/lib/
+# Flink SQL CDC connectors downloaded from Maven Central
+COPY --from=cdc-downloader /tmp/flink-sql-connector-postgres-cdc-3.0.1.jar /opt/flink/lib/
+COPY --from=cdc-downloader /tmp/flink-sql-connector-oracle-cdc-3.0.1.jar   /opt/flink/lib/
+COPY --from=cdc-downloader /tmp/flink-sql-connector-mongodb-cdc-3.0.1.jar  /opt/flink/lib/
 
 # ── mask_text Python UDF archive ─────────────────────────────────────────────
 COPY mask_udf.zip                                            /opt/flink/lib/

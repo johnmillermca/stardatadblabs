@@ -224,7 +224,7 @@ table.t tbody tr:hover td{background:#fafbfc;cursor:pointer}
     </div>
     <div style="overflow-x:auto">
       <table class="t">
-        <thead><tr><th>Source</th><th>Lands in Doris</th><th>State</th><th>Lag</th><th>Changes / s</th><th>Databases</th><th>Collections / tables</th><th>Problems</th></tr></thead>
+        <thead><tr><th>Source</th><th>Lands in Doris</th><th>State</th><th>Lag</th><th>Changes / s</th><th>Collections / tables</th><th>Problems</th></tr></thead>
         <tbody id="sources-tbody"></tbody>
       </table>
     </div>
@@ -813,8 +813,10 @@ function goBackToSource(){ if(_curSrcId){ showSourceDetail(_curSrcId); } else { 
 // SOURCES LIST
 // ═══════════════════════════════════════════════════════════
 function stateChip(s){
-  var cls = s==='Running'?'ok': s==='Failed'?'e': s==='Snapshotting'?'a': s==='Paused'?'': 'w';
-  return '<span class="chip '+cls+'">'+esc(s)+'</span>';
+  // Normalise: the API may return lowercase 'error' — map it to the display state 'Failed'
+  var display = (s==='error'||s==='Error') ? 'Failed' : s;
+  var cls = display==='Running'?'ok': display==='Failed'?'e': display==='Snapshotting'?'a': display==='Paused'?'': 'w';
+  return '<span class="chip '+cls+'">'+esc(display)+'</span>';
 }
 function esc(s){ return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
 
@@ -859,14 +861,16 @@ function loadSources(){
 function renderSources(){
   var q = (document.getElementById('src-q').value||'').toLowerCase();
   var rows = _sources.filter(function(s){
-    var stMatch = _stateFilter==='All states' || s.status===_stateFilter;
+    // Normalise API status 'error' → 'Failed' for filter matching
+    var normStatus = (s.status==='error'||s.status==='Error') ? 'Failed' : s.status;
+    var stMatch = _stateFilter==='All states' || normStatus===_stateFilter;
     var qMatch  = !q || s.name.toLowerCase().includes(q) || (s.source_type||'').toLowerCase().includes(q);
     return stMatch && qMatch;
   });
   document.getElementById('sources-count').textContent = rows.length+' source'+(rows.length!==1?'s':'');
   var tb = document.getElementById('sources-tbody');
   if(!rows.length){
-    tb.innerHTML = '<tr><td colspan="8" class="empty">No sources match. <a href="#" onclick="startAddSource()" style="color:var(--acc)">Add one →</a></td></tr>';
+    tb.innerHTML = '<tr><td colspan="7" class="empty">No sources match. <a href="#" onclick="startAddSource()" style="color:var(--acc)">Add one →</a></td></tr>';
     return;
   }
   tb.innerHTML = rows.map(function(s){
@@ -879,15 +883,19 @@ function renderSources(){
     var dorisDb = m.doris_db || (Object.keys(m).length ? 'ods_'+s.name : '—');
     var lagTxt  = m.lag_ms != null ? (m.lag_ms/1000).toFixed(1)+' s' : '—';
     var cpsTxt  = m.changes_per_sec != null ? m.changes_per_sec.toLocaleString() : '—';
-    var dbTxt   = m.db_count != null ? String(m.db_count) : '—';
-    var collTxt = m.coll_count != null ? String(m.coll_count) : '—';
+    // Label the count column correctly per source type
+    var isMongo  = (s.source_type||'').toLowerCase() === 'mongodb';
+    var collCount = m.coll_count != null ? String(m.coll_count) : '—';
+    var collLabel = isMongo ? 'collection' : 'table';
+    var collTxt   = m.coll_count != null
+      ? collCount + ' ' + collLabel + (m.coll_count !== 1 ? 's' : '')
+      : '—';
     return '<tr onclick="showSourceDetail(\''+esc(s.id)+'\')">' +
       '<td><b>'+esc(s.name)+'</b><div class="sub">'+esc(s.source_type||'')+(conn.host?' · '+esc(conn.host):'')+'</div></td>'+
       '<td><span style="font-family:var(--mono);font-size:12px">'+esc(dorisDb)+'</span></td>'+
       '<td>'+stateChip(s.status||'draft')+'</td>'+
       '<td>'+esc(lagTxt)+'</td>'+
       '<td>'+esc(cpsTxt)+'</td>'+
-      '<td>'+esc(dbTxt)+'</td>'+
       '<td>'+esc(collTxt)+'</td>'+
       '<td>'+prob+'</td>'+
     '</tr>';
@@ -1954,7 +1962,11 @@ var SETT = {
     {label:'Checkpoint every', key:{All:'execution.checkpointing.interval'}, val:'60 s', restart:true, hint:'Lower = less to replay after a failure'},
     {label:'Confirm log position after', key:{MongoDB:'each checkpoint (fixed)',PostgreSQL:'scan.lsn-commit.checkpoints-num-delay',Oracle:'each checkpoint (fixed)'}, val:'1 checkpoint', restart:false, hint:'Lower = less log kept on the source server'},
     {label:'Restart after a failure', key:{All:'restart-strategy'}, val:'Exponential, max 10 min', restart:false, hint:'Then the source fails and an alert opens'},
-    {label:'Daily savepoint', key:{All:'console schedule'}, val:'02:00 UTC · keep 7', restart:false, hint:'For rollback and resume'}
+    {label:'Daily savepoint', key:{All:'console schedule'}, val:'02:00 UTC · keep 7', restart:false, hint:'For rollback and resume'},
+    {label:'Task managers per source', key:{All:'taskmanager.numberOfTaskSlots + replicas'}, val:'1', restart:true, hint:'Each source gets its own TaskManager pod when set to "Separate". Use multiple slots to run many tables in parallel within one TM.'},
+    {label:'Task slots per task manager', key:{All:'taskmanager.numberOfTaskSlots'}, val:'4', restart:true, hint:'Number of parallel table-reader threads inside one TaskManager pod. Raise for sources with many collections.'},
+    {label:'Task manager memory', key:{All:'taskmanager.memory.process.size'}, val:'2 g', restart:true, hint:'Total JVM heap + off-heap per TaskManager pod. Raise when snapshots OOM.'},
+    {label:'Separate task manager per source', key:{All:'cdc_app.separate_task_manager'}, val:'Off', restart:true, hint:'On = each source pipeline runs in its own dedicated TaskManager deployment. Off = all sources share a pool.'}
   ],
   doris:[
     {label:'Flush every', key:{All:'sink.buffer-flush.interval'}, val:'10 s', restart:false, hint:'Lower = fresher data, more Doris loads'},
