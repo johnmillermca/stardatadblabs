@@ -193,12 +193,6 @@ table.t tbody tr:hover td{background:#fafbfc;cursor:pointer}
     <h1 style="font-size:28px;flex:1">Is replication healthy?</h1>
     <button class="btn p" onclick="startAddSource()">+ Add source</button>
   </div>
-  <div style="display:flex;gap:8px;margin-bottom:18px">
-    <div class="search-row" style="max-width:500px;flex:1">
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
-      <input id="src-q" placeholder="Find a source, database, collection or table…" oninput="renderSources()">
-    </div>
-  </div>
   <div class="kpi-g" style="grid-template-columns:repeat(4,1fr);margin-bottom:18px">
     <div class="kc"><small>Needs you</small><b id="kpi-alerts">— alerts</b><span class="kh"><a href="#" onclick="showTab('alerts')" style="color:#d9480f" id="kpi-alerts-link">open alerts</a></span></div>
     <div class="kc"><small>Worst change lag</small><b id="kpi-lag">—</b><span class="kh" id="kpi-lag-hint">running sources</span></div>
@@ -322,7 +316,7 @@ table.t tbody tr:hover td{background:#fafbfc;cursor:pointer}
     <div class="card">
       <div style="display:flex;gap:10px;align-items:center;padding:12px 16px;border-bottom:1px solid var(--line)">
         <b id="src-coll-label" style="white-space:nowrap">—</b>
-        <div class="search-row" style="flex:1"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg><input id="coll-q" placeholder="Find a collection or table" oninput="renderCollections()"></div>
+        <div class="search-row" style="flex:1"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg><input id="coll-q" placeholder="Find a collection, table, or Doris target…" oninput="renderCollections()"></div>
       </div>
       <div class="pr" style="padding:10px 16px;border-bottom:1px solid var(--line2)" id="coll-pills"></div>
       <div style="overflow-x:auto"><table class="t"><thead><tr><th>Collection / table</th><th>Lands in Doris</th><th>State</th><th>Lag</th><th>Changes / s</th><th>Deletes</th><th>History</th><th></th></tr></thead><tbody id="coll-tbody"></tbody></table></div>
@@ -937,11 +931,7 @@ function loadSources(){
 }
 
 function renderSources(){
-  var q = (document.getElementById('src-q').value||'').toLowerCase();
-  var rows = _sources.filter(function(s){
-    var qMatch = !q || s.name.toLowerCase().includes(q) || (s.source_type||'').toLowerCase().includes(q);
-    return qMatch;
-  });
+  var rows = _sources;
   document.getElementById('sources-count').textContent = rows.length+' source'+(rows.length!==1?'s':'');
   var tb = document.getElementById('sources-tbody');
   if(!rows.length){
