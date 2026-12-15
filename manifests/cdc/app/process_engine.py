@@ -194,7 +194,10 @@ async def _submit_sql_via_gateway(sql_script: str, job_label: str) -> str:
                     status = await _gw_get(
                         f"/v1/sessions/{session_handle}/operations/{op_handle}/status"
                     )
-                    code = status.get("status", {}).get("statusCode", "")
+                    # Gateway returns {"status": "RUNNING"} (flat string) or
+                    # {"status": {"statusCode": "RUNNING"}} (nested) depending on version.
+                    raw_status = status.get("status", "")
+                    code = raw_status if isinstance(raw_status, str) else raw_status.get("statusCode", "")
                     if code in ("RUNNING", "FINISHED"):
                         try:
                             result = await _gw_get(
@@ -209,7 +212,7 @@ async def _submit_sql_via_gateway(sql_script: str, job_label: str) -> str:
                             pass
                         break
                     elif code in ("ERROR", "CANCELED", "CLOSED"):
-                        err = status.get("status", {}).get("errorMessage", "unknown")
+                        err = raw_status if isinstance(raw_status, str) else raw_status.get("errorMessage", "unknown")
                         raise RuntimeError(f"SQL Gateway INSERT [{job_label}] failed: {err}")
                 except httpx.HTTPStatusError:
                     break

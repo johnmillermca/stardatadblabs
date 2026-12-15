@@ -286,6 +286,11 @@ async def start_capture(source_id: int, session: AsyncSession = Depends(get_sess
     if existing_job and existing_job.get("state") in ("RUNNING", "CREATED"):
         raise HTTPException(400, f"Capture already running: job {existing_job['jid']}")
 
+    # Clear any stale flink_job_id (e.g. "capture:submitted") before retrying
+    if p.flink_job_id and p.flink_job_id.startswith("capture:"):
+        stale_id = p.flink_job_id[8:]
+        if stale_id in ("submitted", "", "null", "None"):
+            p.flink_job_id = None
     p.status = "starting"
     p.error_msg = None
     session.add(Event(pipeline_id=source_id, kind="capture_start",
