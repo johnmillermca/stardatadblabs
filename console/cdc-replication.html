@@ -242,11 +242,20 @@ table.t tbody tr:hover td{background:#fafbfc;cursor:pointer}
     <button class="btn">⋯</button>
   </div>
   <div class="kpi-g" style="grid-template-columns:repeat(5,1fr);margin-bottom:18px">
-    <div class="kc"><small>Change lag</small><b id="src-lag">—</b><span class="kh">alert over 5 min</span></div>
-    <div class="kc"><small>Changes / s</small><b id="src-cps">—</b><span class="kh" id="src-today">—</span></div>
-    <div class="kc"><small>Collections</small><b id="src-colls">—</b><span class="kh">streaming</span></div>
-    <div class="kc"><small>Last checkpoint</small><b>42 s ago</b><span class="kh">every 60 s</span></div>
-    <div class="kc"><small>Oplog window</small><b id="src-oplog">—</b><span class="kh">longest safe pause</span></div>
+    <div class="kc"><small>Min change lag</small><b id="src-lag">—</b><span class="kh" id="src-lag-hint">across all tables</span></div>
+    <div class="kc">
+      <small id="src-cps-label">Changes / s</small>
+      <b id="src-cps">—</b>
+      <div style="display:flex;gap:3px;margin-top:4px" id="src-rate-pills">
+        <span class="pill on" style="font-size:11px;padding:1px 6px" onclick="setSrcRateUnit('s',this)">/s</span>
+        <span class="pill"    style="font-size:11px;padding:1px 6px" onclick="setSrcRateUnit('min',this)">/min</span>
+        <span class="pill"    style="font-size:11px;padding:1px 6px" onclick="setSrcRateUnit('hr',this)">/hr</span>
+        <span class="pill"    style="font-size:11px;padding:1px 6px" onclick="setSrcRateUnit('day',this)">/day</span>
+      </div>
+    </div>
+    <div class="kc"><small id="src-colls-label">Tables</small><b id="src-colls">—</b><span class="kh">streaming</span></div>
+    <div class="kc"><small>Last checkpoint</small><b id="src-chk">—</b><span class="kh" id="src-chk-hint">from Flink</span></div>
+    <div class="kc" id="src-oplog-card"><small>Oplog window</small><b id="src-oplog">—</b><span class="kh">longest safe pause</span></div>
   </div>
 
   <!-- ── Task Manager panel ── -->
@@ -1048,18 +1057,41 @@ function showSourceDetail(srcId){
     var conn = _allConns.find(function(c){ return c.id===src.connection_id; }) || {};
     document.getElementById('src-title').innerHTML = esc(src.name)+' '+stateChip(src.status||'draft');
     document.getElementById('src-sub').textContent = (src.source_type||'')+(conn.host?' · '+conn.host+':'+conn.port:'');
-    // Enrich metrics from /api/cdc/metrics/{id}
+
+    // ── Source-type-aware labels ──────────────────────────────────────────────
+    var isMongo  = (src.source_type||'').toLowerCase() === 'mongodb';
+    var isOracle = (src.source_type||'').toLowerCase() === 'oracle';
+    var collLabelEl = document.getElementById('src-colls-label');
+    if(collLabelEl) collLabelEl.textContent = isMongo ? 'Collections' : 'Tables';
+    // Oplog window is only meaningful for MongoDB; hide it for Oracle/PostgreSQL
+    var oplogCard = document.getElementById('src-oplog-card');
+    if(oplogCard) oplogCard.style.display = isMongo ? '' : 'none';
+
+    // ── Checkpoint + oplog from /metrics/{id} ────────────────────────────────
     apiGet('/metrics/'+srcId, function(m){
-      document.getElementById('src-lag').textContent   = m.lag_ms!=null ? (m.lag_ms/1000).toFixed(1)+' s' : '—';
-      document.getElementById('src-cps').textContent   = m.changes_per_sec!=null ? m.changes_per_sec.toLocaleString() : '—';
-      document.getElementById('src-colls').textContent = '—';
+      // Checkpoint: show age since last Flink checkpoint
+      var chkEl   = document.getElementById('src-chk');
+      var chkHint = document.getElementById('src-chk-hint');
+      if(m.checkpoint_age_s != null){
+        var cs = m.checkpoint_age_s;
+        chkEl.textContent   = cs < 60 ? cs+'s ago' : cs < 3600 ? Math.round(cs/60)+'m ago' : Math.round(cs/3600)+'h ago';
+        chkHint.textContent = 'every '+Math.round(cs)+'s interval';
+      } else {
+        chkEl.textContent   = '—';
+        chkHint.textContent = 'no checkpoint yet';
+      }
+      // Oplog window (MongoDB only)
       document.getElementById('src-oplog').textContent = m.oplog_hours!=null ? m.oplog_hours.toFixed(0)+' h' : '—';
     }, function(){
-      document.getElementById('src-lag').textContent   = '—';
-      document.getElementById('src-cps').textContent   = '—';
-      document.getElementById('src-colls').textContent = '—';
+      var chkEl = document.getElementById('src-chk');
+      if(chkEl){ chkEl.textContent='—'; document.getElementById('src-chk-hint').textContent='unavailable'; }
       document.getElementById('src-oplog').textContent = '—';
     });
+
+    // ── Min lag + sum changes from per-table collections ──────────────────────
+    // These are computed from the same /collections call that populates the table,
+    // so we hook into _loadCollectionsForSource via a callback instead of a 2nd call.
+    _srcDetailSrcType = src.source_type||'';
     document.getElementById('btn-pause').textContent = src.status==='paused'?'Resume':'Pause';
     document.getElementById('btn-pause').className   = 'btn '+(src.status==='paused'?'p':'d');
     document.getElementById('src-coll-label').textContent = (conn.database||'source')+' → Doris';
@@ -1077,10 +1109,65 @@ function showSourceDetail(srcId){
   }, function(){ toast('Could not load source details'); });
 }
 
-var _srcColls = [];
+var _srcColls      = [];
+var _srcDetailSrcType = '';   // source_type of the currently open source detail
+var _srcRateUnit   = 's';     // per-source detail rate unit: 's' | 'min' | 'hr' | 'day'
+
+function setSrcRateUnit(unit, el){
+  _srcRateUnit = unit;
+  document.querySelectorAll('#src-rate-pills .pill').forEach(function(p){ p.classList.remove('on'); });
+  el.classList.add('on');
+  var label = {'s':'Changes / s','min':'Changes / min','hr':'Changes / hr','day':'Changes / day'}[unit];
+  var lbl = document.getElementById('src-cps-label');
+  if(lbl) lbl.textContent = label;
+  _renderSrcDetailKPIs();
+}
+
+function _renderSrcDetailKPIs(){
+  // Recompute min-lag and sum-cps from the already-loaded _srcColls array.
+  var lags    = _srcColls.map(function(c){ return c.lag_ms; }).filter(function(v){ return v!=null; });
+  var cpsVals = _srcColls.map(function(c){ return c.changes_per_sec||0; });
+  var minLag  = lags.length ? Math.min.apply(null, lags) : null;
+  var sumCps  = _srcColls.length ? cpsVals.reduce(function(a,b){return a+b;},0) : null;
+  var isMongo = _srcDetailSrcType.toLowerCase() === 'mongodb';
+
+  // Min lag
+  var lagEl   = document.getElementById('src-lag');
+  var lagHint = document.getElementById('src-lag-hint');
+  if(lagEl){
+    lagEl.textContent   = minLag != null ? (minLag/1000).toFixed(1)+' s' : '—';
+    lagHint.textContent = lags.length ? 'min across '+_srcColls.length+' '+(isMongo?'collection':'table')+(lags.length!==1?'s':'') : 'no metrics yet';
+  }
+
+  // Changes rate (converted from cps)
+  var cpsEl = document.getElementById('src-cps');
+  if(cpsEl){
+    if(sumCps == null){ cpsEl.textContent = '—'; }
+    else {
+      var mult = {'s':1,'min':60,'hr':3600,'day':86400}[_srcRateUnit];
+      var val  = sumCps * mult;
+      cpsEl.textContent = val >= 1e6 ? (val/1e6).toFixed(1)+' M'
+                        : val >= 1e3 ? (val/1e3).toFixed(1)+' k'
+                        : val >= 10  ? Math.round(val).toLocaleString()
+                        : val.toFixed(2);
+    }
+  }
+
+  // Table / collection count
+  var collEl = document.getElementById('src-colls');
+  if(collEl) collEl.textContent = _srcColls.length ? String(_srcColls.length) : '—';
+}
+
 function _loadCollectionsForSource(srcId){
-  apiGet('/collections?pipeline_id='+srcId, function(list){ _srcColls = list; renderCollections(); },
-    function(){ _srcColls = []; renderCollections(); });
+  apiGet('/collections?pipeline_id='+srcId, function(list){
+    _srcColls = list;
+    renderCollections();
+    _renderSrcDetailKPIs();      // update min-lag, sum-cps, table count
+  }, function(){
+    _srcColls = [];
+    renderCollections();
+    _renderSrcDetailKPIs();
+  });
 }
 
 function renderDbList(src, conn){
