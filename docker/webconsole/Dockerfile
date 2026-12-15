@@ -17,8 +17,9 @@ COPY console/etl-sqlmesh.html /usr/share/nginx/html/etl-sqlmesh.html
 COPY console/index.html       /usr/share/nginx/html/index.html
 
 # These pages do not have a console/ counterpart; kept here.
-COPY docker/webconsole/console.html   /usr/share/nginx/html/console.html
-COPY docker/webconsole/stardata.html  /usr/share/nginx/html/stardata.html
+COPY docker/webconsole/console.html          /usr/share/nginx/html/console.html
+COPY docker/webconsole/stardata.html         /usr/share/nginx/html/stardata.html
+COPY docker/webconsole/cdc-replication.html  /usr/share/nginx/html/cdc-replication.html
 
 EXPOSE 80
 
