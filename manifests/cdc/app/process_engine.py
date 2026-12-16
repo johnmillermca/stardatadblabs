@@ -380,12 +380,11 @@ def build_oracle_capture_sql(pipeline: Pipeline, conn: Connection,
         lines += [
             f"-- ── CAPTURE {schema}.{tbl} ─────────────────────────────────────",
             f"CREATE TABLE `{src_id}` (",
+            # oracle-cdc 3.0.1 supports ONLY: database_name, schema_name, table_name, op_ts
             f"  `__db`     STRING METADATA FROM 'database_name' VIRTUAL,",
             f"  `__schema` STRING METADATA FROM 'schema_name'   VIRTUAL,",
             f"  `__table`  STRING METADATA FROM 'table_name'    VIRTUAL,",
-            f"  `__op`     STRING METADATA FROM 'op_type'       VIRTUAL,",
             f"  `__ts`     TIMESTAMP(3) METADATA FROM 'op_ts'   VIRTUAL,",
-            f"  `__scn`    BIGINT METADATA FROM 'scn'           VIRTUAL,",
             f"  `__data`   STRING",
             f") WITH (",
             f"  'connector'                            = 'oracle-cdc',",
@@ -410,16 +409,14 @@ def build_oracle_capture_sql(pipeline: Pipeline, conn: Connection,
             f"  `__db`     STRING,",
             f"  `__schema` STRING,",
             f"  `__table`  STRING,",
-            f"  `__op`     STRING,",
             f"  `__ts`     TIMESTAMP(3),",
-            f"  `__scn`    BIGINT,",
             f"  `__data`   STRING",
             f") WITH (",
         ] + _file_sink_with(stage_path) + [
             f");",
             "",
             f"INSERT INTO `{sink_id}`",
-            f"  SELECT `__db`,`__schema`,`__table`,`__op`,`__ts`,`__scn`,`__data`",
+            f"  SELECT `__db`,`__schema`,`__table`,`__ts`,`__data`",
             f"  FROM `{src_id}`;",
             "",
         ]
@@ -452,12 +449,11 @@ def build_postgres_capture_sql(pipeline: Pipeline, conn: Connection,
         lines += [
             f"-- ── CAPTURE {schema}.{tbl} ─────────────────────────────────────",
             f"CREATE TABLE `{src_id}` (",
+            # postgres-cdc 3.0.1 supports ONLY: database_name, schema_name, table_name, op_ts
             f"  `__db`     STRING METADATA FROM 'database_name' VIRTUAL,",
             f"  `__schema` STRING METADATA FROM 'schema_name'   VIRTUAL,",
             f"  `__table`  STRING METADATA FROM 'table_name'    VIRTUAL,",
-            f"  `__op`     STRING METADATA FROM 'op_type'       VIRTUAL,",
-            f"  `__ts`     TIMESTAMP(3) METADATA FROM 'op_ts_ms' VIRTUAL,",
-            f"  `__lsn`    BIGINT METADATA FROM 'pos'           VIRTUAL,",
+            f"  `__ts`     TIMESTAMP(3) METADATA FROM 'op_ts'   VIRTUAL,",
             f"  `__data`   STRING",
             f") WITH (",
             f"  'connector'                   = 'postgres-cdc',",
@@ -479,16 +475,14 @@ def build_postgres_capture_sql(pipeline: Pipeline, conn: Connection,
             f"  `__db`     STRING,",
             f"  `__schema` STRING,",
             f"  `__table`  STRING,",
-            f"  `__op`     STRING,",
             f"  `__ts`     TIMESTAMP(3),",
-            f"  `__lsn`    BIGINT,",
             f"  `__data`   STRING",
             f") WITH (",
         ] + _file_sink_with(stage_path) + [
             f");",
             "",
             f"INSERT INTO `{sink_id}`",
-            f"  SELECT `__db`,`__schema`,`__table`,`__op`,`__ts`,`__lsn`,`__data`",
+            f"  SELECT `__db`,`__schema`,`__table`,`__ts`,`__data`",
             f"  FROM `{src_id}`;",
             "",
         ]
@@ -522,7 +516,8 @@ def build_mongodb_capture_sql(pipeline: Pipeline, conn: Connection,
             f"-- ── CAPTURE {db}.{col} ─────────────────────────────────────",
             f"CREATE TABLE `{src_id}` (",
             f"  `_id`    STRING,",
-            f"  `__op`   STRING METADATA FROM 'op_type'  VIRTUAL,",
+            # mongodb-cdc 3.0.1 supports: op_type, op_ts (confirmed valid)
+            f"  `__op`   STRING METADATA FROM 'op_type' VIRTUAL,",
             f"  `__ts`   TIMESTAMP(3) METADATA FROM 'op_ts' VIRTUAL,",
             f"  `__data` STRING",
             f") WITH (",
@@ -609,20 +604,21 @@ def build_apply_sql(
         doris_db   = t.doris_db  or _doris_db(stype, t.source_database)
         doris_tbl  = t.doris_table or raw_col.lower().replace("public.", "").replace(".", "_")
 
-        # Stage path based on source type
+        # Stage path and schema based on source type.
+        # Oracle and PostgreSQL staging: __db, __schema, __table, __ts, __data
+        #   (op_type not supported by oracle-cdc/postgres-cdc 3.0.1 connectors)
+        # MongoDB staging: _id, __op, __ts, __data  (op_type IS supported)
         if stype == "oracle":
             stage_path = _staging_path("oracle", t.source_database, raw_col)
             src_id     = f"src_stage_oracle_{t.source_database}_{raw_col}".lower()
-            apply_suf  = f"_{apply_label}" if apply_label else ""
             src_ddl = [
                 "  `__db`     STRING,",
                 "  `__schema` STRING,",
                 "  `__table`  STRING,",
-                "  `__op`     STRING,",
                 "  `__ts`     TIMESTAMP(3),",
-                "  `__scn`    BIGINT,",
                 "  `__data`   STRING",
             ]
+            insert_sel = "`__ts`, `__data`"
         elif stype == "postgresql":
             stage_path = _staging_path("postgresql", t.source_database, raw_col.replace(".", "_"))
             src_id     = f"src_stage_pg_{t.source_database}_{raw_col}".lower().replace(".", "_")
@@ -630,12 +626,11 @@ def build_apply_sql(
                 "  `__db`     STRING,",
                 "  `__schema` STRING,",
                 "  `__table`  STRING,",
-                "  `__op`     STRING,",
                 "  `__ts`     TIMESTAMP(3),",
-                "  `__lsn`    BIGINT,",
                 "  `__data`   STRING",
             ]
-        else:  # mongodb
+            insert_sel = "`__ts`, `__data`"
+        else:  # mongodb — has __op metadata
             stage_path = _staging_path("mongodb", t.source_database, raw_col)
             src_id     = f"src_stage_mongo_{t.source_database}_{raw_col}".lower()
             src_ddl = [
@@ -644,6 +639,7 @@ def build_apply_sql(
                 "  `__ts`   TIMESTAMP(3),",
                 "  `__data` STRING",
             ]
+            insert_sel = "`__ts`, `__data`"
 
         apply_suf = f"_{apply_label}" if apply_label else ""
         sink_id = f"sink_doris_{doris_db}_{doris_tbl}{apply_suf}".lower()
@@ -657,7 +653,6 @@ def build_apply_sql(
             f");",
             "",
             f"CREATE TABLE `{sink_id}` (",
-            f"  `__op`         TINYINT,",
             f"  `__source_ts`  TIMESTAMP(3),",
             f"  `__data`       STRING",
             f") WITH (",
@@ -674,14 +669,7 @@ def build_apply_sql(
             f");",
             "",
             f"INSERT INTO `{sink_id}`",
-            f"  SELECT",
-            f"    CASE `__op`",
-            f"      WHEN 'INSERT' THEN CAST(0 AS TINYINT)",
-            f"      WHEN 'UPDATE' THEN CAST(1 AS TINYINT)",
-            f"      WHEN 'DELETE' THEN CAST(2 AS TINYINT)",
-            f"      ELSE CAST(0 AS TINYINT) END,",
-            f"    `__ts`,",
-            f"    `__data`",
+            f"  SELECT {insert_sel}",
             f"  FROM `{src_id}`;",
             "",
         ]
