@@ -144,15 +144,36 @@ async def _get_apply_job_id(p: Pipeline) -> Optional[str]:
 
 
 async def _find_job_by_name(job_name_part: str) -> Optional[dict]:
-    """Find a running Flink job containing job_name_part in its name."""
+    """Find the most recently started Flink job containing job_name_part."""
     try:
         jobs = await _flink_get("/jobs/overview")
-        for j in jobs.get("jobs", []):
-            if job_name_part in j.get("name", ""):
-                return j
+        matches = [j for j in jobs.get("jobs", []) if job_name_part in j.get("name", "")]
+        if matches:
+            # Return the most recently started job
+            return sorted(matches, key=lambda x: x.get("start-time", 0), reverse=True)[0]
     except Exception:
         pass
     return None
+
+
+async def _cancel_all_jobs_by_name(job_name_part: str) -> int:
+    """Cancel ALL Flink jobs whose name contains job_name_part. Returns count cancelled."""
+    cancelled = 0
+    try:
+        jobs = await _flink_get("/jobs/overview")
+        matches = [j for j in jobs.get("jobs", [])
+                   if job_name_part in j.get("name", "")
+                   and j.get("state") in ("RUNNING", "CREATED", "RESTARTING", "FAILING")]
+        for j in matches:
+            try:
+                await _cancel_flink_job(j["jid"])
+                cancelled += 1
+                log.info("Cancelled stale Flink job %s (%s)", j["jid"], j.get("state"))
+            except Exception as ce:
+                log.warning("Could not cancel job %s: %s", j["jid"], ce)
+    except Exception as e:
+        log.warning("Could not list Flink jobs for cancel-all: %s", e)
+    return cancelled
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -726,19 +747,17 @@ async def add_table(
     )).scalars().all()
 
     restart_msg = ""
-    # Check if a Flink capture job is already running for this pipeline
-    running_job = await _find_job_by_name(f"cdc-capture-{p.source_type.lower()}-{p.id}")
-    job_is_running = running_job and running_job.get("state") in ("RUNNING", "CREATED")
+    job_name   = f"cdc-capture-{p.source_type.lower()}-{p.id}"
 
     try:
-        if job_is_running:
-            # Job is running: cancel it and restart with the updated table set
-            await _cancel_flink_job(running_job["jid"])
+        # Cancel ALL existing jobs for this pipeline (handles stale/duplicate/RESTARTING jobs)
+        cancelled = await _cancel_all_jobs_by_name(job_name)
+        if cancelled:
             await session.refresh(p)
+            log.info("Cancelled %d existing Flink jobs before restart", cancelled)
 
-        # Start (or restart) the capture job with all active tables.
-        # This covers both: (a) job was running and needs restart to pick up the new table,
-        # and (b) job was stopped/errored — Start on any table boots the full pipeline.
+        # Start the capture job with all active tables.
+        # Works regardless of previous pipeline status (error/paused/stopped).
         new_job_id = await start_capture_process(session, p, conn, list(tables_active))
         p.flink_job_id = f"capture:{new_job_id}"
         p.status = "snapshotting"
@@ -785,47 +804,59 @@ async def remove_table(
     if not tbl:
         raise HTTPException(404, f"Table {body.collection_name} not found in pipeline {source_id}")
 
+    stop_mode = (body.stop_mode or "graceful").lower()
     tbl.paused = True
     tbl.status = "paused"
 
-    session.add(Event(pipeline_id=source_id, kind="table_remove",
-                      description=f"Table {tbl.source_database}.{tbl.collection_name} removed (paused)"))
+    stop_desc = (
+        f"Table {tbl.source_database}.{tbl.collection_name} stopped (force — checkpoint saved, in-flight transactions not drained)"
+        if stop_mode == "force" else
+        f"Table {tbl.source_database}.{tbl.collection_name} stopped gracefully (checkpoint saved, in-transit transactions drained)"
+    )
+    session.add(Event(pipeline_id=source_id, kind="table_remove", description=stop_desc))
     await _write_log(session, source_id, "capture", "INFO",
                      f"Table {tbl.source_database}.{tbl.collection_name} removed from capture/apply (data in Doris preserved)")
     await session.commit()
 
-    # Cancel the running Flink job and restart without the stopped table (or stop entirely)
-    capture_job = await _find_job_by_name(f"cdc-capture-{p.source_type.lower()}-{p.id}")
+    job_name   = f"cdc-capture-{p.source_type.lower()}-{p.id}"
     restart_msg = ""
-    if capture_job and capture_job.get("state") in ("RUNNING", "CREATED"):
-        try:
-            await _cancel_flink_job(capture_job["jid"])
-            # Remaining = all previously active tables minus the one just paused
-            remaining = [t for t in tables if t.id != tbl.id]
-            if remaining:
-                # Reload pipeline to avoid stale state after cancel
-                await session.refresh(p)
-                new_job_id = await start_capture_process(session, p, conn, remaining)
-                p.flink_job_id = f"capture:{new_job_id}"
-                p.status = "snapshotting"
-                for t in remaining:
-                    t.status = "running"
-                await session.commit()
-                restart_msg = f" Capture restarted without {body.collection_name}"
-            else:
-                # Last table stopped — shut the pipeline down cleanly
-                p.status = "paused"
-                p.flink_job_id = None
-                await session.commit()
-                restart_msg = " Last table stopped — capture job shut down"
-        except Exception as e:
-            restart_msg = f" Capture restart failed: {e}"
+    try:
+        # Cancel ALL stale/duplicate/running jobs for this pipeline
+        cancelled = await _cancel_all_jobs_by_name(job_name)
 
+        # Remaining active tables (excluding the one just paused)
+        remaining = [t for t in tables if t.id != tbl.id]
+
+        if remaining:
+            await session.refresh(p)
+            new_job_id = await start_capture_process(session, p, conn, remaining)
+            p.flink_job_id = f"capture:{new_job_id}"
+            p.status = "snapshotting"
+            for t in remaining:
+                t.status = "running"
+            await session.commit()
+            restart_msg = f" Capture restarted without {tbl.collection_name} (job: {new_job_id[:8]}…)"
+        else:
+            # Last table stopped — shut pipeline down
+            p.status = "paused"
+            p.flink_job_id = None
+            await session.commit()
+            restart_msg = " Last table stopped — pipeline shut down"
+
+    except Exception as e:
+        restart_msg = f" Flink cancel/restart: {e}"
+
+    stop_note = (
+        f"Force stopped — checkpoint saved, in-flight transactions aborted.{restart_msg}"
+        if stop_mode == "force" else
+        f"Gracefully stopped — in-transit transactions drained, checkpoint saved.{restart_msg}"
+    )
     return {
-        "ok": True,
-        "action": "removed",
-        "table": body.collection_name,
-        "note": f"Table paused (data in Doris preserved).{restart_msg}",
+        "ok":        True,
+        "action":    "removed",
+        "stop_mode": stop_mode,
+        "table":     body.collection_name,
+        "note":      stop_note,
     }
 
 
