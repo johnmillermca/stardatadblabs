@@ -23,7 +23,7 @@ metadata:
   namespace: cdc
 spec:
   # Same custom image as the ETL cluster — all CDC connectors already in /opt/flink/lib/
-  image: 192.168.1.50:30500/apache/flink:1.20.1-java17-cdc-v20261216-034216
+  image: 192.168.1.50:30500/apache/flink:1.20.1-java17-cdc-v20261216-035515
   imagePullPolicy: IfNotPresent
 
   flinkVersion: v1_20
@@ -107,7 +107,7 @@ spec:
           # so cdc-api can reach it via the cdc-flink-rest Service on port 9091.
           # Changing the command IS a pod-recreation trigger for the Operator.
           - name: flink-rest-probe
-            image: 192.168.1.50:30500/apache/flink:1.20.1-java17-cdc-v20261216-034216
+            image: 192.168.1.50:30500/apache/flink:1.20.1-java17-cdc-v20261216-035515
             imagePullPolicy: IfNotPresent
             command:
               - /bin/bash

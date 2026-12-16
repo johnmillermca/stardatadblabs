@@ -42,34 +42,37 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # ── CDC + Kafka + Doris connectors ───────────────────────────────────────────
-# All JARs go into /opt/flink/lib so they are on the classpath for both
-# JobManager, TaskManagers, and the SQL Gateway sidecar.
+# All JARs go into /opt/flink/lib.
+#
+# IMPORTANT: We use flink-sql-connector-*-cdc-3.0.1 (SQL Table API connectors).
+# The pipeline connectors (3.7.0) register the SAME 'oracle-cdc'/'postgres-cdc'
+# DynamicTableFactory identifiers → class-path conflict → "Multiple factories" error.
+# DO NOT put both on the classpath.  Only the SQL connectors go into /opt/flink/lib.
+# The runtime JAR is kept because it contains shared Debezium utilities.
 #
 # Connectors bundled:
 #   flink-sql-connector-kafka        3.4.0-1.20   — Kafka source/sink
-#   flink-cdc-runtime                3.7.0-1.20   — Flink CDC core runtime
-#   flink-cdc-pipeline-connector-oracle  3.7.0-1.20 — Oracle logminer CDC
-#   flink-cdc-pipeline-connector-postgres 3.7.0-1.20 — Postgres WAL CDC
-#   flink-connector-mongodb          2.0.0-1.20.0 — MongoDB source
+#   flink-cdc-runtime                3.7.0-1.20   — Flink CDC core runtime (shared utils)
+#   flink-connector-mongodb          2.0.0-1.20.0 — MongoDB base connector
 #   flink-doris-connector-1.20       26.3.0       — Doris sink (stream load)
 #   ojdbc11                          23.x         — Oracle JDBC driver
 #   stardata-history                 local        — SchemalessHistory fix
-#   flink-sql-connector-postgres-cdc 3.0.1        — PostgreSQL CDC (SQL API)
-#   flink-sql-connector-oracle-cdc   3.0.1        — Oracle CDC (SQL API)
-#   flink-sql-connector-mongodb-cdc  3.0.1        — MongoDB CDC (SQL API)
+#   flink-sql-connector-postgres-cdc 3.0.1        — PostgreSQL CDC (SQL Table API)
+#   flink-sql-connector-oracle-cdc   3.0.1        — Oracle CDC   (SQL Table API)
+#   flink-sql-connector-mongodb-cdc  3.0.1        — MongoDB CDC  (SQL Table API)
+# NOT included (conflict with sql-connectors above):
+#   flink-cdc-pipeline-connector-oracle-3.7.0-1.20.jar
+#   flink-cdc-pipeline-connector-postgres-3.7.0-1.20.jar
 
 COPY jars/flink-sql-connector-kafka-3.4.0-1.20.jar          /opt/flink/lib/
 COPY jars/flink-cdc-runtime-3.7.0-1.20.jar                  /opt/flink/lib/
-COPY jars/flink-cdc-pipeline-connector-oracle-3.7.0-1.20.jar /opt/flink/lib/
-COPY jars/flink-cdc-pipeline-connector-postgres-3.7.0-1.20.jar /opt/flink/lib/
 COPY jars/flink-connector-mongodb-2.0.0-1.20.0.jar          /opt/flink/lib/
 COPY jars/flink-doris-connector-1.20-26.3.0.jar             /opt/flink/lib/
 COPY jars/ojdbc11.jar                                        /opt/flink/lib/
 COPY --from=builder /tmp/stardata-history.jar                /opt/flink/lib/
-# Flink SQL CDC connectors — copied from local jars/ (pre-downloaded from Maven Central)
-COPY jars/flink-sql-connector-postgres-cdc-3.0.1.jar /opt/flink/lib/
-COPY jars/flink-sql-connector-oracle-cdc-3.0.1.jar   /opt/flink/lib/
-COPY jars/flink-sql-connector-mongodb-cdc-3.0.1.jar  /opt/flink/lib/
+COPY jars/flink-sql-connector-postgres-cdc-3.0.1.jar        /opt/flink/lib/
+COPY jars/flink-sql-connector-oracle-cdc-3.0.1.jar          /opt/flink/lib/
+COPY jars/flink-sql-connector-mongodb-cdc-3.0.1.jar         /opt/flink/lib/
 
 # ── mask_text Python UDF archive ─────────────────────────────────────────────
 COPY mask_udf.zip                                            /opt/flink/lib/
