@@ -289,29 +289,6 @@ class PipelineSetting(Base):
     value:       Mapped[str] = mapped_column(Text, nullable=False)
 
 
-class PipelineLog(Base):
-    """
-    Structured CDC pipeline log — written by the monitor and job controller.
-
-    phase:  capture  — log reader (Oracle LogMiner / PostgreSQL WAL / MongoDB oplog)
-            routing  — Flink topology / routing decisions
-            apply    — Doris sink (stream load)
-    """
-    __tablename__ = "pipeline_log"
-    id:          Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    pipeline_id: Mapped[int] = mapped_column(ForeignKey("pipeline.id"), nullable=False)
-    phase:       Mapped[str] = mapped_column(String(20), nullable=False)   # capture|routing|apply
-    level:       Mapped[str] = mapped_column(String(10), default="INFO")   # INFO|WARN|ERROR
-    message:     Mapped[str] = mapped_column(Text, nullable=False)
-    # Oracle-specific: which redo/archive log is being read
-    redo_log_name:    Mapped[Optional[str]] = mapped_column(String(255))
-    redo_log_seq:     Mapped[Optional[int]] = mapped_column(Integer)
-    redo_log_scn_low: Mapped[Optional[int]] = mapped_column(BigInteger)
-    redo_log_scn_high:Mapped[Optional[int]] = mapped_column(BigInteger)
-    # Flink job details
-    flink_job_id:     Mapped[Optional[str]] = mapped_column(String(64))
-    flink_checkpoint: Mapped[Optional[int]] = mapped_column(BigInteger)
-    # Routing / apply details
-    table_name:       Mapped[Optional[str]] = mapped_column(String(255))
-    rows_applied:     Mapped[Optional[int]] = mapped_column(BigInteger)
-    created_at:  Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+# PipelineLog removed — CDC logs are now stored as OS files on the PVC.
+# Location: /staging/logs/pipeline-{id}.log  (cdc-staging PVC, worker8.local)
+# The /api/cdc/logs/{id} endpoint tails the last 1000 lines from that file.
