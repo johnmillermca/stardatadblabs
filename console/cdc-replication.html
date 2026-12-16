@@ -1274,9 +1274,23 @@ function goBackToSource(){ if(_curSrcId){ showSourceDetail(_curSrcId); } else { 
 // SOURCES LIST
 // ═══════════════════════════════════════════════════════════
 function stateChip(s){
-  // Normalise: the API may return lowercase 'error' — map it to the display state 'Failed'
-  var display = (s==='error'||s==='Error') ? 'Failed' : s;
-  var cls = display==='Running'?'ok': display==='Failed'?'e': display==='Snapshotting'?'a': display==='Paused'?'': 'w';
+  var sl = (s||'').toLowerCase();
+  var display = {
+    'running':      'Running',
+    'snapshotting': 'Snapshotting',
+    'pending':      'Pending',
+    'stopped':      'Stopped',
+    'paused':       'Stopped',
+    'error':        'Failed',
+    'failed':       'Failed',
+  }[sl] || (s ? (s.charAt(0).toUpperCase()+s.slice(1)) : 'Pending');
+  var cls = {
+    'Running':      'ok',
+    'Snapshotting': 'a',
+    'Pending':      'p',
+    'Stopped':      'w',
+    'Failed':       'e',
+  }[display] || '';
   return '<span class="chip '+cls+'">'+esc(display)+'</span>';
 }
 function esc(s){ return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
@@ -1593,12 +1607,10 @@ function renderCollections(){
   // Determine which process type is running (from live status) for per-table state
   var captureUp = _procStatus.capture_running;
   tb.innerHTML = rows.map(function(c){
-    var rawSt = c.status || 'pending';
-    // Map DB status to real state: if capture isn't running, nothing is truly Running
-    var displaySt = rawSt;
-    if((rawSt === 'running' || rawSt === 'Running') && !captureUp){
-      displaySt = 'stopped';
-    }
+    var rawSt = (c.status || 'pending').toLowerCase();
+    // Show the actual DB status directly.
+    // 'paused' maps to Stopped for user-facing display.
+    var displaySt = rawSt === 'paused' ? 'stopped' : rawSt;
     var stDisplay = displaySt.charAt(0).toUpperCase() + displaySt.slice(1);
     var lagTxt = c.lag_ms != null ? (c.lag_ms/1000).toFixed(1)+' s' : '—';
     var cpsTxt = c.changes_per_sec != null ? c.changes_per_sec.toLocaleString() : '—';
@@ -2362,12 +2374,19 @@ function execTableStart(){
   }
 
   apiPost('/process/'+_curSrcId+'/tables/add', body, function(r){
-    statusEl.innerHTML = '<span style="color:var(--ok)">✓ '+(r.note||'Table started successfully')+'</span>';
+    var note = r.note || 'Table started';
+    statusEl.innerHTML = '<span style="color:var(--ok)">✓ '+esc(note)+'</span>';
     toast('Table started ✓');
+    // Show any Flink-level error in the modal so the user knows if the job failed to boot
+    if(note.indexOf('capture start failed') !== -1 || note.indexOf('failed') !== -1){
+      statusEl.innerHTML += '<div style="color:var(--err);margin-top:6px;font-size:12px">⚠ Flink job start failed — table is registered but not yet streaming. Check Flink logs.</div>';
+    }
+    // Close modal then refresh both table list and pipeline process status
     setTimeout(function(){
       closeModal('tbl-start-modal');
       _loadCollectionsForSource(_curSrcId);
-    }, 1000);
+      loadProcStatus(_curSrcId);
+    }, 1200);
   }, function(e){
     statusEl.innerHTML = '<span style="color:var(--err)">⚠ '+(e.message||String(e))+'</span>';
     if(btn){ btn.disabled=false; btn.textContent='Start'; }
