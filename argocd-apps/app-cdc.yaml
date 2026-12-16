@@ -88,6 +88,14 @@ spec:
       kind: FlinkDeployment
       jqPathExpressions:
         - .status
+        # ── Dynamic scaling fields ────────────────────────────────────────────
+        # These three fields are patched live by the CDC API (Task Manager
+        # scaling endpoints).  Ignoring them here means ArgoCD will never
+        # revert a scale-up/scale-down back to the git baseline — changes
+        # from the UI are permanent until explicitly changed back in git.
+        - .spec.taskManager.replicas
+        - .spec.taskManager.resource.memory
+        - '.spec.flinkConfiguration["taskmanager.numberOfTaskSlots"]'
     # Operator-created ephemeral PVCs for TaskManagers
     - group: ""
       kind: PersistentVolumeClaim
