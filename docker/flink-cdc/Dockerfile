@@ -66,10 +66,10 @@ COPY jars/flink-connector-mongodb-2.0.0-1.20.0.jar          /opt/flink/lib/
 COPY jars/flink-doris-connector-1.20-26.3.0.jar             /opt/flink/lib/
 COPY jars/ojdbc11.jar                                        /opt/flink/lib/
 COPY --from=builder /tmp/stardata-history.jar                /opt/flink/lib/
-# Flink SQL CDC connectors downloaded from Maven Central
-COPY --from=cdc-downloader /tmp/flink-sql-connector-postgres-cdc-3.0.1.jar /opt/flink/lib/
-COPY --from=cdc-downloader /tmp/flink-sql-connector-oracle-cdc-3.0.1.jar   /opt/flink/lib/
-COPY --from=cdc-downloader /tmp/flink-sql-connector-mongodb-cdc-3.0.1.jar  /opt/flink/lib/
+# Flink SQL CDC connectors — copied from local jars/ (pre-downloaded from Maven Central)
+COPY jars/flink-sql-connector-postgres-cdc-3.0.1.jar /opt/flink/lib/
+COPY jars/flink-sql-connector-oracle-cdc-3.0.1.jar   /opt/flink/lib/
+COPY jars/flink-sql-connector-mongodb-cdc-3.0.1.jar  /opt/flink/lib/
 
 # ── mask_text Python UDF archive ─────────────────────────────────────────────
 COPY mask_udf.zip                                            /opt/flink/lib/
