@@ -46,7 +46,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_session
 from app.models import Connection, Event, Pipeline, PipelineLog, PipelineTable, Run
 from app.process_engine import (
-    _doris_db, _get_settings, _staging_path, _write_log,
+    _doris_db, _get_settings, _write_log,
     build_oracle_capture_sql, build_postgres_capture_sql, build_mongodb_capture_sql,
     build_apply_sql, ensure_doris_table, start_capture_process, start_apply_process,
     _flink_get, _flink_post, _cancel_flink_job,
@@ -308,13 +308,13 @@ async def start_capture(source_id: int, session: AsyncSession = Depends(get_sess
             t.status = "running"
 
         session.add(Event(pipeline_id=source_id, kind="capture_start",
-                          description=f"CAPTURE job {job_id} running — writing to {STAGING_BASE}/{p.source_type.lower()}"))
+                          description=f"CAPTURE job {job_id} running — streaming direct to Doris"))
         await session.commit()
 
         return {
             "ok": True,
             "capture_job_id": job_id,
-            "staging_path": f"{STAGING_BASE}/{p.source_type.lower()}/{tables[0].source_database.lower()}",
+            "mode": "direct_to_doris",
             "tables": [t.collection_name for t in tables],
             "status": p.status,
         }
@@ -878,20 +878,21 @@ async def preview_data(
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Staging overview
+# Staging overview  (kept for API compat — now returns Doris row counts)
 # ─────────────────────────────────────────────────────────────────────────────
 
 @router.get("/staging")
 async def staging_overview(session: AsyncSession = Depends(get_session)):
-    """
-    Overview of all staging directories on worker8.
-    Shows file counts and total bytes per source type and database.
-    """
+    """Architecture is now direct CDC → Doris. Returns Doris row counts instead."""
+    pipelines = (await session.execute(select(Pipeline))).scalars().all()
     result = {}
-    for stype in ("oracle", "postgresql", "mongodb"):
-        base = f"{STAGING_BASE}/{stype}"
-        result[stype] = await _dir_stats(base)
-    return {"staging_base": STAGING_BASE, "sources": result}
+    for p in pipelines:
+        tables = (await session.execute(
+            select(PipelineTable).where(PipelineTable.pipeline_id == p.id,
+                                        PipelineTable.paused == False)
+        )).scalars().all()
+        result[p.name] = await _get_doris_row_counts(p, tables)
+    return {"mode": "direct_cdc_to_doris", "doris_counts": result}
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -899,42 +900,8 @@ async def staging_overview(session: AsyncSession = Depends(get_session)):
 # ─────────────────────────────────────────────────────────────────────────────
 
 async def _staging_stats(source_type: str, tables: list[PipelineTable]) -> dict:
-    """Count staged files and total bytes per table."""
-    result = {}
-    for t in tables:
-        path = _staging_path(source_type, t.source_database, t.collection_name)
-        result[t.collection_name] = await _dir_stats(path)
-    return result
-
-
-async def _dir_stats(path: str) -> dict:
-    """Return file count and total bytes for a directory."""
-    try:
-        import asyncio
-        proc = await asyncio.create_subprocess_exec(
-            "find", path, "-type", "f", "-name", "*.json",
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-        )
-        out, _ = await asyncio.wait_for(proc.communicate(), timeout=5)
-        files = [f for f in out.decode().strip().split("\n") if f]
-        file_count = len(files)
-
-        total_bytes = 0
-        if files:
-            proc2 = await asyncio.create_subprocess_exec(
-                "du", "-sb", path,
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-            )
-            out2, _ = await asyncio.wait_for(proc2.communicate(), timeout=5)
-            if out2:
-                try:
-                    total_bytes = int(out2.decode().split()[0])
-                except (ValueError, IndexError):
-                    pass
-
-        return {"path": path, "file_count": file_count, "total_bytes": total_bytes}
-    except Exception as e:
-        return {"path": path, "file_count": 0, "total_bytes": 0, "error": str(e)}
+    """Staging is no longer used (direct CDC → Doris). Returns empty dict."""
+    return {"mode": "direct_cdc_to_doris", "note": "No staging files — data streams directly to Doris"}
 
 
 async def _get_job_summary(job_id: Optional[str], vertex_type: str) -> dict:

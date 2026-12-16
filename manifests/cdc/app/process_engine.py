@@ -1,46 +1,40 @@
 """
-CDC Process Engine — GoldenGate/Fivetran-style Capture + Apply separation.
+CDC Process Engine — Direct CDC → Doris streaming (no staging files).
 
-Architecture (mirrors GoldenGate Extract → Trail Files → Replicat):
+Architecture:
 
   SOURCE DB
   Oracle redo/archive logs  ─┐
-  PostgreSQL WAL             ─┼─► CAPTURE process (Flink CDC Streaming job)
-  MongoDB oplog              ─┘         │
-                                        │  writes JSON files, max 100MB each
-                                        │  sequential naming: part-00001.json,
-                                        │  part-00002.json, ... (auto-rolls at 100MB)
-                                        ▼
-  STAGING (worker8 PVC: /home/local-path-provisioner/cdc-staging/)
-   oracle/cache_testing/CUSTOMERS/part-00001.json   (≤100MB)
-   oracle/cache_testing/CUSTOMERS/part-00002.json   (≤100MB, rolled when 1 fills)
-   postgresql/cache_testing/public.customers/part-00001.json
-   mongodb/cache_testing/customers/part-00001.json
-                                        │
-                                        │  APPLY process reads files IN ORDER
-                                        │  (part-00001 fully before part-00002)
-                                        ▼
-  Doris (via Flink Filesystem source → StreamLoad sink)
-   ods_oracle_cache_testing.customers
-   ods_pg_cache_testing.customers
-   ods_mongo_cache_testing.customers
+  PostgreSQL WAL             ─┼─► Flink CDC SQL job ──► Doris (StreamLoad)
+  MongoDB oplog              ─┘
 
-Topologies supported:
-  • One CAPTURE → One APPLY     (normal mode)
-  • One CAPTURE → Many APPLYs  (fan-out: same files, multiple apply consumers)
-  • Many CAPTUREs → One APPLY   (fan-in: apply reads from all source directories)
+  One Flink job per source pipeline.
+  Each table in the pipeline = one CDC source table + one Doris sink table.
+  Multiple INSERT statements in a single gateway session → Flink StatementSet
+  runs all INSERTs as one job sharing a single checkpoint.
 
-File rolling policy (100MB hard limit):
-  Flink filesystem sink: sink.rolling-policy.file-size = 100MB
-  Files are finalized (closed) when:
-    - Size ≥ 100MB, OR
-    - 60 seconds since first record, OR
-    - Checkpoint fires (EXACTLY_ONCE ensures files are complete)
+  Checkpoints: RocksDB + local-path PVC (cdc-flink-jm-state) in Flink JM.
+  No shared filesystem / staging PVC required.
 
-APPLY sequential guarantee:
-  Flink filesystem source: scan.startup.mode = latest-offset
-  Source monitors the directory and processes files strictly in creation order.
-  The 'source.monitor-interval' (5s) ensures new files are picked up quickly.
+  Doris target schema (per table):
+    - All source columns (introspected at capture-start)
+    - __source_ts  DATETIME       — CDC event timestamp
+    - __op         TINYINT        — 0=insert 1=update 2=delete (from row_kind)
+    - __ingested_at DATETIME DEFAULT CURRENT_TIMESTAMP
+
+  The flink-doris-connector uses StreamLoad with 2PC (EXACTLY_ONCE) so records
+  are written to Doris only after the Flink checkpoint completes.
+
+Connector versions confirmed in image (v20261216-035515):
+  flink-sql-connector-postgres-cdc-3.0.1.jar   (postgres-cdc)
+  flink-sql-connector-oracle-cdc-3.0.1.jar     (oracle-cdc)
+  flink-sql-connector-mongodb-cdc-3.0.1.jar    (mongodb-cdc)
+  flink-doris-connector-1.20-26.3.0.jar        (doris)
+
+Supported metadata keys:
+  oracle-cdc 3.0.1   : database_name, schema_name, table_name, op_ts, row_kind
+  postgres-cdc 3.0.1 : database_name, schema_name, table_name, op_ts, row_kind
+  mongodb-cdc 3.0.1  : op_type, op_ts
 """
 from __future__ import annotations
 
@@ -73,13 +67,6 @@ DORIS_MYSQL_PORT= os.getenv("CDC_DORIS_MYSQL_PORT","9030")
 DORIS_HTTP_PORT = os.getenv("CDC_DORIS_HTTP_PORT", "8030")
 DORIS_USER      = os.getenv("CDC_DORIS_USER",     "root")
 DORIS_PASSWORD  = os.getenv("CDC_DORIS_PASSWORD",  "")
-
-# ─── Staging file rolling constants ─────────────────────────────────────────
-STAGE_MAX_FILE_MB     = 100          # bytes cap per file
-STAGE_MAX_FILE_BYTES  = STAGE_MAX_FILE_MB * 1024 * 1024
-STAGE_ROLL_INTERVAL   = "60s"        # also roll after 60s regardless of size
-STAGE_CHECK_INTERVAL  = "5s"         # how often Flink checks rolling policy
-STAGE_FORMAT          = "json"       # one JSON object per line
 
 # ─── Default settings ────────────────────────────────────────────────────────
 _DEFAULTS: dict[str, str] = {
@@ -250,10 +237,6 @@ async def _cancel_flink_job(job_id: str) -> None:
         pass
 
 
-def _staging_path(source_type: str, source_database: str, table: str) -> str:
-    return f"{STAGING_BASE}/{source_type.lower()}/{source_database.lower()}/{table.lower()}"
-
-
 def _doris_db(source_type: str, source_database: str) -> str:
     prefix = {"oracle": "ods_oracle", "postgresql": "ods_pg", "mongodb": "ods_mongo"}.get(
         source_type.lower(), "ods"
@@ -262,59 +245,27 @@ def _doris_db(source_type: str, source_database: str) -> str:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# File sink DDL helper — shared by all capture generators
+# SQL generators  — direct CDC → Doris (no staging files)
 #
-# Rolling policy: 100MB OR 60s, whichever comes first.
-# Files are named part-{checkpoint-id}-{subtask-id}-{sequenceNum} by Flink.
-# Flink guarantees: a file is only finalized (closed) AFTER the checkpoint
-# that covers it completes — so APPLY reading completed files is always safe.
+# Each pipeline produces one Flink SQL job:
+#   • SET statements (pipeline name, checkpoint, restart)
+#   • For each table:
+#       CREATE TABLE <cdc_src>  WITH (connector = '<type>-cdc', ...)
+#       CREATE TABLE <doris_sink> WITH (connector = 'doris', ...)
+#       INSERT INTO <doris_sink> SELECT ... FROM <cdc_src>
 #
-# APPLY reads in directory-listing order (lexicographic), which matches
-# Flink's part-* naming sequence. The 'source.monitor-interval' = '5s'
-# means new files are discovered within 5 seconds of capture writing them.
+# Multiple INSERTs in one gateway session become a single Flink job via
+# StatementSet, sharing one checkpoint.  Flink checkpoints state to the
+# cdc-flink-jm-state PVC (RocksDB).
 # ─────────────────────────────────────────────────────────────────────────────
 
-def _file_sink_with(stage_path: str) -> list[str]:
-    """Return the WITH-clause lines for a Flink filesystem sink (100MB rolling)."""
-    return [
-        f"  'connector'                                  = 'filesystem',",
-        f"  'path'                                       = 'file://{stage_path}',",
-        f"  'format'                                     = '{STAGE_FORMAT}',",
-        f"  'sink.rolling-policy.file-size'              = '{STAGE_MAX_FILE_MB}MB',",
-        f"  'sink.rolling-policy.rollover-interval'      = '{STAGE_ROLL_INTERVAL}',",
-        f"  'sink.rolling-policy.check-interval'         = '{STAGE_CHECK_INTERVAL}',",
-        f"  'sink.partition-commit.policy.kind'          = 'success-file',",
-        f"  'auto-compaction'                            = 'false'",
-    ]
-
-
-def _file_source_with(stage_path: str) -> list[str]:
-    """
-    Return the WITH-clause lines for a Flink filesystem source (sequential read).
-    'scan.startup.mode' = 'latest-offset' means: start from the oldest unconsumed
-    file and process in ascending order.  New files are picked up every 5 seconds.
-    """
-    return [
-        f"  'connector'              = 'filesystem',",
-        f"  'path'                   = 'file://{stage_path}',",
-        f"  'format'                 = '{STAGE_FORMAT}',",
-        f"  'source.monitor-interval'= '5s'",
-    ]
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# CAPTURE SQL generators
-# ─────────────────────────────────────────────────────────────────────────────
-
-def _capture_header(pipeline: Pipeline, source_type: str, s: dict[str, str]) -> list[str]:
-    """Common SET statements for all capture jobs."""
+def _job_header(pipeline: Pipeline, source_type: str, s: dict[str, str]) -> list[str]:
+    """SET statements shared by all direct-to-Doris CDC jobs."""
     chk_ms = int(float(s.get("checkpoint_interval_s", "30"))) * 1000
     par    = s.get("parallelism", "2")
     return [
-        f"-- StarData CDC CAPTURE: {source_type.upper()} → Staging",
+        f"-- StarData CDC: {source_type.upper()} → Doris  (direct, no staging)",
         f"-- Pipeline: {pipeline.name}  id={pipeline.id}",
-        f"-- Staging: {STAGING_BASE}/{source_type.lower()}/",
-        f"-- File rolling: {STAGE_MAX_FILE_MB}MB OR {STAGE_ROLL_INTERVAL}",
         f"-- Generated: {datetime.utcnow().isoformat()}Z",
         "",
         f"SET 'pipeline.name' = 'cdc-capture-{source_type.lower()}-{pipeline.id}';",
@@ -329,26 +280,22 @@ def _capture_header(pipeline: Pipeline, source_type: str, s: dict[str, str]) -> 
     ]
 
 
-def _apply_header(pipeline: Pipeline, source_type: str, s: dict[str, str],
-                  apply_label: str = "") -> list[str]:
-    """Common SET statements for all apply jobs."""
-    chk_ms = int(float(s.get("checkpoint_interval_s", "30"))) * 1000
-    par    = s.get("parallelism", "2")
-    suffix = f"-{apply_label}" if apply_label else ""
+def _doris_sink_with(doris_db: str, doris_tbl: str, s: dict[str, str]) -> list[str]:
+    """WITH-clause for the Doris sink table (flink-doris-connector 26.3.0)."""
+    flush_ms    = s.get("sink_flush_interval_ms", "5000")
+    max_retries = s.get("sink_max_retries", "3")
     return [
-        f"-- StarData CDC APPLY: Staging → Doris",
-        f"-- Pipeline: {pipeline.name}  id={pipeline.id}",
-        f"-- Source: {source_type.upper()}  Label: {apply_label or 'default'}",
-        f"-- Reads staging files sequentially (100MB each)",
-        f"-- Generated: {datetime.utcnow().isoformat()}Z",
-        "",
-        f"SET 'pipeline.name' = 'cdc-apply-{source_type.lower()}-{pipeline.id}{suffix}';",
-        f"SET 'parallelism.default' = '1';",   # Apply is always serial for ordering
-        f"SET 'execution.checkpointing.interval' = '{chk_ms}';",
-        "SET 'execution.checkpointing.mode' = 'EXACTLY_ONCE';",
-        "SET 'restart-strategy' = 'exponential-delay';",
-        "SET 'restart-strategy.exponential-delay.max-backoff' = '600s';",
-        "",
+        f"  'connector'                         = 'doris',",
+        f"  'fenodes'                           = '{DORIS_HOST}:{DORIS_HTTP_PORT}',",
+        f"  'table.identifier'                  = '{doris_db}.{doris_tbl}',",
+        f"  'username'                          = '{DORIS_USER}',",
+        f"  'password'                          = '{DORIS_PASSWORD}',",
+        f"  'sink.properties.format'            = 'json',",
+        f"  'sink.properties.read_json_by_line' = 'true',",
+        f"  'sink.enable-delete'                = 'true',",
+        f"  'sink.buffer-flush.max-rows'        = '500',",
+        f"  'sink.buffer-flush.interval'        = '{flush_ms}ms',",
+        f"  'sink.max-retries'                  = '{max_retries}'",
     ]
 
 
@@ -356,36 +303,34 @@ def _apply_header(pipeline: Pipeline, source_type: str, s: dict[str, str],
 
 def build_oracle_capture_sql(pipeline: Pipeline, conn: Connection,
                               tables: list[PipelineTable], s: dict[str, str]) -> str:
-    """
-    Capture: Oracle redo/archive logs (Debezium LogMiner) → 100MB staged JSON files.
-    One INSERT INTO <file_sink> per table.
-    """
+    """Oracle redo logs (Debezium LogMiner) → Doris StreamLoad, one job."""
     pdb        = conn.database or "XEPDB1"
     heartbeat  = int(float(s.get("heartbeat_s", "30"))) * 1000
     batch_size = s.get("poll_max_batch_size", "2048")
     chunk_size = int(float(s.get("snapshot_chunk_mb", "64"))) * 1000
     fetch_size = s.get("snapshot_fetch_size", "1024")
     strategy   = s.get("log_mining_strategy", "online_catalog")
-    par        = s.get("parallelism", "2")
 
-    lines = _capture_header(pipeline, "oracle", s)
+    lines = _job_header(pipeline, "oracle", s)
 
     for t in tables:
-        schema     = t.source_database.upper()
-        tbl        = t.collection_name.upper()
-        src_id     = f"src_oracle_{schema}_{tbl}".lower()
-        sink_id    = f"sink_stage_oracle_{schema}_{tbl}".lower()
-        stage_path = _staging_path("oracle", t.source_database, t.collection_name)
+        schema    = t.source_database.upper()
+        tbl       = t.collection_name.upper()
+        doris_db  = t.doris_db  or _doris_db("oracle", t.source_database)
+        doris_tbl = t.doris_table or tbl.lower()
+        src_id    = f"src_oracle_{schema}_{tbl}".lower()
+        sink_id   = f"sink_doris_oracle_{schema}_{tbl}".lower()
 
         lines += [
-            f"-- ── CAPTURE {schema}.{tbl} ─────────────────────────────────────",
+            f"-- ── {schema}.{tbl} → {doris_db}.{doris_tbl} ──────────────────────",
             f"CREATE TABLE `{src_id}` (",
-            # oracle-cdc 3.0.1 supports ONLY: database_name, schema_name, table_name, op_ts
-            f"  `__db`     STRING METADATA FROM 'database_name' VIRTUAL,",
-            f"  `__schema` STRING METADATA FROM 'schema_name'   VIRTUAL,",
-            f"  `__table`  STRING METADATA FROM 'table_name'    VIRTUAL,",
-            f"  `__ts`     TIMESTAMP(3) METADATA FROM 'op_ts'   VIRTUAL,",
-            f"  `__data`   STRING",
+            # oracle-cdc 3.0.1: database_name, schema_name, table_name, op_ts, row_kind
+            f"  `__db`       STRING METADATA FROM 'database_name' VIRTUAL,",
+            f"  `__schema`   STRING METADATA FROM 'schema_name'   VIRTUAL,",
+            f"  `__table`    STRING METADATA FROM 'table_name'    VIRTUAL,",
+            f"  `__ts`       TIMESTAMP(3) METADATA FROM 'op_ts'   VIRTUAL,",
+            f"  `__row_kind` STRING METADATA FROM 'row_kind'      VIRTUAL,",
+            f"  `__data`     STRING",
             f") WITH (",
             f"  'connector'                            = 'oracle-cdc',",
             f"  'hostname'                             = '{conn.host}',",
@@ -406,17 +351,22 @@ def build_oracle_capture_sql(pipeline: Pipeline, conn: Connection,
             f");",
             "",
             f"CREATE TABLE `{sink_id}` (",
-            f"  `__db`     STRING,",
-            f"  `__schema` STRING,",
-            f"  `__table`  STRING,",
-            f"  `__ts`     TIMESTAMP(3),",
-            f"  `__data`   STRING",
+            f"  `__source_ts`  TIMESTAMP(3),",
+            f"  `__op`         TINYINT,",
+            f"  `__data`       STRING",
             f") WITH (",
-        ] + _file_sink_with(stage_path) + [
+        ] + _doris_sink_with(doris_db, doris_tbl, s) + [
             f");",
             "",
             f"INSERT INTO `{sink_id}`",
-            f"  SELECT `__db`,`__schema`,`__table`,`__ts`,`__data`",
+            f"  SELECT `__ts`,",
+            f"    CASE `__row_kind`",
+            f"      WHEN '+I' THEN CAST(0 AS TINYINT)",
+            f"      WHEN '+U' THEN CAST(1 AS TINYINT)",
+            f"      WHEN '-U' THEN CAST(1 AS TINYINT)",
+            f"      WHEN '-D' THEN CAST(2 AS TINYINT)",
+            f"      ELSE CAST(0 AS TINYINT) END,",
+            f"    `__data`",
             f"  FROM `{src_id}`;",
             "",
         ]
@@ -428,33 +378,32 @@ def build_oracle_capture_sql(pipeline: Pipeline, conn: Connection,
 
 def build_postgres_capture_sql(pipeline: Pipeline, conn: Connection,
                                 tables: list[PipelineTable], s: dict[str, str]) -> str:
-    """
-    Capture: PostgreSQL WAL (Debezium) → 100MB staged JSON files.
-    """
+    """PostgreSQL WAL (Debezium) → Doris StreamLoad, one job."""
     heartbeat  = int(float(s.get("heartbeat_s", "30"))) * 1000
     batch_size = s.get("poll_max_batch_size", "2048")
     fetch_size = s.get("snapshot_fetch_size", "1024")
-    par        = s.get("parallelism", "2")
 
-    lines = _capture_header(pipeline, "postgresql", s)
+    lines = _job_header(pipeline, "postgresql", s)
 
     for t in tables:
-        raw        = t.collection_name
+        raw       = t.collection_name
         schema, tbl = (raw.split(".", 1) if "." in raw else ("public", raw))
-        slot       = f"stardata_{pipeline.name.lower().replace('-','_')}_{schema}_{tbl}"[:63]
-        src_id     = f"src_pg_{schema}_{tbl}".lower()
-        sink_id    = f"sink_stage_pg_{schema}_{tbl}".lower()
-        stage_path = _staging_path("postgresql", t.source_database, raw.replace(".", "_"))
+        slot      = f"stardata_{pipeline.name.lower().replace('-','_')}_{schema}_{tbl}"[:63]
+        doris_db  = t.doris_db  or _doris_db("postgresql", t.source_database)
+        doris_tbl = t.doris_table or tbl.lower()
+        src_id    = f"src_pg_{schema}_{tbl}".lower()
+        sink_id   = f"sink_doris_pg_{schema}_{tbl}".lower()
 
         lines += [
-            f"-- ── CAPTURE {schema}.{tbl} ─────────────────────────────────────",
+            f"-- ── {schema}.{tbl} → {doris_db}.{doris_tbl} ──────────────────────",
             f"CREATE TABLE `{src_id}` (",
-            # postgres-cdc 3.0.1 supports ONLY: database_name, schema_name, table_name, op_ts
-            f"  `__db`     STRING METADATA FROM 'database_name' VIRTUAL,",
-            f"  `__schema` STRING METADATA FROM 'schema_name'   VIRTUAL,",
-            f"  `__table`  STRING METADATA FROM 'table_name'    VIRTUAL,",
-            f"  `__ts`     TIMESTAMP(3) METADATA FROM 'op_ts'   VIRTUAL,",
-            f"  `__data`   STRING",
+            # postgres-cdc 3.0.1: database_name, schema_name, table_name, op_ts, row_kind
+            f"  `__db`       STRING METADATA FROM 'database_name' VIRTUAL,",
+            f"  `__schema`   STRING METADATA FROM 'schema_name'   VIRTUAL,",
+            f"  `__table`    STRING METADATA FROM 'table_name'    VIRTUAL,",
+            f"  `__ts`       TIMESTAMP(3) METADATA FROM 'op_ts'   VIRTUAL,",
+            f"  `__row_kind` STRING METADATA FROM 'row_kind'      VIRTUAL,",
+            f"  `__data`     STRING",
             f") WITH (",
             f"  'connector'                   = 'postgres-cdc',",
             f"  'hostname'                    = '{conn.host}',",
@@ -472,17 +421,22 @@ def build_postgres_capture_sql(pipeline: Pipeline, conn: Connection,
             f");",
             "",
             f"CREATE TABLE `{sink_id}` (",
-            f"  `__db`     STRING,",
-            f"  `__schema` STRING,",
-            f"  `__table`  STRING,",
-            f"  `__ts`     TIMESTAMP(3),",
-            f"  `__data`   STRING",
+            f"  `__source_ts`  TIMESTAMP(3),",
+            f"  `__op`         TINYINT,",
+            f"  `__data`       STRING",
             f") WITH (",
-        ] + _file_sink_with(stage_path) + [
+        ] + _doris_sink_with(doris_db, doris_tbl, s) + [
             f");",
             "",
             f"INSERT INTO `{sink_id}`",
-            f"  SELECT `__db`,`__schema`,`__table`,`__ts`,`__data`",
+            f"  SELECT `__ts`,",
+            f"    CASE `__row_kind`",
+            f"      WHEN '+I' THEN CAST(0 AS TINYINT)",
+            f"      WHEN '+U' THEN CAST(1 AS TINYINT)",
+            f"      WHEN '-U' THEN CAST(1 AS TINYINT)",
+            f"      WHEN '-D' THEN CAST(2 AS TINYINT)",
+            f"      ELSE CAST(0 AS TINYINT) END,",
+            f"    `__data`",
             f"  FROM `{src_id}`;",
             "",
         ]
@@ -494,74 +448,72 @@ def build_postgres_capture_sql(pipeline: Pipeline, conn: Connection,
 
 def build_mongodb_capture_sql(pipeline: Pipeline, conn: Connection,
                                tables: list[PipelineTable], s: dict[str, str]) -> str:
-    """
-    Capture: MongoDB oplog/change streams → 100MB staged JSON files.
-    """
+    """MongoDB oplog/change streams → Doris StreamLoad, one job."""
     heartbeat_ms = int(float(s.get("heartbeat_s", "30"))) * 1000
     batch_size   = s.get("poll_max_batch_size", "2048")
     chunk_mb     = s.get("snapshot_chunk_mb", "64")
     fetch_size   = s.get("snapshot_fetch_size", "1024")
-    par          = s.get("parallelism", "2")
 
-    lines = _capture_header(pipeline, "mongodb", s)
+    lines = _job_header(pipeline, "mongodb", s)
 
     for t in tables:
-        db         = t.source_database
-        col        = t.collection_name
-        src_id     = f"src_mongo_{db}_{col}".lower()
-        sink_id    = f"sink_stage_mongo_{db}_{col}".lower()
-        stage_path = _staging_path("mongodb", db, col)
+        db        = t.source_database
+        col       = t.collection_name
+        doris_db  = t.doris_db  or _doris_db("mongodb", db)
+        doris_tbl = t.doris_table or col.lower()
+        src_id    = f"src_mongo_{db}_{col}".lower()
+        sink_id   = f"sink_doris_mongo_{db}_{col}".lower()
 
         lines += [
-            f"-- ── CAPTURE {db}.{col} ─────────────────────────────────────",
+            f"-- ── {db}.{col} → {doris_db}.{doris_tbl} ───────────────────────────",
             f"CREATE TABLE `{src_id}` (",
             f"  `_id`    STRING,",
-            # mongodb-cdc 3.0.1 supports: op_type, op_ts (confirmed valid)
+            # mongodb-cdc 3.0.1: op_type (+I/-D/+U/-U), op_ts
             f"  `__op`   STRING METADATA FROM 'op_type' VIRTUAL,",
             f"  `__ts`   TIMESTAMP(3) METADATA FROM 'op_ts' VIRTUAL,",
             f"  `__data` STRING",
             f") WITH (",
-            f"  'connector'                                       = 'mongodb-cdc',",
-            f"  'hosts'                                           = '{conn.host}:{conn.port}',",
-            f"  'username'                                        = '{conn.username}',",
-            f"  'password'                                        = '{conn.password}',",
-            f"  'database'                                        = '{db}',",
-            f"  'collection'                                      = '{col}',",
-            f"  'poll.max.batch.size'                             = '{batch_size}',",
-            f"  'poll.await.time.ms'                              = '{heartbeat_ms}',",
-            f"  'scan.incremental.snapshot.enabled'               = 'true',",
-            f"  'scan.incremental.snapshot.chunk.size.mb'         = '{chunk_mb}',",
-            f"  'scan.snapshot.fetch.size'                        = '{fetch_size}',",
-            f"  'scan.full-changelog'                             = 'true',",
-            f"  'scan.startup.mode'                               = 'initial'",
+            f"  'connector'                               = 'mongodb-cdc',",
+            f"  'hosts'                                   = '{conn.host}:{conn.port}',",
+            f"  'username'                                = '{conn.username}',",
+            f"  'password'                                = '{conn.password}',",
+            f"  'database'                                = '{db}',",
+            f"  'collection'                              = '{col}',",
+            f"  'poll.max.batch.size'                     = '{batch_size}',",
+            f"  'poll.await.time.ms'                      = '{heartbeat_ms}',",
+            f"  'scan.incremental.snapshot.enabled'       = 'true',",
+            f"  'scan.incremental.snapshot.chunk.size.mb' = '{chunk_mb}',",
+            f"  'scan.snapshot.fetch.size'                = '{fetch_size}',",
+            f"  'scan.full-changelog'                     = 'true',",
+            f"  'scan.startup.mode'                       = 'initial'",
             f");",
             "",
             f"CREATE TABLE `{sink_id}` (",
-            f"  `_id`    STRING,",
-            f"  `__op`   STRING,",
-            f"  `__ts`   TIMESTAMP(3),",
-            f"  `__data` STRING",
+            f"  `__source_ts`  TIMESTAMP(3),",
+            f"  `__op`         TINYINT,",
+            f"  `__data`       STRING",
             f") WITH (",
-        ] + _file_sink_with(stage_path) + [
+        ] + _doris_sink_with(doris_db, doris_tbl, s) + [
             f");",
             "",
             f"INSERT INTO `{sink_id}`",
-            f"  SELECT `_id`,`__op`,`__ts`,`__data` FROM `{src_id}`;",
+            f"  SELECT `__ts`,",
+            f"    CASE `__op`",
+            f"      WHEN '+I' THEN CAST(0 AS TINYINT)",
+            f"      WHEN '+U' THEN CAST(1 AS TINYINT)",
+            f"      WHEN '-U' THEN CAST(1 AS TINYINT)",
+            f"      WHEN '-D' THEN CAST(2 AS TINYINT)",
+            f"      ELSE CAST(0 AS TINYINT) END,",
+            f"    `__data`",
+            f"  FROM `{src_id}`;",
             "",
         ]
 
     return "\n".join(lines)
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# APPLY SQL generator
-#
-# Fan-in topology: apply_sources is a list of (source_type, pipeline) pairs.
-# A single APPLY job can read from ONE or MANY capture staging directories.
-#
-# Fan-out topology: each call to build_apply_sql() gets a unique apply_label
-# so multiple independent APPLY jobs can consume the same staging files.
-# (Each apply job has its own checkpoint state → independent progress pointer.)
+# ── build_apply_sql kept for API compatibility (returns empty — apply is now
+#    embedded in capture).  The /apply/start endpoint is a no-op.
 # ─────────────────────────────────────────────────────────────────────────────
 
 def build_apply_sql(
@@ -571,110 +523,14 @@ def build_apply_sql(
     apply_label: str = "",
     extra_sources: Optional[list[tuple[str, list[PipelineTable]]]] = None,
 ) -> str:
-    """
-    Build APPLY Flink SQL: reads staged files sequentially → Doris StreamLoad.
-
-    Parameters
-    ----------
-    pipeline      : primary pipeline (source type drives staging path prefix)
-    tables        : primary pipeline's tables
-    s             : merged settings dict
-    apply_label   : non-empty string makes this a named APPLY job (fan-out)
-    extra_sources : [(source_type, tables), ...] for fan-in (read multiple captures)
-
-    File processing guarantee:
-      - Parallelism is forced to 1 for the apply job → strict serial order.
-      - Files are processed in ascending lexicographic order (part-00001 before part-00002).
-      - Each Flink checkpoint advances the offset pointer → no re-reads after recovery.
-    """
-    source_type  = pipeline.source_type.lower()
-    flush_ms     = s.get("sink_flush_interval_ms", "5000")
-    max_retries  = s.get("sink_max_retries", "3")
-
-    lines = _apply_header(pipeline, source_type, s, apply_label)
-
-    # Collect all (source_type, table) pairs to process
-    all_pairs: list[tuple[str, PipelineTable]] = [(source_type, t) for t in tables]
-    if extra_sources:
-        for extra_stype, extra_tables in extra_sources:
-            all_pairs.extend((extra_stype.lower(), t) for t in extra_tables)
-
-    for stype, t in all_pairs:
-        raw_col    = t.collection_name
-        doris_db   = t.doris_db  or _doris_db(stype, t.source_database)
-        doris_tbl  = t.doris_table or raw_col.lower().replace("public.", "").replace(".", "_")
-
-        # Stage path and schema based on source type.
-        # Oracle and PostgreSQL staging: __db, __schema, __table, __ts, __data
-        #   (op_type not supported by oracle-cdc/postgres-cdc 3.0.1 connectors)
-        # MongoDB staging: _id, __op, __ts, __data  (op_type IS supported)
-        if stype == "oracle":
-            stage_path = _staging_path("oracle", t.source_database, raw_col)
-            src_id     = f"src_stage_oracle_{t.source_database}_{raw_col}".lower()
-            src_ddl = [
-                "  `__db`     STRING,",
-                "  `__schema` STRING,",
-                "  `__table`  STRING,",
-                "  `__ts`     TIMESTAMP(3),",
-                "  `__data`   STRING",
-            ]
-            insert_sel = "`__ts`, `__data`"
-        elif stype == "postgresql":
-            stage_path = _staging_path("postgresql", t.source_database, raw_col.replace(".", "_"))
-            src_id     = f"src_stage_pg_{t.source_database}_{raw_col}".lower().replace(".", "_")
-            src_ddl = [
-                "  `__db`     STRING,",
-                "  `__schema` STRING,",
-                "  `__table`  STRING,",
-                "  `__ts`     TIMESTAMP(3),",
-                "  `__data`   STRING",
-            ]
-            insert_sel = "`__ts`, `__data`"
-        else:  # mongodb — has __op metadata
-            stage_path = _staging_path("mongodb", t.source_database, raw_col)
-            src_id     = f"src_stage_mongo_{t.source_database}_{raw_col}".lower()
-            src_ddl = [
-                "  `_id`    STRING,",
-                "  `__op`   STRING,",
-                "  `__ts`   TIMESTAMP(3),",
-                "  `__data` STRING",
-            ]
-            insert_sel = "`__ts`, `__data`"
-
-        apply_suf = f"_{apply_label}" if apply_label else ""
-        sink_id = f"sink_doris_{doris_db}_{doris_tbl}{apply_suf}".lower()
-
-        lines += [
-            f"-- ── APPLY {t.source_database}.{raw_col} → {doris_db}.{doris_tbl} ───",
-            f"CREATE TABLE `{src_id}` (",
-        ] + src_ddl + [
-            f") WITH (",
-        ] + _file_source_with(stage_path) + [
-            f");",
-            "",
-            f"CREATE TABLE `{sink_id}` (",
-            f"  `__source_ts`  TIMESTAMP(3),",
-            f"  `__data`       STRING",
-            f") WITH (",
-            f"  'connector'                          = 'doris',",
-            f"  'fenodes'                            = '{DORIS_HOST}:{DORIS_HTTP_PORT}',",
-            f"  'table.identifier'                   = '{doris_db}.{doris_tbl}',",
-            f"  'username'                           = '{DORIS_USER}',",
-            f"  'password'                           = '{DORIS_PASSWORD}',",
-            f"  'sink.properties.format'             = 'json',",
-            f"  'sink.properties.read_json_by_line'  = 'true',",
-            f"  'sink.enable-delete'                 = 'true',",
-            f"  'sink.buffer-flush.interval'         = '{flush_ms}ms',",
-            f"  'sink.max-retries'                   = '{max_retries}'",
-            f");",
-            "",
-            f"INSERT INTO `{sink_id}`",
-            f"  SELECT {insert_sel}",
-            f"  FROM `{src_id}`;",
-            "",
-        ]
-
-    return "\n".join(lines)
+    """Apply is now embedded in the capture job (direct CDC → Doris).
+    This stub is kept so the /apply/sql preview endpoint still responds."""
+    return (
+        f"-- Apply is now embedded in the capture job (direct CDC → Doris).\n"
+        f"-- Pipeline: {pipeline.name}  id={pipeline.id}\n"
+        f"-- Use POST /process/{pipeline.id}/capture/start to start the combined job.\n"
+        f"-- Checkpoints are managed by Flink (RocksDB, cdc-flink-jm-state PVC).\n"
+    )
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -707,14 +563,20 @@ async def ensure_doris_table(session: AsyncSession, pipeline: Pipeline,
             if col.get("key"):
                 key_cols.append(f"`{name}`")
 
+        # CDC columns written by flink-doris-connector direct job:
+        #   __source_ts  (TIMESTAMP from op_ts)
+        #   __op         (TINYINT: 0=insert 1=update 2=delete)
+        #   __data       (STRING: full JSON row from CDC)
+        # We store them alongside any introspected source columns.
         col_defs += [
             "  `__op` TINYINT NULL COMMENT '0=insert 1=update 2=delete'",
             "  `__source_ts` DATETIME NULL",
+            "  `__data` TEXT NULL COMMENT 'full CDC row JSON'",
             "  `__ingested_at` DATETIME DEFAULT CURRENT_TIMESTAMP",
-            "  `__deleted` BOOLEAN DEFAULT FALSE",
         ]
 
         if not key_cols:
+            # No PK — DUPLICATE KEY table, append-only style
             ddl = (
                 f"CREATE TABLE IF NOT EXISTS `{doris_db}`.`{doris_tbl}` (\n"
                 + ",\n".join(col_defs) + "\n"
@@ -725,6 +587,7 @@ async def ensure_doris_table(session: AsyncSession, pipeline: Pipeline,
                 "PROPERTIES('replication_num'='1')"
             )
         else:
+            # Has PK — UNIQUE KEY with MOW for upsert/delete
             ddl = (
                 f"CREATE TABLE IF NOT EXISTS `{doris_db}`.`{doris_tbl}` (\n"
                 + ",\n".join(col_defs) + "\n"
@@ -800,8 +663,8 @@ async def start_capture_process(session: AsyncSession, pipeline: Pipeline,
         sql = build_mongodb_capture_sql(pipeline, conn, tables, s)
 
     await _write_log(session, pipeline.id, "capture", "INFO",
-                     f"Submitting CAPTURE job: {stype} → {STAGING_BASE}/{stype}/ "
-                     f"({len(tables)} tables, rolling at {STAGE_MAX_FILE_MB}MB)")
+                     f"Submitting CDC→Doris job: {stype} → Doris direct "
+                     f"({len(tables)} tables, checkpoints in Flink)")
     await session.commit()
 
     job_id = await _submit_sql_via_gateway(sql, f"capture-{stype}-{pipeline.id}")
@@ -817,25 +680,15 @@ async def start_apply_process(
     apply_label: str = "",
     extra_sources: Optional[list[tuple[str, list[PipelineTable]]]] = None,
 ) -> str:
-    """
-    Start an APPLY process.  Supports fan-out (apply_label differentiates)
-    and fan-in (extra_sources adds additional capture directories).
-    """
-    s = await _get_settings(session, pipeline.id)
-    sql = build_apply_sql(pipeline, tables, s,
-                          apply_label=apply_label, extra_sources=extra_sources)
-
-    total = len(tables) + sum(len(t) for _, t in (extra_sources or []))
-    extra_desc = f" + {len(extra_sources)} extra sources" if extra_sources else ""
-    await _write_log(session, pipeline.id, "apply", "INFO",
-                     f"Submitting APPLY job{' [' + apply_label + ']' if apply_label else ''}: "
-                     f"staging → Doris ({total} tables{extra_desc}, sequential 100MB files)")
-    await session.commit()
-
-    label = f"apply-{pipeline.source_type.lower()}-{pipeline.id}"
-    if apply_label:
-        label += f"-{apply_label}"
-    job_id = await _submit_sql_via_gateway(sql, label)
-    await _write_log(session, pipeline.id, "apply", "INFO",
-                     f"APPLY job submitted: {job_id}", flink_job_id=job_id)
-    return job_id
+    """Apply is now embedded in the capture job (direct CDC → Doris).
+    Returns the existing capture job ID if running, else raises."""
+    capture_job_id = pipeline.flink_job_id
+    if capture_job_id and capture_job_id.startswith("capture:"):
+        job_id = capture_job_id[8:]
+        await _write_log(session, pipeline.id, "apply", "INFO",
+                         f"Apply is embedded in capture job {job_id} (direct CDC → Doris)")
+        return job_id
+    raise RuntimeError(
+        "Apply is embedded in the capture job. "
+        "Start capture first via POST /process/{id}/capture/start"
+    )
