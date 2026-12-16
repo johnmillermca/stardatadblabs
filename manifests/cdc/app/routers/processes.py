@@ -90,6 +90,10 @@ class AddTableIn(BaseModel):
     snapshot_chunk_size:  Optional[int] = None   # rows per chunk (default 50 000)
     timestamp_column:     Optional[str] = None   # optional secondary time-range batching column
     snapshot_parallelism: Optional[int] = None   # concurrent chunk tasks
+    # Safety flag: when True the endpoint only unpauses an existing stopped table;
+    # it raises 404 if the table was deleted (no longer in DB). Prevents accidentally
+    # re-creating a table that was intentionally deleted.
+    resume_only:          bool = False
 
 class RemoveTableIn(BaseModel):
     collection_name: str
@@ -655,7 +659,8 @@ async def add_table(
     """
     p, conn, tables = await _load_pipeline_conn_tables(source_id, session)
 
-    # Check if already exists
+    # Check if table record exists (paused or active).
+    # We query WITHOUT filtering on paused so we find both states.
     existing = (await session.execute(
         select(PipelineTable).where(
             PipelineTable.pipeline_id == source_id,
@@ -668,14 +673,24 @@ async def add_table(
         if existing.paused:
             existing.paused = False
             existing.status = "pending"
-            # Store snapshot options on the row so the capture restart picks them up
+            # Persist snapshot options on the row so the capture restart picks them up
             if body.snapshot_chunk_size:  existing.snapshot_chunk_size  = body.snapshot_chunk_size
             if body.pk_column:            existing.pk_column             = body.pk_column
             if body.timestamp_column:     existing.timestamp_column      = body.timestamp_column
             if body.snapshot_parallelism: existing.snapshot_parallelism  = body.snapshot_parallelism
             await session.commit()
             return {"ok": True, "action": "unpaused", "table": body.collection_name}
-        return {"ok": True, "action": "already_exists", "table": body.collection_name}
+        return {"ok": True, "action": "already_active", "table": body.collection_name,
+                "note": "Table is already running — nothing to start."}
+
+    # resume_only=True means the caller only wants to restart an existing stopped table.
+    # If the table was deleted from DB (not found above), refuse to recreate it silently.
+    if body.resume_only:
+        raise HTTPException(
+            404,
+            f"Table '{body.collection_name}' does not exist in this pipeline. "
+            f"Use '+ Add table' to add it fresh."
+        )
 
     new_table = PipelineTable(
         pipeline_id=source_id,

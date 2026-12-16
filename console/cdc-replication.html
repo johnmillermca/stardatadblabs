@@ -2334,9 +2334,12 @@ function execTableStart(){
   statusEl.innerHTML = '<span class="sub">Starting…</span>';
   if(btn){ btn.disabled=true; btn.textContent='Starting…'; }
 
+  // resume_only: true tells the backend to only unpause an existing stopped table.
+  // If the table was deleted (not in DB), the API returns 404 — never recreates it.
   var body = {
     source_database: _tblActSrc,
-    collection_name: _tblActName
+    collection_name: _tblActName,
+    resume_only: true
   };
 
   if(from === 'time'){
