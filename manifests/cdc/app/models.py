@@ -179,6 +179,12 @@ class PipelineTable(Base):
     # effective_parallelism = tm_replicas × tm_slots.
     tm_replicas:     Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     tm_slots:        Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    # ── Snapshot / start options ───────────────────────────────────────────────
+    # Stored so they persist across restarts and are available to the job generator.
+    pk_column:            Mapped[Optional[str]] = mapped_column(String(255))
+    snapshot_chunk_size:  Mapped[Optional[int]] = mapped_column(Integer)
+    timestamp_column:     Mapped[Optional[str]] = mapped_column(String(255))
+    snapshot_parallelism: Mapped[Optional[int]] = mapped_column(Integer)
 
 
 class FieldMap(Base):

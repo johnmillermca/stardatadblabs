@@ -69,8 +69,12 @@ async def init_db() -> None:
         # Add new columns here whenever the model gains a column so existing
         # deployments are automatically migrated on the next startup.
         for sql in [
-            "ALTER TABLE pipeline_table ADD COLUMN IF NOT EXISTS tm_replicas INTEGER NOT NULL DEFAULT 1",
-            "ALTER TABLE pipeline_table ADD COLUMN IF NOT EXISTS tm_slots    INTEGER NOT NULL DEFAULT 1",
+            "ALTER TABLE pipeline_table ADD COLUMN IF NOT EXISTS tm_replicas          INTEGER NOT NULL DEFAULT 1",
+            "ALTER TABLE pipeline_table ADD COLUMN IF NOT EXISTS tm_slots             INTEGER NOT NULL DEFAULT 1",
+            "ALTER TABLE pipeline_table ADD COLUMN IF NOT EXISTS pk_column            TEXT",
+            "ALTER TABLE pipeline_table ADD COLUMN IF NOT EXISTS snapshot_chunk_size  INTEGER",
+            "ALTER TABLE pipeline_table ADD COLUMN IF NOT EXISTS timestamp_column     TEXT",
+            "ALTER TABLE pipeline_table ADD COLUMN IF NOT EXISTS snapshot_parallelism INTEGER",
         ]:
             await conn.execute(__import__("sqlalchemy").text(sql))
 

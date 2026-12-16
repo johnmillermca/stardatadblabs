@@ -82,10 +82,19 @@ class AddTableIn(BaseModel):
     collection_name: str
     doris_db:    Optional[str] = None
     doris_table: Optional[str] = None
+    # Start mode: 'continue' (from checkpoint), 'initial' (full snapshot), or omit for default
+    start_mode:           Optional[str] = None   # 'continue' | 'initial'
+    start_time:           Optional[str] = None   # ISO datetime — stream from this point
+    # Snapshot batching options (used when start_mode='initial')
+    pk_column:            Optional[str] = None   # PK column name for PK-range chunking
+    snapshot_chunk_size:  Optional[int] = None   # rows per chunk (default 50 000)
+    timestamp_column:     Optional[str] = None   # optional secondary time-range batching column
+    snapshot_parallelism: Optional[int] = None   # concurrent chunk tasks
 
 class RemoveTableIn(BaseModel):
     collection_name: str
     source_database: Optional[str] = None
+    stop_mode:       Optional[str] = None        # 'graceful' (default) | 'force'
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -659,6 +668,11 @@ async def add_table(
         if existing.paused:
             existing.paused = False
             existing.status = "pending"
+            # Store snapshot options on the row so the capture restart picks them up
+            if body.snapshot_chunk_size:  existing.snapshot_chunk_size  = body.snapshot_chunk_size
+            if body.pk_column:            existing.pk_column             = body.pk_column
+            if body.timestamp_column:     existing.timestamp_column      = body.timestamp_column
+            if body.snapshot_parallelism: existing.snapshot_parallelism  = body.snapshot_parallelism
             await session.commit()
             return {"ok": True, "action": "unpaused", "table": body.collection_name}
         return {"ok": True, "action": "already_exists", "table": body.collection_name}

@@ -4,14 +4,15 @@ CDC API — collections (pipeline_table) router.
 Corresponds to screen 3 (collection detail) in the design guide.
 
 Endpoints:
-  GET  /api/cdc/collections                      — list collections for a source
-  POST /api/cdc/collections                      — add a collection
-  GET  /api/cdc/collections/{id}                 — collection detail
-  PUT  /api/cdc/collections/{id}                 — update write/delete mode
-  GET  /api/cdc/collections/{id}/fields          — field map
-  POST /api/cdc/collections/{id}/sample          — trigger re-sample
-  POST /api/cdc/collections/{id}/field-rule      — set field landing rule
-  GET  /api/cdc/collections/{id}/history         — history of one document
+  GET    /api/cdc/collections                      — list collections for a source
+  POST   /api/cdc/collections                      — add a collection
+  GET    /api/cdc/collections/{id}                 — collection detail
+  PUT    /api/cdc/collections/{id}                 — update write/delete mode
+  DELETE /api/cdc/collections/{id}                 — permanently delete collection + field map
+  GET    /api/cdc/collections/{id}/fields          — field map
+  POST   /api/cdc/collections/{id}/sample          — trigger re-sample
+  POST   /api/cdc/collections/{id}/field-rule      — set field landing rule
+  GET    /api/cdc/collections/{id}/history         — history of one document
 """
 from __future__ import annotations
 
@@ -21,7 +22,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_session
@@ -245,3 +246,38 @@ async def set_field_rule(
         ))
     await session.commit()
     return {"ok": True}
+
+
+@router.delete("/{col_id}", status_code=200)
+async def delete_collection(col_id: int, session: AsyncSession = Depends(get_session)):
+    """
+    Permanently delete a collection (PipelineTable) and its associated field map.
+    The table must already be paused/stopped before deleting.
+    Data already in Doris is preserved — only the replication configuration is removed.
+    """
+    tbl = await session.get(PipelineTable, col_id)
+    if not tbl:
+        raise HTTPException(404, "Collection not found")
+
+    collection_name = tbl.collection_name
+    pipeline_id     = tbl.pipeline_id
+
+    # Delete all associated field map rows first (FK constraint)
+    await session.execute(
+        delete(FieldMap).where(
+            FieldMap.pipeline_id     == pipeline_id,
+            FieldMap.collection_name == collection_name,
+        )
+    )
+
+    # Delete the collection record
+    await session.delete(tbl)
+    await session.commit()
+
+    log.info("Collection %d (%s) permanently deleted", col_id, collection_name)
+    return {
+        "ok":              True,
+        "deleted_id":      col_id,
+        "collection_name": collection_name,
+        "note":            "Collection permanently removed. Data in Doris is preserved.",
+    }
