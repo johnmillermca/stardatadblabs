@@ -192,9 +192,24 @@ def _memory_to_mb(mem_str: str) -> int:
 
 async def _build_cluster_summary(table_assignments: Optional[list] = None) -> dict:
     """
-    Merge FlinkDeployment spec + Flink REST into the full TM status payload.
-    table_assignments is an optional pre-loaded list of per-table assignment
-    dicts; if None the caller should fetch them separately if needed.
+    Merge FlinkDeployment spec + Flink REST + k8s pod list into the full TM
+    status payload.
+
+    Pod listing strategy
+    ────────────────────
+    The CDC cluster uses Flink native-Kubernetes mode (fine-grained resource
+    management).  TM pods are created ON DEMAND by the Flink JM when a job
+    requests slots — there are NO standby TM pods when no jobs are running.
+
+    We therefore query k8s with two label selectors:
+      1. component=taskmanager,app=cdc-flink-cluster  (Flink Operator pods)
+      2. type=flink-native-kubernetes,app=cdc-flink-cluster  (all Flink pods)
+    and filter to non-jobmanager pods.  This catches TMs launched by both the
+    Operator and the JM's own resource manager.
+
+    When no TM pods exist (idle cluster), we build N synthetic "Configured"
+    rows from the FlinkDeployment spec so the user can still see and edit
+    per-TM settings.  Synthetic rows have status "Configured (idle)".
     """
     fd_replicas = 1
     fd_slots    = 4
@@ -209,87 +224,142 @@ async def _build_cluster_summary(table_assignments: Optional[list] = None) -> di
     except Exception as e:
         log.warning("Could not read FlinkDeployment: %s", e)
 
+    fd_memory_mb = _memory_to_mb(fd_memory)
+
     # Running jobs
     running_jobs = 0
+    flink_up = False
     try:
         jobs_resp = await _flink_get("/jobs")
         running_jobs = sum(
             1 for j in jobs_resp.get("jobs", [])
             if j.get("status") == "RUNNING"
         )
+        flink_up = True
     except Exception:
         pass
 
-    # TM pods from Flink REST
-    pods: list[dict] = []
-    try:
-        tm_resp = await _flink_get("/taskmanagers")
-        for tm in tm_resp.get("taskmanagers", []):
-            tm_id    = tm.get("id", "")
-            pod_name = tm_id.split(":")[0] if tm_id else "—"
-            free_slots  = tm.get("freeSlots",   tm.get("numberOfSlots", fd_slots))
-            total_slots = tm.get("slotsNumber",  tm.get("numberOfSlots", fd_slots))
-            hw = tm.get("hardware", {})
-            cpu_mc = int(hw.get("cpuCores", 0) * 1000) if hw.get("cpuCores") else None
-            mem_mb = int(hw.get("physicalMemory", 0) / 1024 / 1024) if hw.get("physicalMemory") else None
-            pods.append({
-                "pod_name":       pod_name,
-                "node":           "worker8.local",
-                "status":         "Running",
-                "free_slots":     free_slots,
-                "total_slots":    total_slots,
-                "cpu_millicores": cpu_mc,
-                "memory_mb":      mem_mb,
-            })
-    except Exception as e:
-        log.debug("Could not list Flink TMs via REST: %s", e)
+    # ── TM pods from Flink REST /taskmanagers ─────────────────────────────────
+    # Each TM entry includes hardware info (CPU cores, physical memory in bytes).
+    flink_tm_map: dict[str, dict] = {}  # pod_name_prefix → Flink TM info
+    if flink_up:
+        try:
+            tm_resp = await _flink_get("/taskmanagers")
+            for tm in tm_resp.get("taskmanagers", []):
+                tm_id    = tm.get("id", "")
+                # Flink TM id format: "<pod-name>:6122:6121" or "<host>:port:port"
+                pod_prefix = tm_id.split(":")[0] if tm_id else ""
+                hw = tm.get("hardware", {})
+                flink_tm_map[pod_prefix] = {
+                    "flink_id":    tm_id,
+                    "free_slots":  tm.get("freeSlots",  tm.get("slotsNumber", fd_slots)),
+                    "total_slots": tm.get("slotsNumber", tm.get("freeSlots", fd_slots)),
+                    "cpu_mc":      int(hw.get("cpuCores", 0) * 1000) if hw.get("cpuCores") else None,
+                    "mem_mb":      int(hw.get("physicalMemory", 0) / 1024 / 1024) if hw.get("physicalMemory") else None,
+                }
+        except Exception as e:
+            log.debug("Could not read Flink /taskmanagers: %s", e)
 
-    # Enrich / fill from k8s pod list
+    # ── k8s pod list — two selectors cover all TM launch modes ───────────────
+    k8s_tm_pods: list[dict] = []
     try:
-        k8s_pods = await _k8s_get(
-            f"/api/v1/namespaces/{FLINK_NS}/pods"
-            "?labelSelector=component%3Dtaskmanager%2Capp%3Dcdc-flink-cluster"
-        )
-        k8s_map: dict[str, dict] = {}
-        for item in k8s_pods.get("items", []):
-            name  = item.get("metadata", {}).get("name", "")
-            phase = item.get("status", {}).get("phase", "Unknown")
-            node  = item.get("spec",   {}).get("nodeName", "—")
-            k8s_map[name] = {"status": phase, "node": node}
-
-        if pods:
-            for pod in pods:
-                for kname, kinfo in k8s_map.items():
-                    if pod["pod_name"] in kname or kname in pod["pod_name"]:
-                        pod["status"] = kinfo["status"]
-                        pod["node"]   = kinfo["node"]
+        # Selector 1: Operator-managed TMs
+        sel1 = "component%3Dtaskmanager%2Capp%3Dcdc-flink-cluster"
+        # Selector 2: JM-launched native-k8s TMs (type label set by Flink itself)
+        sel2 = "type%3Dflink-native-kubernetes%2Capp%3Dcdc-flink-cluster"
+        seen: set = set()
+        for sel in (sel1, sel2):
+            resp = await _k8s_get(f"/api/v1/namespaces/{FLINK_NS}/pods?labelSelector={sel}")
+            for item in resp.get("items", []):
+                name   = item.get("metadata", {}).get("name", "")
+                labels = item.get("metadata", {}).get("labels", {})
+                # Skip JobManager pods
+                if labels.get("component") == "jobmanager":
+                    continue
+                if name in seen:
+                    continue
+                seen.add(name)
+                phase = item.get("status", {}).get("phase", "Unknown")
+                node  = item.get("spec",   {}).get("nodeName", "—")
+                # Try to get resource limits from the container spec
+                containers = item.get("spec", {}).get("containers", [])
+                cpu_req_str = ""
+                mem_req_str = ""
+                for c in containers:
+                    if c.get("name") == "flink-main-container":
+                        res = c.get("resources", {})
+                        cpu_req_str = res.get("limits", res.get("requests", {})).get("cpu", "")
+                        mem_req_str = res.get("limits", res.get("requests", {})).get("memory", "")
                         break
-        elif k8s_map:
-            for kname, kinfo in k8s_map.items():
-                pods.append({
-                    "pod_name":       kname,
-                    "node":           kinfo["node"],
-                    "status":         kinfo["status"],
-                    "free_slots":     fd_slots,
-                    "total_slots":    fd_slots,
-                    "cpu_millicores": None,
-                    "memory_mb":      None,
+                k8s_tm_pods.append({
+                    "pod_name":    name,
+                    "node":        node,
+                    "phase":       phase,
+                    "cpu_req_str": cpu_req_str,
+                    "mem_req_str": mem_req_str,
                 })
     except Exception as e:
         log.debug("Could not read k8s TM pods: %s", e)
+
+    # ── Merge Flink REST info with k8s pod info ───────────────────────────────
+    pods: list[dict] = []
+    for kpod in k8s_tm_pods:
+        pname = kpod["pod_name"]
+        # Find matching Flink TM entry by pod name prefix
+        finfo = {}
+        for prefix, fi in flink_tm_map.items():
+            if prefix and (prefix in pname or pname.startswith(prefix)):
+                finfo = fi
+                break
+        # Parse k8s resource strings if Flink REST didn't provide them
+        mem_mb = finfo.get("mem_mb") or _parse_k8s_mem(kpod["mem_req_str"]) or fd_memory_mb
+        pods.append({
+            "pod_name":       pname,
+            "node":           kpod["node"],
+            "status":         kpod["phase"],
+            "free_slots":     finfo.get("free_slots", fd_slots),
+            "total_slots":    finfo.get("total_slots", fd_slots),
+            "cpu_millicores": finfo.get("cpu_mc"),
+            "memory_mb":      mem_mb,
+            # Per-TM editable fields (match cluster defaults initially)
+            "configured_slots":    fd_slots,
+            "configured_memory_mb": fd_memory_mb,
+        })
+
+    # ── Synthetic rows when no TM pods are running (idle cluster) ────────────
+    # Show one row per configured replica so the user can see/edit per-TM settings.
+    if not pods:
+        for i in range(fd_replicas):
+            pods.append({
+                "pod_name":            f"taskmanager-{i+1} (configured)",
+                "node":                "worker8.local",
+                "status":              "Idle",
+                "free_slots":          fd_slots,
+                "total_slots":         fd_slots,
+                "cpu_millicores":      None,
+                "memory_mb":           fd_memory_mb,
+                "configured_slots":    fd_slots,
+                "configured_memory_mb": fd_memory_mb,
+            })
+        tm_status_note = (
+            f"No TM pods running — cluster is idle (no active jobs). "
+            f"Showing {fd_replicas} configured TM(s). TM pods launch automatically when a job is submitted."
+        )
+    else:
+        tm_status_note = f"{len(pods)} Task Manager pod(s) running."
 
     total_cluster_slots = fd_replicas * fd_slots
     used_slots = sum(
         (p["total_slots"] - p["free_slots"])
         for p in pods
-        if p.get("total_slots") is not None and p.get("free_slots") is not None
+        if isinstance(p.get("total_slots"), int) and isinstance(p.get("free_slots"), int)
     )
 
     return {
         "replicas":            fd_replicas,
         "slots":               fd_slots,
         "memory":              fd_memory,
-        "memory_mb":           _memory_to_mb(fd_memory),
+        "memory_mb":           fd_memory_mb,
         "jobs":                running_jobs,
         "pods":                pods,
         "isolated":            False,
@@ -297,12 +367,35 @@ async def _build_cluster_summary(table_assignments: Optional[list] = None) -> di
         "min_replicas":        1,
         "max_replicas":        16,
         "fd_synced":           fd_ok,
+        "flink_up":            flink_up,
         "total_slots":         total_cluster_slots,
         "used_slots":          used_slots,
         "free_slots":          max(0, total_cluster_slots - used_slots),
+        "tm_status_note":      tm_status_note,
         # per-table assignments are injected by the caller when needed
         "table_assignments":   table_assignments or [],
     }
+
+
+def _parse_k8s_mem(mem_str: str) -> Optional[int]:
+    """Parse k8s memory resource string (e.g. '4096Mi', '4Gi') → MB int."""
+    if not mem_str:
+        return None
+    s = mem_str.strip()
+    try:
+        if s.endswith("Gi"):
+            return int(float(s[:-2]) * 1024)
+        if s.endswith("Mi"):
+            return int(float(s[:-2]))
+        if s.endswith("G"):
+            return int(float(s[:-1]) * 1024)
+        if s.endswith("M"):
+            return int(float(s[:-1]))
+        if s.endswith("m"):   # millicores / lowercase m = MB in Flink
+            return int(float(s[:-1]))
+        return int(s) // (1024 * 1024)  # assume bytes
+    except (ValueError, TypeError):
+        return None
 
 
 # ─── Pydantic models ──────────────────────────────────────────────────────────
@@ -726,5 +819,109 @@ async def set_single_table_assignment(
         "note": (
             "Assignment saved. Restart the pipeline job to apply the new "
             "parallelism. Auto-scaled cluster if capacity was insufficient."
+        ),
+    }
+
+
+# ─── POST /api/cdc/sources/{id}/taskmanagers/pod-slots ───────────────────────
+# Per-TM slot override.  Because Flink uses a single cluster-wide
+# taskmanager.numberOfTaskSlots config, individual TM pods cannot have
+# different slot counts.  This endpoint validates the request and applies
+# the slot count cluster-wide (consistent with how Flink works), logging a
+# clear explanation so the UI can display the right message.
+
+class PodSlotsIn(BaseModel):
+    pod_name: str
+    slots:    int
+
+@sources_router.post("/{source_id}/taskmanagers/pod-slots")
+async def set_pod_slots(source_id: int, body: PodSlotsIn):
+    """
+    Set the slot count for a specific Task Manager pod (applies cluster-wide).
+
+    Flink's taskmanager.numberOfTaskSlots is a cluster-wide setting — all TM
+    pods must run with the same slot count.  This endpoint patches the
+    FlinkDeployment flinkConfiguration so the new slot count applies to ALL
+    TMs (including the named pod).  It is equivalent to POST .../slots with
+    an informative response indicating the pod that triggered the change.
+
+    Range: 1–16.
+    """
+    n = max(1, min(body.slots, 16))
+    try:
+        await _patch_fd({
+            "spec": {
+                "flinkConfiguration": {
+                    "taskmanager.numberOfTaskSlots": str(n)
+                }
+            }
+        })
+        log.info(
+            "Updated CDC Flink slots/TM → %d via pod-level request for %s (source=%d)",
+            n, body.pod_name, source_id,
+        )
+    except Exception as e:
+        log.error("TM pod-slots update failed: %s", e)
+        raise HTTPException(500, f"Failed to update Task Manager slots: {e}")
+
+    return {
+        "ok":        True,
+        "pod_name":  body.pod_name,
+        "slots":     n,
+        "scope":     "cluster-wide",
+        "note": (
+            f"taskmanager.numberOfTaskSlots set to {n} for all TMs "
+            f"(Flink requires the same slot count on every Task Manager). "
+            "Flink Operator is restarting TM pods — running jobs resume from last checkpoint."
+        ),
+    }
+
+
+# ─── POST /api/cdc/sources/{id}/taskmanagers/pod-memory ──────────────────────
+
+class PodMemoryIn(BaseModel):
+    pod_name:  str
+    memory_mb: int
+
+@sources_router.post("/{source_id}/taskmanagers/pod-memory")
+async def set_pod_memory(source_id: int, body: PodMemoryIn):
+    """
+    Set the memory for a specific Task Manager pod (applies cluster-wide).
+
+    Like slot count, TM memory is configured cluster-wide via
+    FlinkDeployment.spec.taskManager.resource.memory.  This endpoint patches
+    that field so the named pod's memory request is honoured on the next TM
+    restart, and all TMs get the same limit.
+
+    Range: 512 MB – 65 536 MB (64 GB).
+    """
+    mb = max(512, min(body.memory_mb, 65536))
+    mem_str = f"{mb}m"
+    try:
+        await _patch_fd({
+            "spec": {
+                "taskManager": {
+                    "resource": {"memory": mem_str}
+                }
+            }
+        })
+        log.info(
+            "Updated CDC Flink TM memory → %s via pod-level request for %s (source=%d)",
+            mem_str, body.pod_name, source_id,
+        )
+    except Exception as e:
+        log.error("TM pod-memory update failed: %s", e)
+        raise HTTPException(500, f"Failed to update Task Manager memory: {e}")
+
+    return {
+        "ok":        True,
+        "pod_name":  body.pod_name,
+        "memory":    mem_str,
+        "memory_mb": mb,
+        "scope":     "cluster-wide",
+        "note": (
+            f"TM memory set to {mem_str} for all TMs "
+            f"(Flink requires the same memory limit on every Task Manager). "
+            "Flink Operator recreating TM pods — running jobs resume from last checkpoint."
         ),
     }

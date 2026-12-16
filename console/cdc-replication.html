@@ -315,10 +315,17 @@ table.t tbody tr:hover td{background:#fafbfc;cursor:pointer}
     <!-- ── TM pods table ── -->
     <div style="overflow-x:auto">
       <table class="t">
-        <thead><tr><th>Pod</th><th>Node</th><th>Status</th><th>Free slots</th><th>CPU</th><th>Memory</th></tr></thead>
-        <tbody id="tm-pods-tbody"><tr><td colspan="6" class="empty">Loading…</td></tr></tbody>
+        <thead><tr>
+          <th>Pod</th><th>Node</th><th>Status</th><th>Free slots</th><th>CPU</th>
+          <th>Memory</th>
+          <th style="width:140px" title="Slots for this TM (cluster-wide)">Slots / TM</th>
+          <th style="width:160px" title="Memory for this TM (cluster-wide)">Memory / TM</th>
+        </tr></thead>
+        <tbody id="tm-pods-tbody"><tr><td colspan="8" class="empty">Loading…</td></tr></tbody>
       </table>
     </div>
+    <!-- TM status note (idle / running count) -->
+    <div id="tm-pods-note" class="sub" style="display:none;padding:6px 16px;font-size:11.5px;background:#fffdf0;border-top:1px solid var(--line2)"></div>
     <!-- ── Per-table TM / slot assignment ── -->
     <div style="border-top:1px solid var(--line);padding:0">
       <div style="display:flex;align-items:center;justify-content:space-between;padding:10px 16px;border-bottom:1px solid var(--line2)">
@@ -1370,7 +1377,7 @@ function loadTMStatus(srcId){
     var el=document.getElementById(id); if(el) el.textContent='—';
   });
   document.getElementById('tm-replicas-hint').textContent = 'loading…';
-  document.getElementById('tm-pods-tbody').innerHTML = '<tr><td colspan="6" class="empty">Loading…</td></tr>';
+  document.getElementById('tm-pods-tbody').innerHTML = '<tr><td colspan="8" class="empty">Loading…</td></tr>';
   document.getElementById('tm-assign-tbody').innerHTML = '<tr><td colspan="6" class="empty">Loading…</td></tr>';
 
   apiGet('/sources/'+srcId+'/taskmanagers', function(d){
@@ -1387,7 +1394,7 @@ function loadTMStatus(srcId){
     }, function(){
       document.getElementById('tm-replicas-hint').textContent = 'API unavailable';
       document.getElementById('tm-pods-tbody').innerHTML =
-        '<tr><td colspan="6" class="empty" style="color:var(--warn)">Could not load Task Manager info — check CDC API.</td></tr>';
+        '<tr><td colspan="8" class="empty" style="color:var(--warn)">Could not load Task Manager info — check CDC API.</td></tr>';
       document.getElementById('tm-assign-tbody').innerHTML =
         '<tr><td colspan="6" class="empty" style="color:var(--warn)">API unavailable.</td></tr>';
     });
@@ -1455,27 +1462,103 @@ function _renderTMStatus(d){
       ? (replicas * slots) + ' total task slots'
       : 'scale with ＋ / －';
 
-  // Pods table
+  // Pods table — with per-TM slots + memory controls
   var pods = d.pods || [];
   var tbody = document.getElementById('tm-pods-tbody');
   if(!pods.length){
-    tbody.innerHTML = '<tr><td colspan="6" class="empty">No Task Manager pods reported — Flink may be starting up.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="8" class="empty" style="color:var(--warn)">No Task Manager pods — Flink cluster may be restarting.</td></tr>';
     return;
   }
-  tbody.innerHTML = pods.map(function(p){
-    var stCls = p.status==='Running'?'ok': p.status==='Pending'?'w': 'e';
-    var free  = p.free_slots  != null ? p.free_slots           : '—';
-    var cpu   = p.cpu_millicores != null ? p.cpu_millicores+'m' : '—';
-    var mem   = p.memory_mb   != null ? p.memory_mb+' MB'      : '—';
+  tbody.innerHTML = pods.map(function(p, pidx){
+    var isIdle = (p.status === 'Idle');
+    var stCls  = p.status==='Running'?'ok': isIdle?'':'w';
+    var stLabel= isIdle ? 'Idle (no jobs)' : (p.status||'—');
+    var free   = p.free_slots     != null ? p.free_slots           : '—';
+    var cpu    = p.cpu_millicores != null ? p.cpu_millicores+'m'   : '—';
+    var memMb  = p.memory_mb      != null ? p.memory_mb            : (d.memory_mb||null);
+    var memLbl = memMb != null ? memMb+' MB' : '—';
+    var confSlots  = p.configured_slots     || d.slots || 4;
+    var confMemMb  = p.configured_memory_mb || d.memory_mb || 4096;
+    var podKey = esc(p.pod_name||'tm-'+pidx);
     return '<tr>'+
-      '<td style="font-family:var(--mono);font-size:12px">'+esc(p.pod_name||p.name||'—')+'</td>'+
-      '<td class="sub">'+esc(p.node||'—')+'</td>'+
-      '<td><span class="chip '+stCls+'">'+esc(p.status||'—')+'</span></td>'+
+      '<td style="font-family:var(--mono);font-size:11px;max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="'+podKey+'">'+podKey+'</td>'+
+      '<td class="sub" style="font-size:11px">'+esc(p.node||'—')+'</td>'+
+      '<td><span class="chip '+stCls+'">'+esc(stLabel)+'</span></td>'+
       '<td>'+esc(String(free))+'</td>'+
       '<td class="sub">'+esc(cpu)+'</td>'+
-      '<td class="sub">'+esc(mem)+'</td>'+
+      '<td class="sub">'+esc(memLbl)+'</td>'+
+      /* Slots per TM control */
+      '<td><div style="display:flex;align-items:center;gap:4px">'+
+        '<button class="btn sm" onclick="setPodSlots('+pidx+',-1)" style="padding:0 5px;line-height:1.6">－</button>'+
+        '<b style="min-width:20px;text-align:center;display:inline-block" id="pod-s-'+pidx+'">'+esc(String(confSlots))+'</b>'+
+        '<button class="btn sm" onclick="setPodSlots('+pidx+',+1)" style="padding:0 5px;line-height:1.6">＋</button>'+
+      '</div></td>'+
+      /* Memory per TM control */
+      '<td><div style="display:flex;align-items:center;gap:4px">'+
+        '<button class="btn sm" onclick="setPodMemory('+pidx+',-512)" style="padding:0 5px;line-height:1.6">－</button>'+
+        '<b style="min-width:52px;text-align:center;display:inline-block;font-size:12px" id="pod-m-'+pidx+'">'+esc(String(confMemMb))+'</b>'+
+        '<button class="btn sm" onclick="setPodMemory('+pidx+',+512)" style="padding:0 5px;line-height:1.6">＋</button>'+
+      '</div></td>'+
     '</tr>';
   }).join('');
+  // Show status note if present
+  var noteEl = document.getElementById('tm-pods-note');
+  if(noteEl && d.tm_status_note){
+    noteEl.textContent = d.tm_status_note;
+    noteEl.style.display = '';
+  }
+}
+
+// ─── Per-TM pod-level slots and memory ───────────────────────────────────────
+
+function setPodSlots(podIdx, delta){
+  if(!_curSrcId) return;
+  var el = document.getElementById('pod-s-'+podIdx);
+  if(!el) return;
+  var cur = parseInt(el.textContent, 10);
+  if(isNaN(cur)) return;
+  var next = Math.max(1, Math.min(cur + delta, 16));
+  if(next === cur) return;
+  var pod = (_tmState.pods || [])[podIdx] || {};
+  el.textContent = String(next);
+  apiPost('/sources/'+_curSrcId+'/taskmanagers/pod-slots',
+    {pod_name: pod.pod_name||'taskmanager-'+(podIdx+1), slots: next},
+    function(r){
+      toast('Slots → '+next+' per TM (all TMs) — cluster restarting…');
+      // Also update the KPI slot display
+      _tmState.slots = next;
+      _renderTMStatus(_tmState);
+      setTimeout(function(){ loadTMStatus(_curSrcId); }, 5000);
+    }, function(e){
+      toast('⚠ Slots update failed: '+(e.message||e));
+      el.textContent = String(cur);
+    }
+  );
+}
+
+function setPodMemory(podIdx, deltaMb){
+  if(!_curSrcId) return;
+  var el = document.getElementById('pod-m-'+podIdx);
+  if(!el) return;
+  var cur = parseInt(el.textContent, 10);
+  if(isNaN(cur)) return;
+  var next = Math.max(512, Math.min(cur + deltaMb, 65536));
+  if(next === cur) return;
+  var pod = (_tmState.pods || [])[podIdx] || {};
+  el.textContent = String(next);
+  apiPost('/sources/'+_curSrcId+'/taskmanagers/pod-memory',
+    {pod_name: pod.pod_name||'taskmanager-'+(podIdx+1), memory_mb: next},
+    function(r){
+      toast('Memory → '+next+' MB per TM (all TMs) — pods restarting…');
+      _tmState.memory_mb = next;
+      _tmState.memory    = r.memory || (next+'m');
+      _renderTMStatus(_tmState);
+      setTimeout(function(){ loadTMStatus(_curSrcId); }, 6000);
+    }, function(e){
+      toast('⚠ Memory update failed: '+(e.message||e));
+      el.textContent = String(cur);
+    }
+  );
 }
 
 // ─── Per-table TM assignment rendering ───────────────────────────────────────
