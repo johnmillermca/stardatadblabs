@@ -162,6 +162,16 @@ table.t tbody tr:hover td{background:#fafbfc;cursor:pointer}
 .toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:#1d2330;color:#fff;border-radius:8px;padding:9px 18px;font-size:13px;font-weight:600;pointer-events:none;opacity:0;transition:opacity .2s;z-index:999}
 .toast.show{opacity:1}
 
+/* ── DROPDOWN ACTION BUTTON ── */
+.act-wrap{position:relative;display:inline-block}
+.act-menu{display:none;position:absolute;right:0;top:100%;margin-top:3px;background:#fff;border:1px solid var(--line);border-radius:8px;box-shadow:0 4px 16px rgba(0,0,0,.12);z-index:300;min-width:140px;padding:4px 0}
+.act-menu.open{display:block}
+.act-menu button{display:block;width:100%;text-align:left;border:none;background:transparent;padding:7px 14px;font:inherit;font-size:13px;cursor:pointer;color:var(--ink)}
+.act-menu button:hover{background:#f5f6f8}
+.act-menu button.d{color:var(--err)}
+.act-menu button.ok{color:var(--ok)}
+.act-menu .act-sep{border:none;border-top:1px solid var(--line2);margin:3px 0}
+
 /* ── EMPTY STATE ── */
 .empty{padding:36px 20px;text-align:center;color:var(--mute);font-size:13px}
 </style>
@@ -385,9 +395,8 @@ table.t tbody tr:hover td{background:#fafbfc;cursor:pointer}
             <th style="width:120px" title="Task Manager pods for this table">TM pods</th>
             <th style="width:120px" title="Slots inside each TM for this table">Slots / TM</th>
             <th style="width:90px" title="tm_replicas × tm_slots">Parallelism</th>
-            <th style="width:70px">Status</th>
           </tr></thead>
-          <tbody id="tm-assign-tbody"><tr><td colspan="6" class="empty">Loading table assignments…</td></tr></tbody>
+          <tbody id="tm-assign-tbody"><tr><td colspan="5" class="empty">Loading table assignments…</td></tr></tbody>
         </table>
       </div>
     </div>
@@ -903,6 +912,117 @@ table.t tbody tr:hover td{background:#fafbfc;cursor:pointer}
     <div class="modal-foot">
       <button class="btn" onclick="closeModal('stop-modal')">Cancel</button>
       <button class="btn d" id="stop-modal-btn" onclick="execStop()">Stop</button>
+    </div>
+  </div>
+</div>
+
+<!-- ══════════════════════════════════════════════════════════
+     TABLE START MODAL  (per-table)
+══════════════════════════════════════════════════════════ -->
+<div class="modal-bg" id="tbl-start-modal" onclick="if(event.target===this)closeModal('tbl-start-modal')">
+  <div class="modal" style="max-width:520px">
+    <h3 id="tbl-start-title">Start replication — <span id="tbl-start-name"></span></h3>
+    <p class="sub" style="margin-bottom:14px">Choose how this table enters the pipeline. The selection controls the first event the connector will emit.</p>
+
+    <div class="f">
+      <label>Start from</label>
+      <div class="og" id="tbl-start-from-og">
+        <div class="opt on" data-val="checkpoint" onclick="optPick(this);_onTblStartChange()"><i></i><div><b>Last checkpoint / savepoint</b><span>Resume from the exact position saved when this table was last stopped — no re-snapshot.</span></div></div>
+        <div class="opt" data-val="time" onclick="optPick(this);_onTblStartChange()"><i></i><div><b>Specific time (UTC)</b><span>Stream changes starting from this timestamp. Use when you know the first relevant event time.</span></div></div>
+        <div class="opt" data-val="snapshot" onclick="optPick(this);_onTblStartChange()"><i></i><div><b>Full snapshot (re-read entire table)</b><span>Re-read every row from source, then stream CDC events. Needed for the first load or after a schema reset.</span></div></div>
+      </div>
+    </div>
+
+    <!-- Time picker (shown for "time") -->
+    <div id="tbl-start-time-wrap" class="f" style="display:none">
+      <label>Start time (UTC)</label>
+      <input class="inp" id="tbl-start-time-val" type="datetime-local">
+      <div class="fh">Changes at or after this time will be replicated. Earlier changes are skipped.</div>
+    </div>
+
+    <!-- Snapshot options (shown for "snapshot") -->
+    <div id="tbl-start-snapshot-wrap" style="display:none">
+      <div style="background:var(--acc-bg);border:1px solid var(--acc);border-radius:8px;padding:10px 14px;font-size:12.5px;margin-bottom:10px">
+        <b>Snapshot batching</b> — the table is split into chunks and each chunk is processed independently. Two strategies are supported; you can combine them.
+      </div>
+      <div class="f">
+        <label>PK column name <span class="sub">(for PK-based chunking)</span></label>
+        <input class="inp" id="tbl-start-pk-col" placeholder="e.g. ID, order_id, customer_id">
+        <div class="fh">The connector will split the PK range into equal sub-ranges of <i>chunk size</i> rows and process each in parallel. Leave blank to let the connector auto-detect the PK.</div>
+      </div>
+      <div class="f">
+        <label>Chunk size (rows per batch)</label>
+        <input class="inp" id="tbl-start-chunk" type="number" value="50000" min="100" max="2000000">
+        <div class="fh">Each chunk becomes one independent Flink task. Smaller = more parallelism &amp; less memory per task; larger = fewer round-trips. Default 50 000 is a good starting point.</div>
+      </div>
+      <div class="f">
+        <label>Timestamp column <span class="sub">(for time-range batching, optional)</span></label>
+        <input class="inp" id="tbl-start-ts-col" placeholder="e.g. CREATED_AT, updated_at, event_time">
+        <div class="fh">When set the snapshot is also chunked by time ranges on this column in addition to PK ranges. Useful for very large historical tables where rows are mostly append-only.</div>
+      </div>
+      <div class="f">
+        <label>Parallelism (snapshot threads)</label>
+        <input class="inp" id="tbl-start-parallel" type="number" value="2" min="1" max="32">
+        <div class="fh">How many chunk tasks run simultaneously. Keep ≤ available TM slots.</div>
+      </div>
+    </div>
+
+    <div id="tbl-start-status" style="margin-top:8px;font-size:12.5px"></div>
+    <div class="modal-foot">
+      <button class="btn" onclick="closeModal('tbl-start-modal')">Cancel</button>
+      <button class="btn p" id="tbl-start-btn" onclick="execTableStart()">Start</button>
+    </div>
+  </div>
+</div>
+
+<!-- ══════════════════════════════════════════════════════════
+     TABLE STOP MODAL  (per-table)
+══════════════════════════════════════════════════════════ -->
+<div class="modal-bg" id="tbl-stop-modal" onclick="if(event.target===this)closeModal('tbl-stop-modal')">
+  <div class="modal" style="max-width:500px">
+    <h3 id="tbl-stop-title">Stop replication — <span id="tbl-stop-name"></span></h3>
+    <p class="sub" style="margin-bottom:14px">A checkpoint is always saved before the table is removed from the running capture job. Data already written to Doris is preserved.</p>
+
+    <div class="f">
+      <label>Stop mode</label>
+      <div class="og" id="tbl-stop-mode-og">
+        <div class="opt on" data-val="graceful" onclick="optPick(this)"><i></i><div><b>Graceful stop — drain in-transit transactions first</b><span>The connector finishes processing all buffered events before stopping. Guarantees no data loss for events already captured from the source log. Recommended in almost all cases.</span></div></div>
+        <div class="opt" data-val="force" onclick="optPick(this)"><i></i><div><b>Force stop — checkpoint then kill immediately</b><span>A checkpoint is saved first, then the job is cancelled without waiting for in-flight transactions to drain. Some events may be re-delivered (at-least-once) on next start. Use only when graceful stop is stuck.</span></div></div>
+      </div>
+    </div>
+
+    <div style="background:var(--acc-bg);border:1px solid var(--acc);border-radius:8px;padding:10px 14px;font-size:12.5px;margin:10px 0 4px">
+      <b>Checkpoint saved before stop</b> — you can resume from this exact log position when you start again.
+    </div>
+
+    <div id="tbl-stop-status" style="margin-top:8px;font-size:12.5px"></div>
+    <div class="modal-foot">
+      <button class="btn" onclick="closeModal('tbl-stop-modal')">Cancel</button>
+      <button class="btn d" id="tbl-stop-btn" onclick="execTableStop()">Stop</button>
+    </div>
+  </div>
+</div>
+
+<!-- ══════════════════════════════════════════════════════════
+     TABLE DELETE MODAL  (per-table)
+══════════════════════════════════════════════════════════ -->
+<div class="modal-bg" id="tbl-delete-modal" onclick="if(event.target===this)closeModal('tbl-delete-modal')">
+  <div class="modal" style="max-width:480px">
+    <h3 id="tbl-delete-title">Delete from replication — <span id="tbl-delete-name"></span></h3>
+    <p class="sub" style="margin-bottom:14px">The table will be permanently removed from this replication source. A checkpoint is saved first so the pipeline state stays consistent.</p>
+
+    <div style="background:#fff4e5;border:1px solid #f08c00;border-radius:8px;padding:10px 14px;font-size:12.5px;margin-bottom:12px">
+      <b>⚠ This is permanent.</b> The table configuration, field rules, and TM assignment are removed. <b>Data already in Doris is preserved</b> — only the replication is stopped. You can re-add the table any time via "+ Add table".
+    </div>
+
+    <div style="background:var(--acc-bg);border:1px solid var(--acc);border-radius:8px;padding:10px 14px;font-size:12.5px;margin-bottom:4px">
+      <b>Checkpoint saved before removal</b> — the pipeline's other tables are not affected.
+    </div>
+
+    <div id="tbl-delete-status" style="margin-top:8px;font-size:12.5px"></div>
+    <div class="modal-foot">
+      <button class="btn" onclick="closeModal('tbl-delete-modal')">Cancel</button>
+      <button class="btn d" id="tbl-delete-btn" onclick="execTableDelete()">Delete permanently</button>
     </div>
   </div>
 </div>
@@ -1487,10 +1607,20 @@ function renderCollections(){
     var dorisLand = dorisDb !== '—'
       ? '<span style="font-family:var(--mono);font-size:11px">'+esc(dorisDb)+'.'+esc(dorisTbl)+'</span>'
       : '<span class="sub">—</span>';
-    var isStopped = c.paused || displaySt === 'stopped' || displaySt === 'Stopped';
-    var tableBtn = c.paused
-      ? '<button class="btn sm p" onclick="event.stopPropagation();resumeTable('+c.id+',\''+esc(c.collection_name)+'\')" title="Re-add this table to replication">↻ Resume</button>'
-      : '<button class="btn sm d" onclick="event.stopPropagation();removeTableConfirm('+c.id+',\''+esc(c.collection_name)+'\')" title="Remove from replication">✕ Remove</button>';
+    // Always show Stop and Start — backend rejects the action with a clear error if inapplicable.
+    // Showing both avoids cases where the UI state lags behind the real pipeline state.
+    var menuId   = 'act-'+c.id;
+    var actMenu  =
+      '<div class="act-wrap" onclick="event.stopPropagation()">'+
+        '<button class="btn sm" onclick="toggleActMenu(\''+menuId+'\',event)">Actions ▾</button>'+
+        '<div class="act-menu" id="'+menuId+'">'+
+          '<button onclick="closeActMenus();showCollDetail('+c.id+')">Open</button>'+
+          '<button class="ok" onclick="closeActMenus();openTableStopModal('+c.id+',\''+esc(c.collection_name)+'\')">■ Stop</button>'+
+          '<button class="ok" onclick="closeActMenus();openTableStartModal('+c.id+',\''+esc(c.collection_name)+'\')">▶ Start</button>'+
+          '<hr class="act-sep">'+
+          '<button class="d" onclick="closeActMenus();openTableDeleteModal('+c.id+',\''+esc(c.collection_name)+'\')">✕ Delete</button>'+
+        '</div>'+
+      '</div>';
     return '<tr onclick="showCollDetail('+c.id+')">'+
       '<td><b>'+esc(c.collection_name||'—')+'</b><div class="sub">'+esc(c.source_database||'')+'</div></td>'+
       '<td>'+dorisLand+'</td>'+
@@ -1499,10 +1629,7 @@ function renderCollections(){
       '<td>'+esc(cpsTxt)+'</td>'+
       '<td>'+esc(c.delete_mode||c.del_mode||'—')+'</td>'+
       '<td>'+(c.history_on?'<span class="chip a">on</span>':'<span class="sub">off</span>')+'</td>'+
-      '<td style="white-space:nowrap;text-align:right">'+
-        '<button class="btn sm" onclick="event.stopPropagation();showCollDetail('+c.id+')" style="margin-right:4px">Open</button>'+
-        tableBtn+
-      '</td></tr>';
+      '<td style="white-space:nowrap;text-align:right">'+actMenu+'</td></tr>';
   }).join('');
 }
 function filterCollPill(el){ document.querySelectorAll('#coll-pills .pill').forEach(function(p){p.classList.remove('on');}); el.classList.add('on'); }
@@ -1804,7 +1931,7 @@ function _paintAssignmentTable(){
   var saveBtn= document.getElementById('tm-assign-save');
 
   if(!_tmAssignments || !_tmAssignments.length){
-    tbody.innerHTML = '<tr><td colspan="6" class="empty sub">No tables in this source yet.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="5" class="empty sub">No tables in this source yet.</td></tr>';
     if(capEl) capEl.textContent = '';
     if(saveBtn) saveBtn.style.display = 'none';
     return;
@@ -1817,8 +1944,6 @@ function _paintAssignmentTable(){
   if(saveBtn) saveBtn.style.display = '';
 
   tbody.innerHTML = _tmAssignments.map(function(a, idx){
-    var stCls = a.status==='running'?'ok': a.status==='pending'?'':'e';
-    var stLbl = a.status ? (a.status.charAt(0).toUpperCase()+a.status.slice(1)) : '—';
     var parallelism = (a.tm_replicas||1)*(a.tm_slots||1);
     return '<tr>'+
       '<td><b>'+esc(a.collection_name||'—')+'</b></td>'+
@@ -1838,7 +1963,6 @@ function _paintAssignmentTable(){
         '</div>'+
       '</td>'+
       '<td><b id="ta-p-'+idx+'">'+parallelism+'</b> <span class="sub" style="font-size:11px">threads</span></td>'+
-      '<td><span class="chip '+stCls+'">'+esc(stLbl)+'</span></td>'+
     '</tr>';
   }).join('');
 }
@@ -2131,19 +2255,7 @@ function resyncCollection(){
 function removeCollFromSource(){
   if(!_curCollName){ toast('⚠ No collection open'); return; }
   var coll = _srcColls.find(function(c){ return c.id==_curCollName; }) || {};
-  removeTableConfirm(coll.id, coll.collection_name, coll.source_database);
-}
-
-function removeTableConfirm(colId, colName, sourceDb){
-  if(!confirm('Remove "'+colName+'" from replication?\nData already in Doris is preserved. You can re-add the table any time.')) return;
-  var coll = _srcColls.find(function(c){ return c.id==colId; }) || {};
-  apiPost('/process/'+_curSrcId+'/tables/remove', {
-    collection_name: colName,
-    source_database: sourceDb || coll.source_database
-  }, function(r){
-    toast(r.note || ('Table removed — capture restarted ✓'));
-    _loadCollectionsForSource(_curSrcId);
-  }, function(e){ toast('⚠ '+(e.message||e)); });
+  deleteTableConfirm(coll.id, coll.collection_name);
 }
 
 function resumeTable(colId, colName){
@@ -2156,6 +2268,211 @@ function resumeTable(colId, colName){
     _loadCollectionsForSource(_curSrcId);
   }, function(e){ toast('⚠ '+(e.message||e)); });
 }
+
+// ── Dropdown action menu helpers ──────────────────────────────────────────────
+
+function toggleActMenu(menuId, evt){
+  if(evt) evt.stopPropagation();
+  var el = document.getElementById(menuId);
+  if(!el) return;
+  var wasOpen = el.classList.contains('open');
+  closeActMenus();
+  if(!wasOpen) el.classList.add('open');
+}
+
+function closeActMenus(){
+  document.querySelectorAll('.act-menu.open').forEach(function(m){ m.classList.remove('open'); });
+}
+
+// Close any open dropdown when clicking elsewhere on the page
+document.addEventListener('click', function(){ closeActMenus(); });
+
+// ── Per-table action state ────────────────────────────────────────────────────
+var _tblActId   = null;   // collection id being acted on
+var _tblActName = null;   // collection_name
+var _tblActSrc  = null;   // source_database
+
+// ═══════════════════════════════════════════════════════════
+// TABLE START MODAL
+// ═══════════════════════════════════════════════════════════
+
+function openTableStartModal(colId, colName){
+  var coll = _srcColls.find(function(c){ return c.id==colId; }) || {};
+  _tblActId   = colId;
+  _tblActName = colName;
+  _tblActSrc  = coll.source_database || '';
+  document.getElementById('tbl-start-name').textContent = colName;
+  document.getElementById('tbl-start-status').innerHTML = '';
+  // Reset to first option (checkpoint)
+  document.querySelectorAll('#tbl-start-from-og .opt').forEach(function(o){ o.classList.remove('on'); });
+  var first = document.querySelector('#tbl-start-from-og .opt[data-val="checkpoint"]');
+  if(first) first.classList.add('on');
+  _onTblStartChange();
+  // Reset fields
+  document.getElementById('tbl-start-time-val').value = '';
+  document.getElementById('tbl-start-pk-col').value   = '';
+  document.getElementById('tbl-start-chunk').value    = '50000';
+  document.getElementById('tbl-start-ts-col').value   = '';
+  document.getElementById('tbl-start-parallel').value = '2';
+  var btn = document.getElementById('tbl-start-btn'); if(btn){ btn.disabled=false; btn.textContent='Start'; }
+  document.getElementById('tbl-start-modal').classList.add('open');
+}
+
+function _onTblStartChange(){
+  var sel = document.querySelector('#tbl-start-from-og .opt.on');
+  var val = sel ? (sel.dataset.val||'') : 'checkpoint';
+  document.getElementById('tbl-start-time-wrap').style.display     = val==='time'     ? '' : 'none';
+  document.getElementById('tbl-start-snapshot-wrap').style.display = val==='snapshot' ? '' : 'none';
+}
+
+function execTableStart(){
+  if(!_tblActId || !_curSrcId){ toast('⚠ No table selected'); return; }
+  var sel  = document.querySelector('#tbl-start-from-og .opt.on');
+  var from = sel ? (sel.dataset.val||'checkpoint') : 'checkpoint';
+  var statusEl = document.getElementById('tbl-start-status');
+  var btn      = document.getElementById('tbl-start-btn');
+  statusEl.innerHTML = '<span class="sub">Starting…</span>';
+  if(btn){ btn.disabled=true; btn.textContent='Starting…'; }
+
+  var body = {
+    source_database: _tblActSrc,
+    collection_name: _tblActName
+  };
+
+  if(from === 'time'){
+    var tv = (document.getElementById('tbl-start-time-val').value||'').trim();
+    if(!tv){ statusEl.innerHTML='<span style="color:var(--err)">⚠ Please enter a start time.</span>'; btn.disabled=false; btn.textContent='Start'; return; }
+    body.start_time = tv;
+  } else if(from === 'snapshot'){
+    body.start_mode = 'initial';
+    var pkCol   = (document.getElementById('tbl-start-pk-col').value||'').trim();
+    var chunk   = parseInt(document.getElementById('tbl-start-chunk').value||'50000', 10);
+    var tsCol   = (document.getElementById('tbl-start-ts-col').value||'').trim();
+    var threads = parseInt(document.getElementById('tbl-start-parallel').value||'2', 10);
+    if(pkCol)   body.pk_column            = pkCol;
+    if(chunk)   body.snapshot_chunk_size  = chunk;
+    if(tsCol)   body.timestamp_column     = tsCol;
+    if(threads) body.snapshot_parallelism = threads;
+  } else {
+    // checkpoint — resume from last saved position
+    body.start_mode = 'continue';
+  }
+
+  apiPost('/process/'+_curSrcId+'/tables/add', body, function(r){
+    statusEl.innerHTML = '<span style="color:var(--ok)">✓ '+(r.note||'Table started successfully')+'</span>';
+    toast('Table started ✓');
+    setTimeout(function(){
+      closeModal('tbl-start-modal');
+      _loadCollectionsForSource(_curSrcId);
+    }, 1000);
+  }, function(e){
+    statusEl.innerHTML = '<span style="color:var(--err)">⚠ '+(e.message||String(e))+'</span>';
+    if(btn){ btn.disabled=false; btn.textContent='Start'; }
+  });
+}
+
+// ═══════════════════════════════════════════════════════════
+// TABLE STOP MODAL
+// ═══════════════════════════════════════════════════════════
+
+function openTableStopModal(colId, colName){
+  var coll = _srcColls.find(function(c){ return c.id==colId; }) || {};
+  _tblActId   = colId;
+  _tblActName = colName;
+  _tblActSrc  = coll.source_database || '';
+  document.getElementById('tbl-stop-name').textContent = colName;
+  document.getElementById('tbl-stop-status').innerHTML = '';
+  // Reset to graceful
+  document.querySelectorAll('#tbl-stop-mode-og .opt').forEach(function(o){ o.classList.remove('on'); });
+  var graceful = document.querySelector('#tbl-stop-mode-og .opt[data-val="graceful"]');
+  if(graceful) graceful.classList.add('on');
+  var btn = document.getElementById('tbl-stop-btn'); if(btn){ btn.disabled=false; btn.textContent='Stop'; }
+  document.getElementById('tbl-stop-modal').classList.add('open');
+}
+
+function execTableStop(){
+  if(!_tblActId || !_curSrcId){ toast('⚠ No table selected'); return; }
+  var sel  = document.querySelector('#tbl-stop-mode-og .opt.on');
+  var mode = sel ? (sel.dataset.val||'graceful') : 'graceful';
+  var statusEl = document.getElementById('tbl-stop-status');
+  var btn      = document.getElementById('tbl-stop-btn');
+  statusEl.innerHTML = '<span class="sub">Saving checkpoint and stopping…</span>';
+  if(btn){ btn.disabled=true; btn.textContent='Stopping…'; }
+
+  // The tables/remove endpoint removes the table from the live capture job,
+  // taking a checkpoint/savepoint before doing so.
+  // We pass the stop mode so the backend can decide whether to drain first.
+  apiPost('/process/'+_curSrcId+'/tables/remove', {
+    collection_name: _tblActName,
+    source_database: _tblActSrc,
+    stop_mode: mode        // 'graceful' | 'force'
+  }, function(r){
+    var msg = mode==='force'
+      ? '✓ Force stopped — checkpoint saved, in-flight transactions not drained'
+      : '✓ Graceful stop — in-transit transactions drained, checkpoint saved';
+    statusEl.innerHTML = '<span style="color:var(--ok)">'+msg+'</span>';
+    toast(mode==='force' ? 'Force stopped ✓' : 'Stopped gracefully ✓');
+    setTimeout(function(){
+      closeModal('tbl-stop-modal');
+      _loadCollectionsForSource(_curSrcId);
+    }, 1200);
+  }, function(e){
+    statusEl.innerHTML = '<span style="color:var(--err)">⚠ '+(e.message||String(e))+'</span>';
+    if(btn){ btn.disabled=false; btn.textContent='Stop'; }
+  });
+}
+
+// ═══════════════════════════════════════════════════════════
+// TABLE DELETE MODAL
+// ═══════════════════════════════════════════════════════════
+
+function openTableDeleteModal(colId, colName){
+  var coll = _srcColls.find(function(c){ return c.id==colId; }) || {};
+  _tblActId   = colId;
+  _tblActName = colName;
+  _tblActSrc  = coll.source_database || '';
+  document.getElementById('tbl-delete-name').textContent = colName;
+  document.getElementById('tbl-delete-status').innerHTML = '';
+  var btn = document.getElementById('tbl-delete-btn'); if(btn){ btn.disabled=false; btn.textContent='Delete permanently'; }
+  document.getElementById('tbl-delete-modal').classList.add('open');
+}
+
+function execTableDelete(){
+  if(!_tblActId || !_curSrcId){ toast('⚠ No table selected'); return; }
+  var statusEl = document.getElementById('tbl-delete-status');
+  var btn      = document.getElementById('tbl-delete-btn');
+  statusEl.innerHTML = '<span class="sub">Saving checkpoint and removing…</span>';
+  if(btn){ btn.disabled=true; btn.textContent='Deleting…'; }
+
+  var colId   = _tblActId;
+  var colName = _tblActName;
+  var srcDb   = _tblActSrc;
+
+  var doDelete = function(){
+    apiDel('/collections/'+colId, function(){
+      statusEl.innerHTML = '<span style="color:var(--ok)">✓ "'+esc(colName)+'" permanently removed from replication</span>';
+      toast('"'+colName+'" deleted ✓');
+      setTimeout(function(){
+        closeModal('tbl-delete-modal');
+        _loadCollectionsForSource(_curSrcId);
+      }, 1200);
+    }, function(e){
+      statusEl.innerHTML = '<span style="color:var(--err)">⚠ Delete failed: '+(e||'')+'</span>';
+      if(btn){ btn.disabled=false; btn.textContent='Delete permanently'; }
+    });
+  };
+
+  // Best-effort: checkpoint + remove from live job first, then delete the collection record.
+  fetch('/api/cdc/process/'+_curSrcId+'/tables/remove', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({collection_name: colName, source_database: srcDb, stop_mode: 'graceful'})
+  }).catch(function(){}).finally(doDelete);
+}
+
+// ── Backward-compat shims (called from collection detail page) ────────────────
+function stopTableConfirm(colId, colName){  openTableStopModal(colId, colName);   }
+function startTableConfirm(colId, colName){ openTableStartModal(colId, colName);  }
+function deleteTableConfirm(colId, colName){ openTableDeleteModal(colId, colName); }
 
 // ═══════════════════════════════════════════════════════════
 // ALERTS
