@@ -196,6 +196,8 @@ spec:
 
             - name: LOG_LEVEL
               value: "INFO"
+            - name: CDC_LOG_DIR
+              value: "/staging/logs"
 
           readinessProbe:
             httpGet:
@@ -219,6 +221,9 @@ spec:
             - name: cdc-logs-fix
               mountPath: /app/app/routers/logs.py
               subPath: logs.py
+            - name: cdc-process-engine-fix
+              mountPath: /app/app/process_engine.py
+              subPath: process_engine.py
 
           resources:
             requests:
@@ -277,6 +282,8 @@ spec:
                   key: mongodb-root-password
             - name: CDC_STAGING_BASE
               value: "/staging"
+            - name: CDC_LOG_DIR
+              value: "/staging/logs"
             - name: CDC_FLINK_NS
               value: "cdc"
             - name: LOG_LEVEL
@@ -307,6 +314,9 @@ spec:
         - name: cdc-logs-fix
           configMap:
             name: cdc-logs-fix
+        - name: cdc-process-engine-fix
+          configMap:
+            name: cdc-process-engine-fix
 
 ---
 apiVersion: v1

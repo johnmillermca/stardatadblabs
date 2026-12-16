@@ -435,7 +435,7 @@ table.t tbody tr:hover td{background:#fafbfc;cursor:pointer}
           <span class="pill" onclick="setLogLevel(this,'warnings','')">Warnings</span>
           <span class="pill" onclick="setLogLevel(this,'errors','')">Errors</span>
         </div>
-        <span class="sub" style="font-size:11px" title="Logs are stored permanently in the cdc_app.pipeline_log table (PostgreSQL). They are never auto-deleted.">Last 24 h · stored permanently in DB</span>
+        <span class="sub" style="font-size:11px" title="Logs are written to /staging/logs/pipeline-{id}.log on the PVC (worker8.local). Last 1000 lines shown. Rotated at 50 MB.">Last 1000 lines · stored on PVC /staging/logs/</span>
       </div>
       <button class="btn sm" onclick="loadCaptureLogs(_curSrcId)">↻ Refresh</button>
     </div>
@@ -1703,7 +1703,7 @@ function renderLogs(){
   if(!lines.length){
     var hint = _logPhaseFilter || _logLevelFilter
       ? ' matching the selected filter'
-      : ' in the last 24 hours — replication hasn\'t started yet or no activity';
+      : ' — replication hasn\'t started yet or no activity logged yet';
     wrap.innerHTML = '<div class="sub" style="font-family:var(--mono)">No log entries'+hint+'.</div>';
     return;
   }

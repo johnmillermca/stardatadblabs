@@ -41,7 +41,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import threading
+from collections import deque
 from datetime import datetime
+from pathlib import Path
 from typing import Optional
 
 import httpx
@@ -49,7 +52,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import (
-    Connection, Event, Pipeline, PipelineLog, PipelineSetting, PipelineTable, Setting
+    Connection, Event, Pipeline, PipelineSetting, PipelineTable, Setting
 )
 
 log = logging.getLogger(__name__)
@@ -83,6 +86,44 @@ _DEFAULTS: dict[str, str] = {
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# OS log file helpers — writes to /staging/logs/pipeline-{id}.log on PVC
+# ─────────────────────────────────────────────────────────────────────────────
+
+LOG_DIR     = Path(os.getenv("CDC_LOG_DIR",
+                              os.path.join(os.getenv("CDC_STAGING_BASE", "/staging"), "logs")))
+_file_lock  = threading.Lock()
+MAX_BYTES   = 50 * 1024 * 1024   # rotate at 50 MB
+
+
+def _log_path(pipeline_id: int) -> Path:
+    return LOG_DIR / f"pipeline-{pipeline_id}.log"
+
+
+def write_log_line(pipeline_id: int, phase: str, level: str, message: str) -> None:
+    """Append one log line to the pipeline's OS log file on the PVC."""
+    try:
+        LOG_DIR.mkdir(parents=True, exist_ok=True)
+        path = _log_path(pipeline_id)
+        ts   = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+        line = f"{ts} {level:<5} [{phase}] {message}\n"
+        with _file_lock:
+            if path.exists() and path.stat().st_size > MAX_BYTES:
+                bak = path.with_suffix(".log.1")
+                bak.unlink(missing_ok=True)
+                path.rename(bak)
+            with path.open("a", encoding="utf-8") as f:
+                f.write(line)
+    except Exception as exc:
+        log.debug("Could not write pipeline log file: %s", exc)
+
+
+async def _write_log(session, pipeline_id: int,
+                     phase: str, level: str, message: str, **kw) -> None:
+    """Write a log line to the OS log file (session arg kept for call-site compat)."""
+    write_log_line(pipeline_id, phase, level, message)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Helpers
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -92,15 +133,6 @@ async def _get_settings(session: AsyncSession, pipeline_id: int) -> dict[str, st
         select(PipelineSetting).where(PipelineSetting.pipeline_id == pipeline_id)
     )).scalars().all()}
     return {**_DEFAULTS, **ws, **ps}
-
-
-async def _write_log(session: AsyncSession, pipeline_id: int,
-                     phase: str, level: str, message: str, **kw) -> None:
-    try:
-        session.add(PipelineLog(pipeline_id=pipeline_id, phase=phase,
-                                level=level, message=message, **kw))
-    except Exception as e:
-        log.debug("Could not write pipeline log: %s", e)
 
 
 async def _flink_get(path: str) -> dict:
