@@ -313,7 +313,13 @@ def _job_header(pipeline: Pipeline, source_type: str, s: dict[str, str]) -> list
 
 
 def _doris_sink_with(doris_db: str, doris_tbl: str, s: dict[str, str]) -> list[str]:
-    """WITH-clause for the Doris sink table (flink-doris-connector 26.3.0)."""
+    """WITH-clause for the Doris sink table (flink-doris-connector 26.3.0).
+
+    sink.enable-delete=true: flink-doris-connector reads RowKind from the
+    Flink changelog stream (INSERT/UPDATE_BEFORE/UPDATE_AFTER/DELETE) and
+    translates it to Doris StreamLoad __DORIS_DELETE_SIGN__ automatically.
+    No explicit __op or row_kind column needed in the DDL.
+    """
     flush_ms    = s.get("sink_flush_interval_ms", "5000")
     max_retries = s.get("sink_max_retries", "3")
     return [
@@ -356,13 +362,13 @@ def build_oracle_capture_sql(pipeline: Pipeline, conn: Connection,
         lines += [
             f"-- ── {schema}.{tbl} → {doris_db}.{doris_tbl} ──────────────────────",
             f"CREATE TABLE `{src_id}` (",
-            # oracle-cdc 3.0.1: database_name, schema_name, table_name, op_ts, row_kind
-            f"  `__db`       STRING METADATA FROM 'database_name' VIRTUAL,",
-            f"  `__schema`   STRING METADATA FROM 'schema_name'   VIRTUAL,",
-            f"  `__table`    STRING METADATA FROM 'table_name'    VIRTUAL,",
-            f"  `__ts`       TIMESTAMP(3) METADATA FROM 'op_ts'   VIRTUAL,",
-            f"  `__row_kind` STRING METADATA FROM 'row_kind'      VIRTUAL,",
-            f"  `__data`     STRING",
+            # oracle-cdc 3.0.1 confirmed metadata keys: database_name, schema_name, table_name, op_ts
+            # row_kind is NOT available as a metadata key — RowKind comes via Flink changelog stream
+            f"  `__db`     STRING METADATA FROM 'database_name' VIRTUAL,",
+            f"  `__schema` STRING METADATA FROM 'schema_name'   VIRTUAL,",
+            f"  `__table`  STRING METADATA FROM 'table_name'    VIRTUAL,",
+            f"  `__ts`     TIMESTAMP(3) METADATA FROM 'op_ts'   VIRTUAL,",
+            f"  `__data`   STRING",
             f") WITH (",
             f"  'connector'                            = 'oracle-cdc',",
             f"  'hostname'                             = '{conn.host}',",
@@ -382,23 +388,17 @@ def build_oracle_capture_sql(pipeline: Pipeline, conn: Connection,
             f"  'scan.startup.mode'                    = 'initial'",
             f");",
             "",
+            # Doris sink: __source_ts + __data only. RowKind from Flink changelog
+            # stream is handled by sink.enable-delete=true in the connector.
             f"CREATE TABLE `{sink_id}` (",
-            f"  `__source_ts`  TIMESTAMP(3),",
-            f"  `__op`         TINYINT,",
-            f"  `__data`       STRING",
+            f"  `__source_ts` TIMESTAMP(3),",
+            f"  `__data`      STRING",
             f") WITH (",
         ] + _doris_sink_with(doris_db, doris_tbl, s) + [
             f");",
             "",
             f"INSERT INTO `{sink_id}`",
-            f"  SELECT `__ts`,",
-            f"    CASE `__row_kind`",
-            f"      WHEN '+I' THEN CAST(0 AS TINYINT)",
-            f"      WHEN '+U' THEN CAST(1 AS TINYINT)",
-            f"      WHEN '-U' THEN CAST(1 AS TINYINT)",
-            f"      WHEN '-D' THEN CAST(2 AS TINYINT)",
-            f"      ELSE CAST(0 AS TINYINT) END,",
-            f"    `__data`",
+            f"  SELECT `__ts`, `__data`",
             f"  FROM `{src_id}`;",
             "",
         ]
@@ -429,13 +429,13 @@ def build_postgres_capture_sql(pipeline: Pipeline, conn: Connection,
         lines += [
             f"-- ── {schema}.{tbl} → {doris_db}.{doris_tbl} ──────────────────────",
             f"CREATE TABLE `{src_id}` (",
-            # postgres-cdc 3.0.1: database_name, schema_name, table_name, op_ts, row_kind
-            f"  `__db`       STRING METADATA FROM 'database_name' VIRTUAL,",
-            f"  `__schema`   STRING METADATA FROM 'schema_name'   VIRTUAL,",
-            f"  `__table`    STRING METADATA FROM 'table_name'    VIRTUAL,",
-            f"  `__ts`       TIMESTAMP(3) METADATA FROM 'op_ts'   VIRTUAL,",
-            f"  `__row_kind` STRING METADATA FROM 'row_kind'      VIRTUAL,",
-            f"  `__data`     STRING",
+            # postgres-cdc 3.0.1 confirmed metadata keys: database_name, schema_name, table_name, op_ts
+            # row_kind NOT available as metadata key — RowKind via Flink changelog stream
+            f"  `__db`     STRING METADATA FROM 'database_name' VIRTUAL,",
+            f"  `__schema` STRING METADATA FROM 'schema_name'   VIRTUAL,",
+            f"  `__table`  STRING METADATA FROM 'table_name'    VIRTUAL,",
+            f"  `__ts`     TIMESTAMP(3) METADATA FROM 'op_ts'   VIRTUAL,",
+            f"  `__data`   STRING",
             f") WITH (",
             f"  'connector'                   = 'postgres-cdc',",
             f"  'hostname'                    = '{conn.host}',",
@@ -453,22 +453,14 @@ def build_postgres_capture_sql(pipeline: Pipeline, conn: Connection,
             f");",
             "",
             f"CREATE TABLE `{sink_id}` (",
-            f"  `__source_ts`  TIMESTAMP(3),",
-            f"  `__op`         TINYINT,",
-            f"  `__data`       STRING",
+            f"  `__source_ts` TIMESTAMP(3),",
+            f"  `__data`      STRING",
             f") WITH (",
         ] + _doris_sink_with(doris_db, doris_tbl, s) + [
             f");",
             "",
             f"INSERT INTO `{sink_id}`",
-            f"  SELECT `__ts`,",
-            f"    CASE `__row_kind`",
-            f"      WHEN '+I' THEN CAST(0 AS TINYINT)",
-            f"      WHEN '+U' THEN CAST(1 AS TINYINT)",
-            f"      WHEN '-U' THEN CAST(1 AS TINYINT)",
-            f"      WHEN '-D' THEN CAST(2 AS TINYINT)",
-            f"      ELSE CAST(0 AS TINYINT) END,",
-            f"    `__data`",
+            f"  SELECT `__ts`, `__data`",
             f"  FROM `{src_id}`;",
             "",
         ]
@@ -500,8 +492,7 @@ def build_mongodb_capture_sql(pipeline: Pipeline, conn: Connection,
             f"-- ── {db}.{col} → {doris_db}.{doris_tbl} ───────────────────────────",
             f"CREATE TABLE `{src_id}` (",
             f"  `_id`    STRING,",
-            # mongodb-cdc 3.0.1: op_type (+I/-D/+U/-U), op_ts
-            f"  `__op`   STRING METADATA FROM 'op_type' VIRTUAL,",
+            # mongodb-cdc 3.0.1: op_ts confirmed. RowKind from changelog stream.
             f"  `__ts`   TIMESTAMP(3) METADATA FROM 'op_ts' VIRTUAL,",
             f"  `__data` STRING",
             f") WITH (",
@@ -521,22 +512,14 @@ def build_mongodb_capture_sql(pipeline: Pipeline, conn: Connection,
             f");",
             "",
             f"CREATE TABLE `{sink_id}` (",
-            f"  `__source_ts`  TIMESTAMP(3),",
-            f"  `__op`         TINYINT,",
-            f"  `__data`       STRING",
+            f"  `__source_ts` TIMESTAMP(3),",
+            f"  `__data`      STRING",
             f") WITH (",
         ] + _doris_sink_with(doris_db, doris_tbl, s) + [
             f");",
             "",
             f"INSERT INTO `{sink_id}`",
-            f"  SELECT `__ts`,",
-            f"    CASE `__op`",
-            f"      WHEN '+I' THEN CAST(0 AS TINYINT)",
-            f"      WHEN '+U' THEN CAST(1 AS TINYINT)",
-            f"      WHEN '-U' THEN CAST(1 AS TINYINT)",
-            f"      WHEN '-D' THEN CAST(2 AS TINYINT)",
-            f"      ELSE CAST(0 AS TINYINT) END,",
-            f"    `__data`",
+            f"  SELECT `__ts`, `__data`",
             f"  FROM `{src_id}`;",
             "",
         ]
@@ -595,14 +578,11 @@ async def ensure_doris_table(session: AsyncSession, pipeline: Pipeline,
             if col.get("key"):
                 key_cols.append(f"`{name}`")
 
-        # CDC columns written by flink-doris-connector direct job:
-        #   __source_ts  (TIMESTAMP from op_ts)
-        #   __op         (TINYINT: 0=insert 1=update 2=delete)
-        #   __data       (STRING: full JSON row from CDC)
-        # We store them alongside any introspected source columns.
+        # Flink CDC job writes: __source_ts (from op_ts), __data (full JSON row).
+        # RowKind (insert/update/delete) is handled by flink-doris-connector
+        # automatically via __DORIS_DELETE_SIGN__ — no explicit __op column needed.
         col_defs += [
-            "  `__op` TINYINT NULL COMMENT '0=insert 1=update 2=delete'",
-            "  `__source_ts` DATETIME NULL",
+            "  `__source_ts` DATETIME NULL COMMENT 'CDC event timestamp'",
             "  `__data` TEXT NULL COMMENT 'full CDC row JSON'",
             "  `__ingested_at` DATETIME DEFAULT CURRENT_TIMESTAMP",
         ]
