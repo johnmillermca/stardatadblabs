@@ -107,7 +107,11 @@ spec:
       selfHeal: true
     syncOptions:
       - CreateNamespace=true
-      - ServerSideApply=true
+      # Note: ServerSideApply removed — SSA makes argocd-controller the
+      # field owner for spec fields, which prevents ignoreDifferences from
+      # working for the dynamic scaling fields (replicas, slots, memory).
+      # With client-side apply, ArgoCD honours the ignoreDifferences rules
+      # and will NOT revert live patches made by the CDC API.
       - RespectIgnoreDifferences=true
 
 ---
