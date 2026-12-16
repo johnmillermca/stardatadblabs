@@ -331,7 +331,7 @@ def _doris_sink_with(doris_db: str, doris_tbl: str, s: dict[str, str]) -> list[s
         f"  'sink.properties.format'            = 'json',",
         f"  'sink.properties.read_json_by_line' = 'true',",
         f"  'sink.enable-delete'                = 'true',",
-        f"  'sink.buffer-flush.max-rows'        = '500',",
+        f"  'sink.buffer-flush.max-rows'        = '10000',",
         f"  'sink.buffer-flush.interval'        = '{flush_ms}ms',",
         f"  'sink.max-retries'                  = '{max_retries}'",
     ]
