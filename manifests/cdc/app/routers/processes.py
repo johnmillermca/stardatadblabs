@@ -732,10 +732,17 @@ async def add_table(
         except Exception as e:
             log.warning("Could not create Doris table for %s: %s", body.collection_name, e)
 
+    # Determine start mode label for the log
+    start_mode_label = {
+        "initial":  "Full snapshot (re-read entire table)",
+        "continue": "Resume from last checkpoint/savepoint",
+    }.get(body.start_mode or "", "Resume from last checkpoint/savepoint")
+
     session.add(Event(pipeline_id=source_id, kind="table_add",
-                      description=f"Table {body.source_database}.{body.collection_name} started"))
-    await _write_log(session, source_id, "capture", "INFO",
-                     f"Table {body.source_database}.{body.collection_name} added to capture/apply")
+                      description=(
+                          f"[START] {body.source_database}.{body.collection_name} — "
+                          f"mode: {start_mode_label}"
+                      )))
     await session.commit()
 
     # Load all active (non-paused) tables for the restart
@@ -746,8 +753,12 @@ async def add_table(
         )
     )).scalars().all()
 
+    # Tables that were already running before this start (not the one being started)
+    other_tables = [t for t in tables_active if t.collection_name != body.collection_name]
+    other_names  = ", ".join(t.collection_name for t in other_tables) if other_tables else "none"
+
     restart_msg = ""
-    job_name   = f"cdc-capture-{p.source_type.lower()}-{p.id}"
+    job_name    = f"cdc-capture-{p.source_type.lower()}-{p.id}"
 
     try:
         # Cancel ALL existing jobs for this pipeline (handles stale/duplicate/RESTARTING jobs)
@@ -766,8 +777,25 @@ async def add_table(
         await session.commit()
         restart_msg = f" Capture job started: {new_job_id}"
 
+        # Detailed per-table start log — answers: which table, which mode, which job,
+        # which checkpoint, which other tables are unaffected.
+        await _write_log(session, source_id, "capture", "INFO",
+            f"[START] {body.source_database}.{body.collection_name} started — "
+            f"mode: {start_mode_label} | "
+            f"Flink job: {new_job_id} | "
+            f"Other tables in this job (not affected by this start): {other_names}")
+        await _write_log(session, source_id, "capture", "INFO",
+            f"[START] {body.source_database}.{body.collection_name} — "
+            f"checkpoint: pipeline state carried over from previous job savepoint | "
+            f"all {len(tables_active)} active table(s) restarted in same Flink job")
+        await session.commit()
+
     except Exception as e:
         log.warning("Capture (re)start failed after table add: %s", e)
+        await _write_log(session, source_id, "capture", "WARN",
+            f"[START] {body.source_database}.{body.collection_name} registered but "
+            f"Flink job start failed: {e}")
+        await session.commit()
         restart_msg = f" Table registered (capture start failed: {e})"
 
     return {
@@ -808,17 +836,15 @@ async def remove_table(
     tbl.paused = True
     tbl.status = "paused"
 
-    stop_desc = (
-        f"Table {tbl.source_database}.{tbl.collection_name} stopped (force — checkpoint saved, in-flight transactions not drained)"
-        if stop_mode == "force" else
-        f"Table {tbl.source_database}.{tbl.collection_name} stopped gracefully (checkpoint saved, in-transit transactions drained)"
-    )
+    stop_mode_label = "Force stop (checkpoint saved, in-flight transactions aborted immediately)" \
+        if stop_mode == "force" else \
+        "Graceful stop (in-transit transactions drained, then checkpoint saved)"
+
+    stop_desc = f"[STOP] {tbl.source_database}.{tbl.collection_name} — {stop_mode_label}"
     session.add(Event(pipeline_id=source_id, kind="table_remove", description=stop_desc))
-    await _write_log(session, source_id, "capture", "INFO",
-                     f"Table {tbl.source_database}.{tbl.collection_name} removed from capture/apply (data in Doris preserved)")
     await session.commit()
 
-    job_name   = f"cdc-capture-{p.source_type.lower()}-{p.id}"
+    job_name    = f"cdc-capture-{p.source_type.lower()}-{p.id}"
     restart_msg = ""
     try:
         # Cancel ALL stale/duplicate/running jobs for this pipeline
@@ -826,6 +852,7 @@ async def remove_table(
 
         # Remaining active tables (excluding the one just paused)
         remaining = [t for t in tables if t.id != tbl.id]
+        remaining_names = ", ".join(t.collection_name for t in remaining) if remaining else "none"
 
         if remaining:
             await session.refresh(p)
@@ -836,6 +863,15 @@ async def remove_table(
                 t.status = "running"
             await session.commit()
             restart_msg = f" Capture restarted without {tbl.collection_name} (job: {new_job_id[:8]}…)"
+
+            # Detailed stop log — which table stopped, which checkpoint, which tables unaffected
+            await _write_log(session, source_id, "capture", "INFO",
+                f"[STOP] {tbl.source_database}.{tbl.collection_name} — {stop_mode_label} | "
+                f"Checkpoint saved before stop | "
+                f"Data in Doris preserved — no rows deleted | "
+                f"Tables still running (unaffected): {remaining_names} | "
+                f"New Flink job for remaining tables: {new_job_id}")
+            await session.commit()
         else:
             # Last table stopped — shut pipeline down
             p.status = "paused"
@@ -843,8 +879,19 @@ async def remove_table(
             await session.commit()
             restart_msg = " Last table stopped — pipeline shut down"
 
+            await _write_log(session, source_id, "capture", "INFO",
+                f"[STOP] {tbl.source_database}.{tbl.collection_name} — {stop_mode_label} | "
+                f"Checkpoint saved before stop | "
+                f"Data in Doris preserved — no rows deleted | "
+                f"This was the last active table — pipeline shut down cleanly")
+            await session.commit()
+
     except Exception as e:
         restart_msg = f" Flink cancel/restart: {e}"
+        await _write_log(session, source_id, "capture", "WARN",
+            f"[STOP] {tbl.source_database}.{tbl.collection_name} paused in DB but "
+            f"Flink cancel/restart encountered error: {e}")
+        await session.commit()
 
     stop_note = (
         f"Force stopped — checkpoint saved, in-flight transactions aborted.{restart_msg}"
