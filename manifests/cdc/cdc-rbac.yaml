@@ -80,8 +80,9 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
 
 ---
-# Role: cdc-api needs to exec into Flink JM pod (for sql-client.sh submission)
-# and list pods to auto-detect the JM pod name.
+# Role: cdc-api needs to exec into Flink JM pod (for sql-client.sh submission),
+# list pods to auto-detect the JM pod name, and patch FlinkDeployment for
+# dynamic Task Manager scaling via the Flink Kubernetes Operator.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -97,6 +98,10 @@ rules:
   - apiGroups: [""]
     resources: ["pods/log"]
     verbs: ["get", "list"]
+  # Allow cdc-api to read and patch FlinkDeployments for TM scaling
+  - apiGroups: ["flink.apache.org"]
+    resources: ["flinkdeployments"]
+    verbs: ["get", "list", "patch", "update"]
 
 ---
 apiVersion: rbac.authorization.k8s.io/v1

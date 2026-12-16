@@ -64,6 +64,15 @@ async def init_db() -> None:
 
     async with get_engine().begin() as conn:
         await conn.run_sync(ModelBase.metadata.create_all)
+        # ── Additive migrations ────────────────────────────────────────────────
+        # ALTER TABLE … ADD COLUMN IF NOT EXISTS is idempotent in PostgreSQL 9.6+.
+        # Add new columns here whenever the model gains a column so existing
+        # deployments are automatically migrated on the next startup.
+        for sql in [
+            "ALTER TABLE pipeline_table ADD COLUMN IF NOT EXISTS tm_replicas INTEGER NOT NULL DEFAULT 1",
+            "ALTER TABLE pipeline_table ADD COLUMN IF NOT EXISTS tm_slots    INTEGER NOT NULL DEFAULT 1",
+        ]:
+            await conn.execute(__import__("sqlalchemy").text(sql))
 
     # Ensure the default tenant (id=1) exists.
     # Values come from env vars set in the deployment — no hardcoded strings.

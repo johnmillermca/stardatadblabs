@@ -171,6 +171,14 @@ class PipelineTable(Base):
     history_days:    Mapped[int]  = mapped_column(Integer, default=400)
     paused:          Mapped[bool] = mapped_column(Boolean, default=False)
     status:          Mapped[str]  = mapped_column(String(30), default="pending")
+    # ── Per-table Task Manager assignment ─────────────────────────────────────
+    # tm_replicas: how many TM pods are dedicated to this table.
+    #   1 (default) = share the common pool; 2+ = dedicated sub-pool.
+    # tm_slots: parallel-reader slots per TM for this table.
+    #   Overrides the cluster default for this table's Flink operator.
+    # effective_parallelism = tm_replicas × tm_slots.
+    tm_replicas:     Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    tm_slots:        Mapped[int] = mapped_column(Integer, default=1, server_default="1")
 
 
 class FieldMap(Base):

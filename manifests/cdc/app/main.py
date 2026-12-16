@@ -30,6 +30,7 @@ from app.routers import (
     alerts,
     collections,
     connections,
+    flink_cluster,
     jobs,
     logs,
     metrics,
@@ -82,6 +83,9 @@ app.include_router(metrics.router)
 app.include_router(settings.router)
 app.include_router(logs.router)
 app.include_router(processes.router)
+# Flink cluster management — Task Manager scaling, slots, memory
+app.include_router(flink_cluster.router)
+app.include_router(flink_cluster.sources_router)
 
 
 @app.on_event("startup")
@@ -125,7 +129,7 @@ async def stats() -> dict:
 async def root() -> dict:
     return {
         "service": "StarData CDC API",
-        "version": "1.1.0",
+        "version": "1.2.0",
         "endpoints": [
             "/api/cdc/health",
             "/api/cdc/docs",
@@ -140,5 +144,6 @@ async def root() -> dict:
             "/api/cdc/settings",
             "/api/cdc/logs",
             "/api/cdc/process",
+            "/api/cdc/flink/cluster",
         ],
     }
