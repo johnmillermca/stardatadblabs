@@ -78,13 +78,18 @@ def _fmt_log(r: PipelineLog) -> dict:
 @router.get("/{source_id}")
 async def get_logs(
     source_id: int,
-    phase: Optional[str] = Query(None, description="capture|routing|apply"),
+    phase: Optional[str] = Query(None, description="capture|routing|apply|warnings|errors"),
     level: Optional[str] = Query(None, description="INFO|WARN|ERROR"),
-    since_minutes: int = Query(60, description="Return logs from the last N minutes"),
-    limit: int = Query(200, le=1000),
+    since_minutes: int = Query(240, description="Return logs from the last N minutes"),
+    limit: int = Query(500, le=2000),
     session: AsyncSession = Depends(get_session),
 ):
-    """Return pipeline logs for all phases, newest first."""
+    """
+    Return pipeline logs, newest first.
+    By default excludes high-frequency 'routing' checkpoint noise so that
+    capture [START]/[STOP] action entries are visible in the default All view.
+    Pass phase=routing explicitly to see routing-only logs.
+    """
     since = datetime.utcnow() - timedelta(minutes=since_minutes)
     q = (
         select(PipelineLog)
@@ -95,8 +100,20 @@ async def get_logs(
         .order_by(desc(PipelineLog.created_at))
         .limit(limit)
     )
-    if phase:
+
+    if phase == "warnings":
+        # Special virtual filter: WARN + ERROR across all phases
+        q = q.where(PipelineLog.level.in_(["WARN", "ERROR"]))
+    elif phase == "errors":
+        q = q.where(PipelineLog.level == "ERROR")
+    elif phase:
+        # Explicit phase requested
         q = q.where(PipelineLog.phase == phase)
+    else:
+        # Default "All" view: exclude high-frequency routing checkpoint noise.
+        # The user wants to see capture/apply actions, not every 10-second checkpoint ping.
+        q = q.where(PipelineLog.phase != "routing")
+
     if level:
         q = q.where(PipelineLog.level == level)
 

@@ -431,8 +431,9 @@ table.t tbody tr:hover td{background:#fafbfc;cursor:pointer}
           <span class="pill on" onclick="setLogLevel(this,'','')">All</span>
           <span class="pill" onclick="setLogLevel(this,'capture','')">Capture</span>
           <span class="pill" onclick="setLogLevel(this,'apply','')">Apply</span>
-          <span class="pill" onclick="setLogLevel(this,'','WARN')">Warnings</span>
-          <span class="pill" onclick="setLogLevel(this,'','ERROR')">Errors</span>
+          <span class="pill" onclick="setLogLevel(this,'routing','')">Routing</span>
+          <span class="pill" onclick="setLogLevel(this,'warnings','')">Warnings</span>
+          <span class="pill" onclick="setLogLevel(this,'errors','')">Errors</span>
         </div>
       </div>
       <button class="btn sm" onclick="loadCaptureLogs(_curSrcId)">↻ Refresh</button>
@@ -1707,25 +1708,57 @@ function renderLogs(){
   }
   wrap.innerHTML = lines.map(function(l){
     var lvl   = (l.level||'INFO').toUpperCase();
-    var phase = l.phase ? '<span style="color:var(--faint);margin-right:8px">['+esc(l.phase)+']</span>' : '';
-    var color = lvl==='ERROR'?'var(--err)': lvl==='WARN'?'var(--warn)': lvl==='DEBUG'?'var(--faint)': 'var(--ink)';
+    var msg   = l.message||l.msg||JSON.stringify(l);
     var ts    = l.created_at||l.ts||l.timestamp||l.time||'';
-    // Trim to seconds for readability
     if(ts && ts.length>19) ts = ts.substring(0,19).replace('T',' ');
-    var msg   = esc(l.message||l.msg||JSON.stringify(l));
-    var tsStr = ts ? '<span style="color:var(--faint);margin-right:10px">'+esc(ts)+'</span>' : '';
-    var lvlStr = '<span style="color:'+color+';font-weight:600;min-width:50px;display:inline-block;margin-right:6px">'+esc(lvl)+'</span>';
+
+    // Detect [START]/[STOP] action entries — highlight distinctively
+    var isStart = msg.indexOf('[START]') === 0;
+    var isStop  = msg.indexOf('[STOP]')  === 0;
+    var isAction = isStart || isStop;
+
+    var rowBg    = isStart ? 'background:#edfbf0;border-left:3px solid var(--ok)' :
+                   isStop  ? 'background:#fff8f0;border-left:3px solid #f08c00' : '';
+    var color    = isAction ? 'var(--ink)' :
+                   lvl==='ERROR'?'var(--err)': lvl==='WARN'?'var(--warn)': lvl==='DEBUG'?'var(--faint)': 'var(--ink)';
+
+    // For [START]/[STOP] entries, split on ' | ' and render each part on its own line
+    var msgHtml;
+    if(isAction){
+      var parts = msg.split(' | ');
+      msgHtml = parts.map(function(p,i){
+        var styled = esc(p);
+        if(i===0){
+          // First part: bold action label
+          styled = '<b>'+styled+'</b>';
+        }
+        return '<div style="padding-left:'+(i===0?'0':'16px')+'">'+styled+'</div>';
+      }).join('');
+    } else {
+      msgHtml = '<span style="white-space:pre-wrap;word-break:break-all">'+esc(msg)+'</span>';
+    }
+
+    var phase  = l.phase && !isAction ? '<span style="color:var(--faint);margin-right:8px">['+esc(l.phase)+']</span>' : '';
+    var tsStr  = ts ? '<span style="color:var(--faint);margin-right:10px;flex-shrink:0">'+esc(ts)+'</span>' : '';
+    var lvlStr = '<span style="color:'+color+';font-weight:600;min-width:50px;display:inline-block;margin-right:6px;flex-shrink:0">'+esc(lvl)+'</span>';
+
     // Extra context (table, rows_applied, flink_job_id)
     var extra = '';
-    if(l.table_name)    extra += ' <span class="sub">['+esc(l.table_name)+']</span>';
+    if(l.table_name)     extra += ' <span class="sub">['+esc(l.table_name)+']</span>';
     if(l.rows_applied!=null) extra += ' <span class="sub">rows:'+l.rows_applied+'</span>';
-    if(l.flink_job_id)  extra += ' <span class="sub">job:'+esc(l.flink_job_id)+'</span>';
-    return '<div style="padding:3px 0;border-bottom:1px solid var(--line2);white-space:pre-wrap;word-break:break-all">'+tsStr+lvlStr+phase+msg+extra+'</div>';
+    if(l.flink_job_id)   extra += ' <span class="sub">job:'+esc(l.flink_job_id)+'</span>';
+
+    return '<div style="padding:5px 8px;margin:2px 0;border-radius:4px;border-bottom:1px solid var(--line2);'+rowBg+'">'+
+             '<div style="display:flex;align-items:flex-start">'+tsStr+lvlStr+phase+
+             '<div style="flex:1">'+msgHtml+extra+'</div>'+
+           '</div></div>';
   }).join('');
   wrap.scrollTop = wrap.scrollHeight;
 }
 
 function setLogLevel(el, phase, level){
+  // phase is now sent directly to API as ?phase=X (e.g. 'capture', 'routing', 'warnings', 'errors')
+  // level is kept for legacy but no longer needed since warnings/errors are virtual phases
   _logPhaseFilter = phase || '';
   _logLevelFilter = level || '';
   document.querySelectorAll('#log-level-pills .pill').forEach(function(p){ p.classList.remove('on'); });
