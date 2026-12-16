@@ -669,55 +669,55 @@ async def add_table(
         )
     )).scalar_one_or_none()
 
+    action = "unpaused"
+
     if existing:
-        if existing.paused:
-            existing.paused = False
-            existing.status = "pending"
-            # Persist snapshot options on the row so the capture restart picks them up
-            if body.snapshot_chunk_size:  existing.snapshot_chunk_size  = body.snapshot_chunk_size
-            if body.pk_column:            existing.pk_column             = body.pk_column
-            if body.timestamp_column:     existing.timestamp_column      = body.timestamp_column
-            if body.snapshot_parallelism: existing.snapshot_parallelism  = body.snapshot_parallelism
-            await session.commit()
-            return {"ok": True, "action": "unpaused", "table": body.collection_name}
-        return {"ok": True, "action": "already_active", "table": body.collection_name,
-                "note": "Table is already running — nothing to start."}
-
-    # resume_only=True means the caller only wants to restart an existing stopped table.
-    # If the table was deleted from DB (not found above), refuse to recreate it silently.
-    if body.resume_only:
-        raise HTTPException(
-            404,
-            f"Table '{body.collection_name}' does not exist in this pipeline. "
-            f"Use '+ Add table' to add it fresh."
+        if not existing.paused:
+            return {"ok": True, "action": "already_active", "table": body.collection_name,
+                    "note": "Table is already running — nothing to start."}
+        # Unpause the existing stopped record
+        existing.paused = False
+        existing.status = "pending"
+        # Persist snapshot options so the capture restart picks them up
+        if body.snapshot_chunk_size:  existing.snapshot_chunk_size  = body.snapshot_chunk_size
+        if body.pk_column:            existing.pk_column             = body.pk_column
+        if body.timestamp_column:     existing.timestamp_column      = body.timestamp_column
+        if body.snapshot_parallelism: existing.snapshot_parallelism  = body.snapshot_parallelism
+        tbl = existing
+    else:
+        # resume_only=True — table was deleted; refuse to recreate it
+        if body.resume_only:
+            raise HTTPException(
+                404,
+                f"Table '{body.collection_name}' does not exist in this pipeline. "
+                f"Use '+ Add table' to add it fresh."
+            )
+        action = "added"
+        tbl = PipelineTable(
+            pipeline_id=source_id,
+            source_database=body.source_database,
+            collection_name=body.collection_name,
+            doris_db=body.doris_db or _doris_db(p.source_type, body.source_database),
+            doris_table=body.doris_table or body.collection_name.lower().replace("public.", "").replace(".", "_"),
+            write_mode="current_state",
+            delete_mode="mark_deleted",
+            paused=False,
+            status="pending",
         )
-
-    new_table = PipelineTable(
-        pipeline_id=source_id,
-        source_database=body.source_database,
-        collection_name=body.collection_name,
-        doris_db=body.doris_db or _doris_db(p.source_type, body.source_database),
-        doris_table=body.doris_table or body.collection_name.lower().replace("public.", "").replace(".", "_"),
-        write_mode="current_state",
-        delete_mode="mark_deleted",
-        paused=False,
-        status="pending",
-    )
-    session.add(new_table)
-
-    # Ensure Doris table
-    try:
-        await ensure_doris_table(session, p, conn, new_table)
-    except Exception as e:
-        log.warning("Could not create Doris table for new table %s: %s", body.collection_name, e)
+        session.add(tbl)
+        # Ensure Doris target table exists for brand-new additions
+        try:
+            await ensure_doris_table(session, p, conn, tbl)
+        except Exception as e:
+            log.warning("Could not create Doris table for %s: %s", body.collection_name, e)
 
     session.add(Event(pipeline_id=source_id, kind="table_add",
-                      description=f"Table {body.source_database}.{body.collection_name} added"))
+                      description=f"Table {body.source_database}.{body.collection_name} started"))
     await _write_log(session, source_id, "capture", "INFO",
                      f"Table {body.source_database}.{body.collection_name} added to capture/apply")
     await session.commit()
 
-    # If capture is running, restart it to include the new table
+    # Restart the running capture job to include/re-include this table
     was_running = p.status in ("running", "snapshotting")
     restart_msg = ""
     if was_running:
@@ -735,6 +735,8 @@ async def add_table(
                 new_job_id = await start_capture_process(session, p, conn, list(tables2))
                 p.flink_job_id = f"capture:{new_job_id}"
                 p.status = "snapshotting"
+                for t in tables2:
+                    t.status = "running"
                 await session.commit()
                 restart_msg = f" Capture restarted with job {new_job_id}"
             except Exception as e:
@@ -742,10 +744,10 @@ async def add_table(
 
     return {
         "ok": True,
-        "action": "added",
+        "action": action,
         "table": body.collection_name,
-        "doris_table": f"{new_table.doris_db}.{new_table.doris_table}",
-        "note": f"Table added.{restart_msg}",
+        "doris_table": f"{tbl.doris_db}.{tbl.doris_table}",
+        "note": f"Table {action}.{restart_msg}",
     }
 
 
