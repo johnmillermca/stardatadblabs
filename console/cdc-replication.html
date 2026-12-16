@@ -425,7 +425,7 @@ table.t tbody tr:hover td{background:#fafbfc;cursor:pointer}
   <!-- ── Capture logs ── -->
   <div class="card" style="margin-top:18px">
     <div style="display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid var(--line)">
-      <div style="display:flex;align-items:center;gap:10px">
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
         <b>Capture logs</b>
         <div class="pr" id="log-level-pills" style="gap:5px">
           <span class="pill on" onclick="setLogLevel(this,'','')">All</span>
@@ -435,6 +435,7 @@ table.t tbody tr:hover td{background:#fafbfc;cursor:pointer}
           <span class="pill" onclick="setLogLevel(this,'warnings','')">Warnings</span>
           <span class="pill" onclick="setLogLevel(this,'errors','')">Errors</span>
         </div>
+        <span class="sub" style="font-size:11px" title="Logs are stored permanently in the cdc_app.pipeline_log table (PostgreSQL). They are never auto-deleted.">Last 24 h · stored permanently in DB</span>
       </div>
       <button class="btn sm" onclick="loadCaptureLogs(_curSrcId)">↻ Refresh</button>
     </div>
@@ -1702,7 +1703,7 @@ function renderLogs(){
   if(!lines.length){
     var hint = _logPhaseFilter || _logLevelFilter
       ? ' matching the selected filter'
-      : ' — replication hasn\'t started yet or logs expired (60 min window)';
+      : ' in the last 24 hours — replication hasn\'t started yet or no activity';
     wrap.innerHTML = '<div class="sub" style="font-family:var(--mono)">No log entries'+hint+'.</div>';
     return;
   }
@@ -2414,11 +2415,12 @@ function execTableStart(){
     if(note.indexOf('capture start failed') !== -1 || note.indexOf('failed') !== -1){
       statusEl.innerHTML += '<div style="color:var(--err);margin-top:6px;font-size:12px">⚠ Flink job start failed — table is registered but not yet streaming. Check Flink logs.</div>';
     }
-    // Close modal then refresh both table list and pipeline process status
+    // Close modal then refresh table list, process status, and capture logs
     setTimeout(function(){
       closeModal('tbl-start-modal');
       _loadCollectionsForSource(_curSrcId);
       loadProcStatus(_curSrcId);
+      loadCaptureLogs(_curSrcId);
     }, 1200);
   }, function(e){
     statusEl.innerHTML = '<span style="color:var(--err)">⚠ '+(e.message||String(e))+'</span>';
@@ -2470,6 +2472,7 @@ function execTableStop(){
     setTimeout(function(){
       closeModal('tbl-stop-modal');
       _loadCollectionsForSource(_curSrcId);
+      loadCaptureLogs(_curSrcId);
     }, 1200);
   }, function(e){
     statusEl.innerHTML = '<span style="color:var(--err)">⚠ '+(e.message||String(e))+'</span>';

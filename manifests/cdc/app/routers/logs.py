@@ -80,7 +80,7 @@ async def get_logs(
     source_id: int,
     phase: Optional[str] = Query(None, description="capture|routing|apply|warnings|errors"),
     level: Optional[str] = Query(None, description="INFO|WARN|ERROR"),
-    since_minutes: int = Query(240, description="Return logs from the last N minutes"),
+    since_minutes: int = Query(1440, description="Return logs from the last N minutes"),
     limit: int = Query(500, le=2000),
     session: AsyncSession = Depends(get_session),
 ):
@@ -133,7 +133,7 @@ async def get_logs(
 @router.get("/{source_id}/capture")
 async def capture_logs(
     source_id: int,
-    since_minutes: int = Query(60),
+    since_minutes: int = Query(1440),
     limit: int = Query(200, le=1000),
     session: AsyncSession = Depends(get_session),
 ):
@@ -180,7 +180,7 @@ async def capture_logs(
 @router.get("/{source_id}/routing")
 async def routing_logs(
     source_id: int,
-    since_minutes: int = Query(60),
+    since_minutes: int = Query(1440),
     limit: int = Query(200, le=1000),
     session: AsyncSession = Depends(get_session),
 ):
@@ -225,7 +225,7 @@ async def routing_logs(
 @router.get("/{source_id}/apply")
 async def apply_logs(
     source_id: int,
-    since_minutes: int = Query(60),
+    since_minutes: int = Query(1440),
     limit: int = Query(200, le=1000),
     session: AsyncSession = Depends(get_session),
 ):
