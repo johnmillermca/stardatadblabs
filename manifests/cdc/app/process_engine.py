@@ -568,47 +568,22 @@ async def ensure_doris_table(session: AsyncSession, pipeline: Pipeline,
         cur = db_conn.cursor()
         cur.execute(f"CREATE DATABASE IF NOT EXISTS `{doris_db}`")
 
-        columns = await _get_source_columns(session, pipeline, conn, table)
-        col_defs = []
-        key_cols = []
-        for col in columns:
-            name  = col["name"].lower()
-            dtype = _map_to_doris_type(col["type"], pipeline.source_type)
-            col_defs.append(f"  `{name}` {dtype} NULL")
-            if col.get("key"):
-                key_cols.append(f"`{name}`")
-
-        # Flink CDC job writes: __source_ts (from op_ts), __data (full JSON row).
-        # RowKind (insert/update/delete) is handled by flink-doris-connector
-        # automatically via __DORIS_DELETE_SIGN__ — no explicit __op column needed.
-        col_defs += [
-            "  `__source_ts` DATETIME NULL COMMENT 'CDC event timestamp'",
-            "  `__data` TEXT NULL COMMENT 'full CDC row JSON'",
-            "  `__ingested_at` DATETIME DEFAULT CURRENT_TIMESTAMP",
-        ]
-
-        if not key_cols:
-            # No PK — DUPLICATE KEY table, append-only style
-            ddl = (
-                f"CREATE TABLE IF NOT EXISTS `{doris_db}`.`{doris_tbl}` (\n"
-                + ",\n".join(col_defs) + "\n"
-                + ") ENGINE=OLAP\n"
-                "DUPLICATE KEY(`__ingested_at`)\n"
-                f"COMMENT 'CDC from {pipeline.source_type}.{table.source_database}.{table.collection_name}'\n"
-                "DISTRIBUTED BY HASH(`__ingested_at`) BUCKETS 4\n"
-                "PROPERTIES('replication_num'='1')"
-            )
-        else:
-            # Has PK — UNIQUE KEY with MOW for upsert/delete
-            ddl = (
-                f"CREATE TABLE IF NOT EXISTS `{doris_db}`.`{doris_tbl}` (\n"
-                + ",\n".join(col_defs) + "\n"
-                + ") ENGINE=OLAP\n"
-                f"UNIQUE KEY({', '.join(key_cols)})\n"
-                f"COMMENT 'CDC from {pipeline.source_type}.{table.source_database}.{table.collection_name}'\n"
-                f"DISTRIBUTED BY HASH({key_cols[0]}) BUCKETS 4\n"
-                "PROPERTIES('replication_num'='1','enable_unique_key_merge_on_write'='true')"
-            )
+        # The Flink CDC→Doris job writes exactly: __source_ts, __data.
+        # The Doris table must match this schema precisely.
+        # DUPLICATE KEY on __source_ts (first column) → append-style CDC log.
+        # The flink-doris-connector handles deletes via __DORIS_DELETE_SIGN__
+        # appended automatically when sink.enable-delete=true.
+        ddl = (
+            f"CREATE TABLE IF NOT EXISTS `{doris_db}`.`{doris_tbl}` (\n"
+            f"  `__source_ts`   DATETIME NULL COMMENT 'CDC event timestamp',\n"
+            f"  `__data`        TEXT NULL COMMENT 'full CDC row as JSON',\n"
+            f"  `__ingested_at` DATETIME DEFAULT CURRENT_TIMESTAMP\n"
+            f") ENGINE=OLAP\n"
+            f"DUPLICATE KEY(`__source_ts`)\n"
+            f"COMMENT 'CDC from {pipeline.source_type}.{table.source_database}.{table.collection_name}'\n"
+            f"DISTRIBUTED BY HASH(`__source_ts`) BUCKETS 4\n"
+            f"PROPERTIES('replication_num'='1')"
+        )
 
         cur.execute(ddl)
         db_conn.commit()
