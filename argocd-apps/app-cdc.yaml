@@ -103,15 +103,16 @@ spec:
         - /
   syncPolicy:
     automated:
-      prune: false       # never prune — PVCs hold state
-      selfHeal: true
+      prune: false        # never prune — PVCs hold state
+      # selfHeal disabled for the Flink cluster: the CDC API patches
+      # spec.taskManager.replicas, spec.taskManager.resource.memory and
+      # spec.flinkConfiguration[taskmanager.numberOfTaskSlots] dynamically
+      # from the UI.  selfHeal=true would immediately revert those patches
+      # back to the git baseline on the next reconcile cycle.
+      # ArgoCD will still sync when explicitly triggered (manual or image change).
+      selfHeal: false
     syncOptions:
       - CreateNamespace=true
-      # Note: ServerSideApply removed — SSA makes argocd-controller the
-      # field owner for spec fields, which prevents ignoreDifferences from
-      # working for the dynamic scaling fields (replicas, slots, memory).
-      # With client-side apply, ArgoCD honours the ignoreDifferences rules
-      # and will NOT revert live patches made by the CDC API.
       - RespectIgnoreDifferences=true
 
 ---
