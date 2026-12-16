@@ -298,6 +298,14 @@ async def start_capture(source_id: int, session: AsyncSession = Depends(get_sess
     await session.commit()
 
     try:
+        # Ensure Doris target tables exist before submitting the Flink job.
+        # The flink-doris-connector validates the table exists on sink creation.
+        for t in tables:
+            try:
+                await ensure_doris_table(session, p, conn, t)
+            except Exception as e:
+                log.warning("Could not ensure Doris table for %s: %s", t.collection_name, e)
+
         job_id = await start_capture_process(session, p, conn, tables)
         # Store capture job ID as "capture:<id>"
         p.flink_job_id = f"capture:{job_id}"
