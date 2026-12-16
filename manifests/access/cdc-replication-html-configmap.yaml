@@ -68,9 +68,14 @@ data:
     .ic{width:16px;flex-shrink:0;font-style:normal}.okc{color:var(--ok)}.wc{color:var(--warn)}\n\n/*
     ── BAR ── */\n.bar{height:6px;border-radius:3px;background:#e9ecf1;overflow:hidden;width:80px;display:inline-block;vertical-align:middle;margin-right:4px}\n.bar
     i{display:block;height:100%;background:var(--acc)}\n\n/* ── MODAL ── */\n.modal-bg{display:none;position:fixed;inset:0;background:rgba(0,0,0,.38);z-index:500;align-items:center;justify-content:center}\n.modal-bg.open{display:flex}\n.modal{background:#fff;border-radius:12px;padding:28px
-    32px;max-width:560px;width:92%;box-shadow:0 20px 60px rgba(0,0,0,.18);max-height:90vh;overflow-y:auto}\n.modal
+    32px;max-width:580px;width:92%;box-shadow:0 20px 60px rgba(0,0,0,.18);max-height:90vh;overflow-y:auto}\n.modal.wide{max-width:720px}\n.modal
     h3{font-size:17px;margin-bottom:16px}\n.modal-foot{display:flex;gap:8px;justify-content:flex-end;margin-top:18px;border-top:1px
-    solid var(--line2);padding-top:14px}\n\n/* ── TOAST ── */\n.toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:#1d2330;color:#fff;border-radius:8px;padding:9px
+    solid var(--line2);padding-top:14px}\n/* ── STATUS BADGE (live Flink state) ──
+    */\n.fstate{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;font-weight:600;padding:2px
+    8px;border-radius:10px}\n.fstate.run{background:var(--ok-bg);color:var(--ok)}\n.fstate.stop{background:#eff1f4;color:var(--mute)}\n.fstate.err{background:var(--err-bg);color:var(--err)}\n.fstate.snap{background:var(--acc-bg);color:var(--acc)}\n/*
+    ── PROC PANEL ── */\n.proc-row{display:flex;align-items:center;gap:10px;padding:9px
+    14px;border-bottom:1px solid var(--line2)}\n.proc-row:last-child{border-bottom:0}\n\n/*
+    ── TOAST ── */\n.toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:#1d2330;color:#fff;border-radius:8px;padding:9px
     18px;font-size:13px;font-weight:600;pointer-events:none;opacity:0;transition:opacity
     .2s;z-index:999}\n.toast.show{opacity:1}\n\n/* ── EMPTY STATE ── */\n.empty{padding:36px
     20px;text-align:center;color:var(--mute);font-size:13px}\n</style>\n</head>\n<body>\n\n<!--
@@ -92,8 +97,9 @@ data:
     HOME\n══════════════════════════════════════════════════════════ -->\n<div id=\"pg-sources\"
     class=\"pg on\">\n<div class=\"wrap\">\n  <div style=\"display:flex;align-items:end;gap:14px;margin-bottom:16px\">\n
     \   <h1 style=\"font-size:28px;flex:1\">Is replication healthy?</h1>\n    <button
-    class=\"btn p\" onclick=\"startAddSource()\">+ Add source</button>\n  </div>\n
-    \ <div class=\"kpi-g\" style=\"grid-template-columns:repeat(4,1fr);margin-bottom:18px\">\n
+    class=\"btn\" onclick=\"loadSources()\" style=\"font-size:12px\">↻ Refresh</button>\n
+    \   <button class=\"btn p\" onclick=\"startAddSource()\">+ Add source</button>\n
+    \ </div>\n  <div class=\"kpi-g\" style=\"grid-template-columns:repeat(4,1fr);margin-bottom:18px\">\n
     \   <div class=\"kc\"><small>Needs you</small><b id=\"kpi-alerts\">— alerts</b><span
     class=\"kh\"><a href=\"#\" onclick=\"showTab('alerts')\" style=\"color:#d9480f\"
     id=\"kpi-alerts-link\">open alerts</a></span></div>\n    <div class=\"kc\"><small>Worst
@@ -125,14 +131,45 @@ data:
     \   <button class=\"btn\" onclick=\"startEditSource()\">Edit setup</button>\n
     \   <button class=\"btn\">Resync…</button>\n    <button class=\"btn d\" id=\"btn-pause\"
     onclick=\"togglePause()\">Pause</button>\n    <button class=\"btn\" onclick=\"showTab('settings')\">⚙
-    Settings</button>\n    <button class=\"btn\">⋯</button>\n  </div>\n  <div class=\"kpi-g\"
-    style=\"grid-template-columns:repeat(5,1fr);margin-bottom:18px\">\n    <div class=\"kc\"><small>Min
-    change lag</small><b id=\"src-lag\">—</b><span class=\"kh\" id=\"src-lag-hint\">across
-    all tables</span></div>\n    <div class=\"kc\">\n      <small id=\"src-cps-label\">Changes
-    / s</small>\n      <b id=\"src-cps\">—</b>\n      <div style=\"display:flex;gap:3px;margin-top:4px\"
-    id=\"src-rate-pills\">\n        <span class=\"pill on\" style=\"font-size:11px;padding:1px
-    6px\" onclick=\"setSrcRateUnit('s',this)\">/s</span>\n        <span class=\"pill\"
-    \   style=\"font-size:11px;padding:1px 6px\" onclick=\"setSrcRateUnit('min',this)\">/min</span>\n
+    Settings</button>\n    <button class=\"btn\">⋯</button>\n  </div>\n  <!-- ── Process
+    control bar ── -->\n  <div class=\"card\" style=\"margin-bottom:16px;padding:0\"
+    id=\"proc-control-card\">\n    <div style=\"display:flex;align-items:center;justify-content:space-between;padding:10px
+    16px;border-bottom:1px solid var(--line)\">\n      <div style=\"display:flex;align-items:center;gap:10px;flex-wrap:wrap\">\n
+    \       <b style=\"font-size:13.5px\">Replication processes</b>\n        <span
+    id=\"proc-capture-state\" class=\"fstate stop\">Capture: —</span>\n        <span
+    id=\"proc-apply-state\"   class=\"fstate stop\">Apply: —</span>\n        <span
+    id=\"proc-staging-info\"  class=\"sub\" style=\"font-size:11.5px\"></span>\n      </div>\n
+    \     <div style=\"display:flex;gap:6px;flex-wrap:wrap\">\n        <button class=\"btn
+    sm\" onclick=\"loadProcStatus(_curSrcId)\">↻ Status</button>\n        <button
+    class=\"btn sm p\" id=\"btn-capture-start\" onclick=\"openStartModal('capture')\"
+    style=\"display:none\">▶ Start capture</button>\n        <button class=\"btn sm
+    d\" id=\"btn-capture-stop\"  onclick=\"openStopModal('capture')\"  style=\"display:none\">■
+    Stop capture</button>\n        <button class=\"btn sm p\" id=\"btn-apply-start\"
+    \  onclick=\"openStartModal('apply')\"   style=\"display:none\">▶ Start apply</button>\n
+    \       <button class=\"btn sm d\" id=\"btn-apply-stop\"    onclick=\"openStopModal('apply')\"
+    \   style=\"display:none\">■ Stop apply</button>\n        <button class=\"btn
+    sm d\" id=\"btn-stop-all\"      onclick=\"openStopModal('all')\"      style=\"display:none\">■
+    Stop all</button>\n      </div>\n    </div>\n    <!-- live Flink metrics row -->\n
+    \   <div style=\"display:grid;grid-template-columns:repeat(5,1fr);border-bottom:1px
+    solid var(--line2)\" id=\"proc-metrics-row\">\n      <div style=\"padding:9px
+    14px;border-right:1px solid var(--line2)\"><div class=\"sub\" style=\"font-size:11px;margin-bottom:2px\">Capture
+    job</div><b id=\"pm-capture-job\" style=\"font-size:13px;font-family:var(--mono)\">—</b></div>\n
+    \     <div style=\"padding:9px 14px;border-right:1px solid var(--line2)\"><div
+    class=\"sub\" style=\"font-size:11px;margin-bottom:2px\">Apply job</div><b id=\"pm-apply-job\"
+    style=\"font-size:13px;font-family:var(--mono)\">—</b></div>\n      <div style=\"padding:9px
+    14px;border-right:1px solid var(--line2)\"><div class=\"sub\" style=\"font-size:11px;margin-bottom:2px\">Source
+    lag</div><b id=\"pm-lag\" style=\"font-size:13px\">—</b></div>\n      <div style=\"padding:9px
+    14px;border-right:1px solid var(--line2)\"><div class=\"sub\" style=\"font-size:11px;margin-bottom:2px\">Staging
+    files</div><b id=\"pm-staging\" style=\"font-size:13px\">—</b></div>\n      <div
+    style=\"padding:9px 14px\"><div class=\"sub\" style=\"font-size:11px;margin-bottom:2px\">Doris
+    rows</div><b id=\"pm-doris\" style=\"font-size:13px\">—</b></div>\n    </div>\n
+    \ </div>\n\n  <div class=\"kpi-g\" style=\"grid-template-columns:repeat(5,1fr);margin-bottom:18px\">\n
+    \   <div class=\"kc\"><small>Min change lag</small><b id=\"src-lag\">—</b><span
+    class=\"kh\" id=\"src-lag-hint\">across all tables</span></div>\n    <div class=\"kc\">\n
+    \     <small id=\"src-cps-label\">Changes / s</small>\n      <b id=\"src-cps\">—</b>\n
+    \     <div style=\"display:flex;gap:3px;margin-top:4px\" id=\"src-rate-pills\">\n
+    \       <span class=\"pill on\" style=\"font-size:11px;padding:1px 6px\" onclick=\"setSrcRateUnit('s',this)\">/s</span>\n
+    \       <span class=\"pill\"    style=\"font-size:11px;padding:1px 6px\" onclick=\"setSrcRateUnit('min',this)\">/min</span>\n
     \       <span class=\"pill\"    style=\"font-size:11px;padding:1px 6px\" onclick=\"setSrcRateUnit('hr',this)\">/hr</span>\n
     \       <span class=\"pill\"    style=\"font-size:11px;padding:1px 6px\" onclick=\"setSrcRateUnit('day',this)\">/day</span>\n
     \     </div>\n    </div>\n    <div class=\"kc\"><small id=\"src-colls-label\">Tables</small><b
@@ -214,18 +251,19 @@ data:
     \     <div style=\"padding:12px 16px;border-top:1px solid var(--line)\">\n        <b
     style=\"font-size:13px\">Lag, last 24 h</b>\n        <div id=\"src-lag-chart\"
     style=\"display:flex;align-items:end;gap:2px;height:44px;margin-top:6px\"></div>\n
-    \     </div>\n    </div>\n    <div class=\"card\">\n      <div style=\"display:flex;gap:10px;align-items:center;padding:12px
-    16px;border-bottom:1px solid var(--line)\">\n        <b id=\"src-coll-label\"
-    style=\"white-space:nowrap\">—</b>\n        <div class=\"search-row\" style=\"flex:1\"><svg
-    width=\"13\" height=\"13\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\"
-    stroke-width=\"2\"><circle cx=\"11\" cy=\"11\" r=\"8\"/><path d=\"M21 21l-4.35-4.35\"/></svg><input
-    id=\"coll-q\" placeholder=\"Find a collection, table, or Doris target…\" oninput=\"renderCollections()\"></div>\n
-    \     </div>\n      <div class=\"pr\" style=\"padding:10px 16px;border-bottom:1px
-    solid var(--line2)\" id=\"coll-pills\"></div>\n      <div style=\"overflow-x:auto\"><table
+    \     </div>\n    </div>\n    <div class=\"card\">\n    <div style=\"display:flex;gap:10px;align-items:center;padding:12px
+    16px;border-bottom:1px solid var(--line)\">\n      <b id=\"src-coll-label\" style=\"white-space:nowrap\">—</b>\n
+    \     <div class=\"search-row\" style=\"flex:1\"><svg width=\"13\" height=\"13\"
+    viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\"><circle
+    cx=\"11\" cy=\"11\" r=\"8\"/><path d=\"M21 21l-4.35-4.35\"/></svg><input id=\"coll-q\"
+    placeholder=\"Find a collection, table, or Doris target…\" oninput=\"renderCollections()\"></div>\n
+    \     <button class=\"btn sm p\" onclick=\"openAddTableModal()\">+ Add table</button>\n
+    \   </div>\n    <div class=\"pr\" style=\"padding:10px 16px;border-bottom:1px
+    solid var(--line2)\" id=\"coll-pills\"></div>\n    <div style=\"overflow-x:auto\"><table
     class=\"t\"><thead><tr><th>Collection / table</th><th>Lands in Doris</th><th>State</th><th>Lag</th><th>Changes
-    / s</th><th>Deletes</th><th>History</th><th></th></tr></thead><tbody id=\"coll-tbody\"></tbody></table></div>\n
-    \   </div>\n  </div>\n\n  <!-- ── Capture logs ── -->\n  <div class=\"card\" style=\"margin-top:18px\">\n
-    \   <div style=\"display:flex;align-items:center;justify-content:space-between;padding:12px
+    / s</th><th>Deletes</th><th>History</th><th style=\"min-width:160px\"></th></tr></thead><tbody
+    id=\"coll-tbody\"></tbody></table></div>\n  </div>\n  </div>\n\n  <!-- ── Capture
+    logs ── -->\n  <div class=\"card\" style=\"margin-top:18px\">\n    <div style=\"display:flex;align-items:center;justify-content:space-between;padding:12px
     16px;border-bottom:1px solid var(--line)\">\n      <div style=\"display:flex;align-items:center;gap:10px\">\n
     \       <b>Capture logs</b>\n        <div class=\"pr\" id=\"log-level-pills\"
     style=\"gap:5px\">\n          <span class=\"pill on\" onclick=\"setLogLevel(this,'','')\">All</span>\n
@@ -242,13 +280,36 @@ data:
     style=\"margin-bottom:10px\"><a href=\"#\" onclick=\"goBackToSource()\" style=\"color:var(--acc)\"
     id=\"coll-bc\">‹ source</a></div>\n  <div style=\"display:flex;align-items:start;gap:12px;margin-bottom:18px\">\n
     \   <div style=\"flex:1\"><h2 style=\"font-size:24px\" id=\"coll-title\">—</h2><div
-    class=\"sub\" id=\"coll-sub\">—</div></div>\n    <button class=\"btn\">Pause collection</button><button
-    class=\"btn\">Resync collection</button><button class=\"btn\" onclick=\"startEditSource()\">Edit
-    in setup</button>\n  </div>\n  <div style=\"display:grid;grid-template-columns:1.05fr
+    class=\"sub\" id=\"coll-sub\">—</div></div>\n    <button class=\"btn\" onclick=\"pauseCollection()\">Pause
+    collection</button>\n    <button class=\"btn\" onclick=\"resyncCollection()\">↻
+    Resync</button>\n    <button class=\"btn\" onclick=\"refreshTableMeta()\">↻ Refresh
+    metadata</button>\n    <button class=\"btn d\" onclick=\"removeCollFromSource()\">Remove
+    table</button>\n  </div>\n  <!-- Collection settings row -->\n  <div class=\"card\"
+    style=\"margin-bottom:16px;padding:14px 16px\">\n    <div style=\"display:flex;gap:24px;flex-wrap:wrap;align-items:center\">\n
+    \     <div>\n        <span class=\"sub\" style=\"font-size:11px;display:block\">Write
+    mode</span>\n        <select class=\"sel\" id=\"coll-write-mode\" style=\"width:180px;margin-top:3px\"
+    onchange=\"saveCollSetting('write_mode',this.value)\">\n          <option value=\"current_state\">Current
+    state</option>\n          <option value=\"current_state_history\">Current state
+    + history</option>\n          <option value=\"append\">Append every change</option>\n
+    \       </select>\n      </div>\n      <div>\n        <span class=\"sub\" style=\"font-size:11px;display:block\">Deletes</span>\n
+    \       <select class=\"sel\" id=\"coll-delete-mode\" style=\"width:170px;margin-top:3px\"
+    onchange=\"saveCollSetting('delete_mode',this.value)\">\n          <option value=\"mark_deleted\">Mark
+    deleted</option>\n          <option value=\"delete\">Delete in Doris</option>\n
+    \         <option value=\"ignore\">Ignore deletes</option>\n        </select>\n
+    \     </div>\n      <div>\n        <span class=\"sub\" style=\"font-size:11px;display:block\">History
+    tracking</span>\n        <select class=\"sel\" id=\"coll-history\" style=\"width:100px;margin-top:3px\"
+    onchange=\"saveCollSetting('history_on',this.value==='true')\">\n          <option
+    value=\"false\">Off</option>\n          <option value=\"true\">On</option>\n        </select>\n
+    \     </div>\n      <div>\n        <span class=\"sub\" style=\"font-size:11px;display:block\">Doris
+    target table</span>\n        <input class=\"inp\" id=\"coll-doris-table\" style=\"width:220px;margin-top:3px\"
+    placeholder=\"e.g. ods_oracle_cache_testing.customers\" onblur=\"saveCollDorisTarget()\">\n
+    \     </div>\n    </div>\n  </div>\n  <div style=\"display:grid;grid-template-columns:1.05fr
     1fr;gap:18px\">\n    <div class=\"card\"><div style=\"padding:12px 16px;border-bottom:1px
-    solid var(--line)\"><b>Fields</b> <span class=\"sub\" id=\"fields-sub\"></span></div><div
+    solid var(--line);display:flex;align-items:center;justify-content:space-between\"><div><b>Fields</b>
+    <span class=\"sub\" id=\"fields-sub\"></span></div><div style=\"display:flex;gap:6px\"><button
+    class=\"btn sm\" onclick=\"refreshTableMeta()\">↻ Refresh metadata</button></div></div><div
     style=\"overflow-x:auto\"><table class=\"t\"><thead><tr><th>Field / column</th><th>Type
-    · in %</th><th>Lands in Doris as</th></tr></thead><tbody id=\"fields-tbody\"></tbody></table></div></div>\n
+    · in %</th><th>Landing in Doris</th><th>Action</th></tr></thead><tbody id=\"fields-tbody\"></tbody></table></div></div>\n
     \   <div style=\"display:grid;gap:18px\">\n      <div class=\"card\" style=\"padding:14px
     16px\">\n        <div style=\"display:flex;justify-content:space-between\"><b>Delete
     tracking</b><span class=\"chip a\" id=\"del-chip\">Mark deleted</span></div>\n
@@ -508,6 +569,103 @@ data:
     8px 4px\" class=\"sub\">Same settings for every source type. The console turns
     each one into the right option for MongoDB, PostgreSQL or Oracle.</div>\n    </div>\n
     \   <div id=\"sett-panels\"></div>\n  </div>\n</div>\n</div>\n\n<!-- ══════════════════════════════════════════════════════════\n
+    \    START MODAL\n══════════════════════════════════════════════════════════ -->\n<div
+    class=\"modal-bg\" id=\"start-modal\" onclick=\"if(event.target===this)closeModal('start-modal')\">\n
+    \ <div class=\"modal\">\n    <h3 id=\"start-modal-title\">Start capture</h3>\n
+    \   <div class=\"f\">\n      <label>Start from</label>\n      <div class=\"og\"
+    id=\"start-from-og\">\n        <div class=\"opt on\" onclick=\"optPick(this)\"
+    data-val=\"initial\"><i></i><div><b>Snapshot + stream from now</b><span>Full initial
+    copy of all tables, then stream CDC events.</span></div></div>\n        <div class=\"opt\"
+    onclick=\"optPick(this)\" data-val=\"checkpoint\"><i></i><div><b>Last checkpoint
+    / savepoint</b><span>Resume from the last saved position — no re-snapshot.</span></div></div>\n
+    \       <div class=\"opt\" onclick=\"optPick(this)\" data-val=\"time\"><i></i><div><b>Specific
+    time (UTC)</b><span>Stream changes from this point in time.</span></div></div>\n
+    \       <div class=\"opt\" onclick=\"optPick(this)\" data-val=\"position\"><i></i><div><b
+    id=\"start-pos-label\">SCN / LSN / timestamp</b><span id=\"start-pos-sub\">Specify
+    an exact log position.</span></div></div>\n      </div>\n    </div>\n    <div
+    id=\"start-time-wrap\" style=\"display:none\" class=\"f\">\n      <label>Start
+    time (UTC)</label>\n      <input class=\"inp\" id=\"start-time-val\" type=\"datetime-local\">\n
+    \   </div>\n    <div id=\"start-pos-wrap\" style=\"display:none\">\n      <div
+    class=\"f\">\n        <label id=\"start-pos-field-label\">SCN (Oracle) / LSN (PostgreSQL)
+    / Resume token (MongoDB)</label>\n        <input class=\"inp\" id=\"start-pos-val\"
+    placeholder=\"e.g. 1234567 or 0/1A2B3C4 or {ts: ...}\">\n        <div class=\"fh\"
+    id=\"start-pos-hint\">Leave blank to let the connector decide the start point
+    from the WAL/oplog.</div>\n      </div>\n    </div>\n    <div id=\"start-batch-wrap\"
+    style=\"display:none;margin-top:4px\">\n      <div class=\"f\">\n        <label>Initial
+    load batch size (rows per chunk)</label>\n        <input class=\"inp\" id=\"start-batch-val\"
+    type=\"number\" value=\"64000\" min=\"1000\" max=\"500000\">\n        <div class=\"fh\">PK-based
+    chunked snapshot. Larger = faster but more memory. Each chunk is one Flink task.</div>\n
+    \     </div>\n    </div>\n    <div id=\"start-status\" style=\"margin-top:8px;font-size:12.5px\"></div>\n
+    \   <div class=\"modal-foot\">\n      <button class=\"btn\" onclick=\"closeModal('start-modal')\">Cancel</button>\n
+    \     <button class=\"btn p\" id=\"start-modal-btn\" onclick=\"execStart()\">Start</button>\n
+    \   </div>\n  </div>\n</div>\n\n<!-- ══════════════════════════════════════════════════════════\n
+    \    STOP MODAL\n══════════════════════════════════════════════════════════ -->\n<div
+    class=\"modal-bg\" id=\"stop-modal\" onclick=\"if(event.target===this)closeModal('stop-modal')\">\n
+    \ <div class=\"modal\">\n    <h3 id=\"stop-modal-title\">Stop capture</h3>\n    <p
+    class=\"sub\" style=\"margin-bottom:14px\" id=\"stop-modal-sub\">A checkpoint
+    will be saved before the process stops.</p>\n    <div class=\"f\">\n      <label>Stop
+    mode</label>\n      <div class=\"og\" id=\"stop-mode-og\">\n        <div class=\"opt
+    on\" onclick=\"optPick(this)\" data-val=\"graceful\"><i></i><div><b>Graceful —
+    drain first</b><span>Finish processing all buffered events, then stop. Recommended
+    for consistency.</span></div></div>\n        <div class=\"opt\" onclick=\"optPick(this)\"
+    data-val=\"force\"><i></i><div><b>Force stop</b><span>Cancel immediately. Some
+    in-flight events may be re-processed on next start.</span></div></div>\n      </div>\n
+    \   </div>\n    <div style=\"background:var(--acc-bg);border:1px solid var(--acc);border-radius:8px;padding:10px
+    14px;font-size:12.5px;margin-top:8px\">\n      <b>Checkpoint saved automatically</b>
+    — resume from this point next time you start.\n    </div>\n    <div id=\"stop-status\"
+    style=\"margin-top:8px;font-size:12.5px\"></div>\n    <div class=\"modal-foot\">\n
+    \     <button class=\"btn\" onclick=\"closeModal('stop-modal')\">Cancel</button>\n
+    \     <button class=\"btn d\" id=\"stop-modal-btn\" onclick=\"execStop()\">Stop</button>\n
+    \   </div>\n  </div>\n</div>\n\n<!-- ══════════════════════════════════════════════════════════\n
+    \    ADD TABLE MODAL\n══════════════════════════════════════════════════════════
+    -->\n<div class=\"modal-bg\" id=\"add-table-modal\" onclick=\"if(event.target===this)closeModal('add-table-modal')\">\n
+    \ <div class=\"modal\">\n    <h3>Add table to replication</h3>\n    <p class=\"sub\"
+    style=\"margin-bottom:14px\">The table must have a primary key. For Oracle, supplemental
+    logging must be enabled for all columns (<code>ALTER TABLE ... ADD SUPPLEMENTAL
+    LOG DATA (ALL) COLUMNS</code>).</p>\n    <div class=\"f\">\n      <label>Schema
+    / Database</label>\n      <input class=\"inp\" id=\"at-schema\" placeholder=\"e.g.
+    CACHE_TESTING or public\">\n    </div>\n    <div class=\"f\">\n      <label>Table
+    name</label>\n      <input class=\"inp\" id=\"at-table\" placeholder=\"e.g. INVOICES
+    or orders\">\n    </div>\n    <div class=\"f\">\n      <label>Doris target database
+    <span class=\"sub\">(auto-filled if blank)</span></label>\n      <input class=\"inp\"
+    id=\"at-doris-db\" placeholder=\"e.g. ods_oracle_cache_testing\">\n    </div>\n
+    \   <div class=\"f\">\n      <label>Doris target table <span class=\"sub\">(auto-filled
+    if blank)</span></label>\n      <input class=\"inp\" id=\"at-doris-tbl\" placeholder=\"e.g.
+    invoices\">\n    </div>\n    <details style=\"margin-bottom:12px\">\n      <summary
+    style=\"cursor:pointer;color:var(--acc);font-weight:600;font-size:13px\">▶ Initial
+    load settings</summary>\n      <div style=\"margin-top:10px\">\n        <div class=\"f\">\n
+    \         <label>Snapshot chunk size (rows)</label>\n          <input class=\"inp\"
+    id=\"at-chunk\" type=\"number\" value=\"64000\" min=\"1000\" max=\"1000000\">\n
+    \         <div class=\"fh\">PK-based snapshot: table split into this many rows
+    per chunk. Each chunk is an independent Flink task. Larger = faster but more memory.</div>\n
+    \       </div>\n        <div class=\"f\">\n          <label>Snapshot parallelism
+    (threads)</label>\n          <input class=\"inp\" id=\"at-parallel\" type=\"number\"
+    value=\"2\" min=\"1\" max=\"16\">\n        </div>\n      </div>\n    </details>\n
+    \   <div id=\"at-status\" style=\"font-size:12.5px;margin-bottom:8px\"></div>\n
+    \   <div class=\"modal-foot\">\n      <button class=\"btn\" onclick=\"closeModal('add-table-modal')\">Cancel</button>\n
+    \     <button class=\"btn p\" onclick=\"execAddTable()\">Add table</button>\n
+    \   </div>\n  </div>\n</div>\n\n<!-- ══════════════════════════════════════════════════════════\n
+    \    FIELD RULE MODAL\n══════════════════════════════════════════════════════════
+    -->\n<div class=\"modal-bg\" id=\"field-rule-modal\" onclick=\"if(event.target===this)closeModal('field-rule-modal')\">\n
+    \ <div class=\"modal\">\n    <h3 id=\"frm-title\">Set field rule</h3>\n    <p
+    class=\"sub\" style=\"margin-bottom:14px\" id=\"frm-sub\">Changes are saved permanently
+    to the API and applied on next capture restart.</p>\n    <div class=\"f\">\n      <label>Field</label>\n
+    \     <input class=\"inp\" id=\"frm-field\" readonly style=\"background:#f7f8fa\">\n
+    \   </div>\n    <div class=\"f\">\n      <label>How this field lands in Doris</label>\n
+    \     <select class=\"sel\" id=\"frm-action\" onchange=\"onFrmActionChange()\">\n
+    \       <option value=\"column\">Column as-is (default)</option>\n        <option
+    value=\"mask_hash\">Mask: SHA-256 hash</option>\n        <option value=\"mask_last4\">Mask:
+    show last 4 chars only</option>\n        <option value=\"mask_redact\">Mask: redact
+    entirely (replace with ***)</option>\n        <option value=\"json_column\">JSON/VARIANT
+    column</option>\n        <option value=\"exclude\">Exclude — never replicate</option>\n
+    \       <option value=\"extra\">Into _extra (keep but not promoted)</option>\n
+    \     </select>\n    </div>\n    <div id=\"frm-mask-hint\" style=\"display:none;padding:8px
+    12px;border-radius:7px;font-size:12px;background:var(--warn-bg);color:var(--warn);margin-bottom:8px\">\n
+    \     Masked value is stored in Doris. Original is never written to staging files.\n
+    \   </div>\n    <div id=\"frm-status\" style=\"font-size:12.5px;margin-bottom:8px\"></div>\n
+    \   <div class=\"modal-foot\">\n      <button class=\"btn\" onclick=\"closeModal('field-rule-modal')\">Cancel</button>\n
+    \     <button class=\"btn p\" onclick=\"execFieldRule()\">Save rule</button>\n
+    \   </div>\n  </div>\n</div>\n\n<!-- ══════════════════════════════════════════════════════════\n
     \    CONNECTIONS MODAL  (create / edit — dynamic, no hardcoding)\n══════════════════════════════════════════════════════════
     -->\n<div class=\"modal-bg\" id=\"conn-modal\" onclick=\"if(event.target===this)closeConnModal()\">\n
     \ <div class=\"modal\">\n    <h3 id=\"conn-modal-title\">Add source connection</h3>\n
@@ -790,10 +948,10 @@ data:
     \   }).join('');\n  }, function(){\n    var n = (conn&&conn.database)||'—';\n
     \   document.getElementById('src-db-list').innerHTML = '<div style=\"padding:11px
     16px\"><b>'+esc(n)+'</b></div>';\n  });\n}\n\nfunction renderCollections(){\n
-    \ var q = (document.getElementById('coll-q').value||'').toLowerCase();\n  // Active
-    pill filter ('Pending' | 'Running' | '' = all)\n  var activePill = (document.querySelector('#coll-pills
-    .pill.on')||{}).textContent||'';\n  var pillFilter = activePill.replace(/All \\d+/,'').trim();\n
-    \ var rows = _srcColls.filter(function(c){\n    var nameMatch = !q || (c.collection_name||'').toLowerCase().includes(q)\n
+    \ var q = (document.getElementById('coll-q').value||'').toLowerCase();\n  var
+    activePill = (document.querySelector('#coll-pills .pill.on')||{}).textContent||'';\n
+    \ var pillFilter = activePill.replace(/All \\d+/,'').trim();\n  var rows = _srcColls.filter(function(c){\n
+    \   var nameMatch = !q || (c.collection_name||'').toLowerCase().includes(q)\n
     \                      || (c.source_database||'').toLowerCase().includes(q)\n
     \                      || (c.doris_db||'').toLowerCase().includes(q)\n                       ||
     (c.doris_table||'').toLowerCase().includes(q);\n    var pillMatch = !pillFilter
@@ -803,23 +961,31 @@ data:
     \   return '<span class=\"pill'+(i===0?' on':'')+'\" onclick=\"filterCollPill(this)\">'+esc(p)+'</span>';\n
     \ }).join('');\n  var tb = document.getElementById('coll-tbody');\n  if(!rows.length){
     tb.innerHTML = '<tr><td colspan=\"8\" class=\"empty\">No collections/tables yet.
-    Add one in Setup.</td></tr>'; return; }\n  tb.innerHTML = rows.map(function(c){\n
-    \   // State — use same stateChip normalisation; API returns lowercase 'running',
-    'pending', 'failed', 'error'\n    var rawSt = c.status || 'pending';\n    var
-    stDisplay = rawSt.charAt(0).toUpperCase() + rawSt.slice(1);  // capitalise for
-    stateChip\n    // Lag and changes/s come from metric fields attached by collections
-    API\n    var lagTxt = c.lag_ms != null ? (c.lag_ms/1000).toFixed(1)+' s' : '—';\n
-    \   var cpsTxt = c.changes_per_sec != null ? c.changes_per_sec.toLocaleString()
-    : '—';\n    // Lands in Doris: each table has its own doris_db + doris_table\n
-    \   var dorisDb  = c.doris_db    || '—';\n    var dorisTbl = c.doris_table ||
-    c.collection_name || '—';\n    var dorisLand = dorisDb !== '—'\n      ? '<span
-    style=\"font-family:var(--mono);font-size:11px\">'+esc(dorisDb)+'.'+esc(dorisTbl)+'</span>'\n
-    \     : '<span class=\"sub\">—</span>';\n    return '<tr onclick=\"showCollDetail('+c.id+')\">'+\n
+    <a href=\"#\" onclick=\"openAddTableModal()\" style=\"color:var(--acc)\">Add one
+    →</a></td></tr>'; return; }\n  // Determine which process type is running (from
+    live status) for per-table state\n  var captureUp = _procStatus.capture_running;\n
+    \ tb.innerHTML = rows.map(function(c){\n    var rawSt = c.status || 'pending';\n
+    \   // Map DB status to real state: if capture isn't running, nothing is truly
+    Running\n    var displaySt = rawSt;\n    if((rawSt === 'running' || rawSt ===
+    'Running') && !captureUp){\n      displaySt = 'stopped';\n    }\n    var stDisplay
+    = displaySt.charAt(0).toUpperCase() + displaySt.slice(1);\n    var lagTxt = c.lag_ms
+    != null ? (c.lag_ms/1000).toFixed(1)+' s' : '—';\n    var cpsTxt = c.changes_per_sec
+    != null ? c.changes_per_sec.toLocaleString() : '—';\n    var dorisDb  = c.doris_db
+    \   || '—';\n    var dorisTbl = c.doris_table || c.collection_name || '—';\n    var
+    dorisLand = dorisDb !== '—'\n      ? '<span style=\"font-family:var(--mono);font-size:11px\">'+esc(dorisDb)+'.'+esc(dorisTbl)+'</span>'\n
+    \     : '<span class=\"sub\">—</span>';\n    var isStopped = c.paused || displaySt
+    === 'stopped' || displaySt === 'Stopped';\n    var tableBtn = c.paused\n      ?
+    '<button class=\"btn sm p\" onclick=\"event.stopPropagation();resumeTable('+c.id+',\\''+esc(c.collection_name)+'\\')\"
+    title=\"Re-add this table to replication\">↻ Resume</button>'\n      : '<button
+    class=\"btn sm d\" onclick=\"event.stopPropagation();removeTableConfirm('+c.id+',\\''+esc(c.collection_name)+'\\')\"
+    title=\"Remove from replication\">✕ Remove</button>';\n    return '<tr onclick=\"showCollDetail('+c.id+')\">'+\n
     \     '<td><b>'+esc(c.collection_name||'—')+'</b><div class=\"sub\">'+esc(c.source_database||'')+'</div></td>'+\n
     \     '<td>'+dorisLand+'</td>'+\n      '<td>'+stateChip(stDisplay)+'</td>'+\n
     \     '<td>'+esc(lagTxt)+'</td>'+\n      '<td>'+esc(cpsTxt)+'</td>'+\n      '<td>'+esc(c.delete_mode||c.del_mode||'—')+'</td>'+\n
     \     '<td>'+(c.history_on?'<span class=\"chip a\">on</span>':'<span class=\"sub\">off</span>')+'</td>'+\n
-    \     '<td><button class=\"btn sm\" onclick=\"event.stopPropagation();showCollDetail('+c.id+')\">Open</button></td></tr>';\n
+    \     '<td style=\"white-space:nowrap;text-align:right\">'+\n        '<button
+    class=\"btn sm\" onclick=\"event.stopPropagation();showCollDetail('+c.id+')\"
+    style=\"margin-right:4px\">Open</button>'+\n        tableBtn+\n      '</td></tr>';\n
     \ }).join('');\n}\nfunction filterCollPill(el){ document.querySelectorAll('#coll-pills
     .pill').forEach(function(p){p.classList.remove('on');}); el.classList.add('on');
     }\n\nfunction renderLagChart(srcId){\n  var el = document.getElementById('src-lag-chart');\n
@@ -1084,25 +1250,100 @@ data:
     · '+(c.source_database||conn.database||'');\n    document.getElementById('coll-title').textContent
     = (c.source_database||'?')+'.'+esc(c.collection_name||'?')+' → '+(c.doris_db||'ods_'+src.name)+'.'+esc(c.doris_table||c.collection_name||'?');\n
     \   document.getElementById('coll-sub').textContent = (c.status||'pending')+'
-    · lag —';\n    document.getElementById('del-chip').textContent = c.delete_mode||'mark_deleted';\n
-    \   document.getElementById('hist-chip').textContent = c.history_on ? 'On' : 'Off';\n
-    \   document.getElementById('hist-tbl').textContent = (c.doris_db||'ods_'+src.name)+'.'+(c.collection_name||'?')+'_history';\n
-    \   document.getElementById('del-count').textContent = '—';\n    document.getElementById('del-today').textContent
-    = '—';\n    document.getElementById('del-last').textContent  = '—';\n    document.getElementById('hist-vers').textContent
-    = '—';\n    document.getElementById('hist-size').textContent = '—';\n    // Load
-    fields from /api/cdc/collections/{id}/fields\n    apiGet('/collections/'+colId+'/fields',
-    function(fields){\n      renderFieldsFromApi(fields);\n    }, function(){ renderFieldsFromApi([]);
-    });\n  }, function(){ toast('Could not load collection details'); });\n}\n\nfunction
-    renderFieldsFromApi(fields){\n  var cols = fields.filter(function(f){ return f.lands_as==='column';
-    }).length;\n  document.getElementById('fields-sub').textContent = '· '+cols+'
-    as columns'+(fields.length>cols?', '+( fields.length-cols)+' other':'');\n  document.getElementById('fields-tbody').innerHTML
-    = fields.map(function(f){\n    var sensitive = f.mask_type ? '<span class=\"chip
-    w\" style=\"margin-left:4px\">'+esc(f.mask_type)+'</span>' : '';\n    return '<tr><td
-    style=\"font-family:var(--mono);font-size:12px\">'+esc(f.field_name||f.name)+'</td>'+\n
-    \     '<td class=\"sub\">'+esc(f.bson_types||f.type||'—')+' · '+(f.presence_pct!=null?f.presence_pct+'%':'—')+'</td>'+\n
-    \     '<td>'+esc(f.lands_as||'—')+sensitive+'</td></tr>';\n  }).join('') || '<tr><td
-    colspan=\"3\" class=\"empty\">No fields — click \"Sample\" to introspect.</td></tr>';\n}\n\n//
-    ═══════════════════════════════════════════════════════════\n// ALERTS\n// ═══════════════════════════════════════════════════════════\nfunction
+    · paused: '+(c.paused?'yes':'no');\n    document.getElementById('del-chip').textContent
+    = c.delete_mode||'mark_deleted';\n    document.getElementById('hist-chip').textContent
+    = c.history_on ? 'On' : 'Off';\n    document.getElementById('hist-tbl').textContent
+    = (c.doris_db||'ods_'+src.name)+'.'+(c.collection_name||'?')+'_history';\n    document.getElementById('del-count').textContent
+    = '—';\n    document.getElementById('del-today').textContent = '—';\n    document.getElementById('del-last').textContent
+    \ = '—';\n    document.getElementById('hist-vers').textContent = '—';\n    document.getElementById('hist-size').textContent
+    = '—';\n    // Populate the settings row selects from real API data\n    var wm
+    = document.getElementById('coll-write-mode');\n    if(wm) wm.value = c.write_mode
+    || 'current_state';\n    var dm = document.getElementById('coll-delete-mode');\n
+    \   if(dm) dm.value = c.delete_mode || 'mark_deleted';\n    var hi = document.getElementById('coll-history');\n
+    \   if(hi) hi.value = c.history_on ? 'true' : 'false';\n    var dt = document.getElementById('coll-doris-table');\n
+    \   if(dt) dt.value = (c.doris_db||'')+'.'+(c.doris_table||c.collection_name||'');\n
+    \   // Load fields from /api/cdc/collections/{id}/fields\n    apiGet('/collections/'+colId+'/fields',
+    function(fields){\n      renderFieldsFromApi(fields, colId);\n    }, function(){
+    renderFieldsFromApi([], colId); });\n  }, function(){ toast('Could not load collection
+    details'); });\n}\n\nfunction renderFieldsFromApi(fields, colId){\n  var cols
+    = fields.filter(function(f){ return f.lands_as==='column' || !f.lands_as; }).length;\n
+    \ document.getElementById('fields-sub').textContent = '· '+fields.length+' fields
+    · '+cols+' as columns';\n  if(!fields.length){\n    document.getElementById('fields-tbody').innerHTML
+    = '<tr><td colspan=\"4\" class=\"empty\">No fields sampled yet — click ↻ Refresh
+    metadata to sample from source.</td></tr>';\n    return;\n  }\n  var LANDS_LABELS
+    = {\n    'column':'Column', 'mask_hash':'Mask:hash', 'mask_last4':'Mask:last4',\n
+    \   'mask_redact':'Mask:redact', 'json_column':'JSON', 'exclude':'Exclude', 'extra':'_extra'\n
+    \ };\n  document.getElementById('fields-tbody').innerHTML = fields.map(function(f){\n
+    \   var fn  = f.field_name || f.name || '';\n    var typ = esc(f.bson_types||f.type||'—');\n
+    \   var pct = f.presence_pct != null ? f.presence_pct+'%' : '—';\n    var la  =
+    f.lands_as || 'column';\n    var laLabel = LANDS_LABELS[la] || esc(la);\n    var
+    laChipCls = la.startsWith('mask') ? 'w' : la==='exclude'?'e': la==='column'?'ok':'a';\n
+    \   var laChip = '<span class=\"chip '+laChipCls+'\" style=\"font-size:10.5px\">'+laLabel+'</span>';\n
+    \   if(f.mask_type) laChip += ' <span class=\"chip\" style=\"font-size:10px\">'+esc(f.mask_type)+'</span>';\n
+    \   var sampleTxt = f.sample_value ? '<span style=\"font-family:var(--mono);font-size:11px;color:var(--faint)\">'+esc(String(f.sample_value).substring(0,30))+'</span>'
+    : '<span class=\"sub\">—</span>';\n    var editBtn = colId\n      ? '<button class=\"btn
+    sm\" onclick=\"openFieldRuleModal('+colId+',\\''+esc(fn)+'\\',\\''+la+'\\')\">Edit
+    rule</button>'\n      : '';\n    return '<tr>'+\n      '<td style=\"font-family:var(--mono);font-size:12px\">'+esc(fn)+'</td>'+\n
+    \     '<td class=\"sub\" style=\"font-size:11.5px\">'+typ+' · '+pct+'</td>'+\n
+    \     '<td>'+laChip+'</td>'+\n      '<td>'+sampleTxt+' '+editBtn+'</td>'+\n    '</tr>';\n
+    \ }).join('');\n}\n\n// ── Collection settings actions ───────────────────────────────────────────────\n\nfunction
+    saveCollSetting(field, value){\n  if(!_curCollName) return;\n  var body = {};
+    body[field] = value;\n  // PUT /api/cdc/collections/{id} with the full CollectionIn
+    model\n  // We read the current state and merge\n  apiGet('/collections/'+_curCollName,
+    function(c){\n    var merged = {\n      pipeline_id:     c.pipeline_id,\n      source_database:
+    c.source_database,\n      collection_name: c.collection_name,\n      doris_db:
+    \       c.doris_db,\n      doris_table:     c.doris_table,\n      write_mode:
+    \     c.write_mode      || 'current_state',\n      delete_mode:     c.delete_mode
+    \    || 'mark_deleted',\n      history_on:      c.history_on      || false,\n
+    \     history_days:    c.history_days    || 400,\n    };\n    merged[field] =
+    value;\n    apiPut('/collections/'+_curCollName, merged, function(){\n      toast('Setting
+    saved ✓');\n      // Update sidebar chips\n      var dm = document.getElementById('del-chip');\n
+    \     if(dm && field==='delete_mode') dm.textContent = value;\n      var hc =
+    document.getElementById('hist-chip');\n      if(hc && field==='history_on') hc.textContent
+    = value ? 'On' : 'Off';\n    }, function(e){ toast('⚠ Save failed: '+(e.message||e));
+    });\n  }, function(){ toast('⚠ Could not load current settings'); });\n}\n\nfunction
+    saveCollDorisTarget(){\n  if(!_curCollName) return;\n  var val = (document.getElementById('coll-doris-table').value||'').trim();\n
+    \ var parts = val.split('.');\n  if(parts.length < 2){ toast('⚠ Format: doris_db.table_name');
+    return; }\n  var db = parts[0], tbl = parts.slice(1).join('.');\n  apiGet('/collections/'+_curCollName,
+    function(c){\n    apiPut('/collections/'+_curCollName, {\n      pipeline_id:c.pipeline_id,
+    source_database:c.source_database, collection_name:c.collection_name,\n      doris_db:db,
+    doris_table:tbl, write_mode:c.write_mode||'current_state',\n      delete_mode:c.delete_mode||'mark_deleted',
+    history_on:c.history_on||false, history_days:c.history_days||400\n    }, function(){
+    toast('Doris target updated ✓'); }, function(e){ toast('⚠ '+(e.message||e)); });\n
+    \ });\n}\n\nfunction refreshTableMeta(){\n  if(!_curCollName){ toast('⚠ Open a
+    collection first'); return; }\n  toast('Re-sampling fields from source…');\n  apiPost('/collections/'+_curCollName+'/sample',
+    {}, function(r){\n    toast('Sampled '+r.sampled_fields+' fields ✓');\n    apiGet('/collections/'+_curCollName+'/fields',
+    function(fields){\n      renderFieldsFromApi(fields, _curCollName);\n    }, function(){
+    toast('⚠ Could not reload fields'); });\n  }, function(e){ toast('⚠ Sample failed:
+    '+(e.message||e)); });\n}\n\nfunction pauseCollection(){\n  if(!_curCollName){
+    toast('⚠ No collection open'); return; }\n  var coll = _srcColls.find(function(c){
+    return c.id==_curCollName; }) || {};\n  if(!confirm('Pause replication for '+esc(coll.collection_name||'this
+    table')+'?\\nData already in Doris is preserved.')) return;\n  apiPost('/process/'+_curSrcId+'/tables/remove',
+    {collection_name: coll.collection_name, source_database: coll.source_database},
+    function(r){\n    toast('Table paused — data in Doris preserved ✓');\n    _loadCollectionsForSource(_curSrcId);\n
+    \   goBackToSource();\n  }, function(e){ toast('⚠ '+(e.message||e)); });\n}\n\nfunction
+    resyncCollection(){\n  if(!_curCollName){ toast('⚠ No collection open'); return;
+    }\n  var coll = _srcColls.find(function(c){ return c.id==_curCollName; }) || {};\n
+    \ if(!confirm('Resync '+esc(coll.collection_name||'this table')+'? This will re-snapshot
+    the full table from source.')) return;\n  apiPost('/jobs/'+_curSrcId+'/resync',
+    {collections:[coll.collection_name]}, function(r){\n    toast('Resync started
+    — table will re-snapshot ✓');\n  }, function(e){ toast('⚠ '+(e.message||e)); });\n}\n\nfunction
+    removeCollFromSource(){\n  if(!_curCollName){ toast('⚠ No collection open'); return;
+    }\n  var coll = _srcColls.find(function(c){ return c.id==_curCollName; }) || {};\n
+    \ removeTableConfirm(coll.id, coll.collection_name, coll.source_database);\n}\n\nfunction
+    removeTableConfirm(colId, colName, sourceDb){\n  if(!confirm('Remove \"'+colName+'\"
+    from replication?\\nData already in Doris is preserved. You can re-add the table
+    any time.')) return;\n  var coll = _srcColls.find(function(c){ return c.id==colId;
+    }) || {};\n  apiPost('/process/'+_curSrcId+'/tables/remove', {\n    collection_name:
+    colName,\n    source_database: sourceDb || coll.source_database\n  }, function(r){\n
+    \   toast(r.note || ('Table removed — capture restarted ✓'));\n    _loadCollectionsForSource(_curSrcId);\n
+    \ }, function(e){ toast('⚠ '+(e.message||e)); });\n}\n\nfunction resumeTable(colId,
+    colName){\n  var coll = _srcColls.find(function(c){ return c.id==colId; }) ||
+    {};\n  apiPost('/process/'+_curSrcId+'/tables/add', {\n    source_database: coll.source_database
+    || '',\n    collection_name: colName\n  }, function(r){\n    toast(r.note || ('Table
+    re-added ✓'));\n    _loadCollectionsForSource(_curSrcId);\n  }, function(e){ toast('⚠
+    '+(e.message||e)); });\n}\n\n// ═══════════════════════════════════════════════════════════\n//
+    ALERTS\n// ═══════════════════════════════════════════════════════════\nfunction
     loadAlerts(){\n  apiGet('/alerts', function(list){\n    _alerts = list;\n    renderAlerts();\n
     \   document.getElementById('alert-badge').textContent = list.length;\n    document.getElementById('kpi-alerts').textContent
     = list.length+' alert'+(list.length!==1?'s':'');\n  }, function(){ _alerts=[];
@@ -1573,65 +1814,8 @@ data:
     name'); return; }\n  _rules.push({field:f,action:a}); document.getElementById('rule-field').value='';\n
     \ renderRulesList();\n}\nfunction removeRule(i){ _rules.splice(i,1); renderRulesList();
     }\n\n// ═══════════════════════════════════════════════════════════\n// SETTINGS
-    PAGE\n// ═══════════════════════════════════════════════════════════\nvar SETT
-    = {\n  reading:[\n    {label:'Parallel readers during snapshot', key:{All:'parallelism'},
-    val:'4', restart:true, hint:'4 extra connections while copying'},\n    {label:'Snapshot
-    chunk size', key:{MongoDB:'scan.incremental.snapshot.chunk.size.mb',PostgreSQL:'scan.incremental.snapshot.chunk.size',Oracle:'scan.incremental.snapshot.chunk.size'},
-    val:'64 MB', restart:true, hint:'MB for MongoDB, rows for PG/Oracle'},\n    {label:'Rows
-    per read while copying', key:{MongoDB:'batch.size',PostgreSQL:'scan.snapshot.fetch.size',Oracle:'scan.snapshot.fetch.size'},
-    val:'1,024', restart:false, hint:'Rows per round trip during snapshot'},\n    {label:'Changes
-    per batch while streaming', key:{MongoDB:'poll.max.batch.size',PostgreSQL:'debezium.max.batch.size',Oracle:'debezium.max.batch.size'},
-    val:'2,048', restart:false, hint:'Bigger = faster catch-up, more memory'},\n    {label:'Heartbeat',
-    key:{MongoDB:'heartbeat.interval.ms',PostgreSQL:'heartbeat.interval',Oracle:'debezium.heartbeat.interval.ms'},
-    val:'30 s', restart:false, hint:'Keeps log position moving on quiet sources'},\n
-    \   {label:'Read from', key:{MongoDB:'readPreference',PostgreSQL:'primary only
-    (fixed)',Oracle:'primary only (fixed)'}, val:'Replica if possible', restart:false,
-    hint:'Keeps load off the primary where the DB allows it'},\n    {label:'Full row
-    before and after a change', key:{MongoDB:'scan.full-changelog',PostgreSQL:'REPLICA
-    IDENTITY FULL (checked)',Oracle:'supplemental logging ALL (checked)'}, val:'On',
-    restart:false, hint:'Exact versions for history and deletes'}\n  ],\n  flink:[\n
-    \   {label:'Checkpoint every', key:{All:'execution.checkpointing.interval'}, val:'60
-    s', restart:true, hint:'Lower = less to replay after a failure'},\n    {label:'Confirm
-    log position after', key:{MongoDB:'each checkpoint (fixed)',PostgreSQL:'scan.lsn-commit.checkpoints-num-delay',Oracle:'each
-    checkpoint (fixed)'}, val:'1 checkpoint', restart:false, hint:'Lower = less log
-    kept on the source server'},\n    {label:'Restart after a failure', key:{All:'restart-strategy'},
-    val:'Exponential, max 10 min', restart:false, hint:'Then the source fails and
-    an alert opens'},\n    {label:'Daily savepoint', key:{All:'console schedule'},
-    val:'02:00 UTC · keep 7', restart:false, hint:'For rollback and resume'},\n    {label:'Task
-    managers per source', key:{All:'taskmanager.numberOfTaskSlots + replicas'}, val:'1',
-    restart:true, hint:'Each source gets its own TaskManager pod when set to \"Separate\".
-    Use multiple slots to run many tables in parallel within one TM.'},\n    {label:'Task
-    slots per task manager', key:{All:'taskmanager.numberOfTaskSlots'}, val:'4', restart:true,
-    hint:'Number of parallel table-reader threads inside one TaskManager pod. Raise
-    for sources with many collections.'},\n    {label:'Task manager memory', key:{All:'taskmanager.memory.process.size'},
-    val:'2 g', restart:true, hint:'Total JVM heap + off-heap per TaskManager pod.
-    Raise when snapshots OOM.'},\n    {label:'Separate task manager per source', key:{All:'cdc_app.separate_task_manager'},
-    val:'Off', restart:true, hint:'On = each source pipeline runs in its own dedicated
-    TaskManager deployment. Off = all sources share a pool.'}\n  ],\n  doris:[\n    {label:'Flush
-    every', key:{All:'sink.buffer-flush.interval'}, val:'10 s', restart:false, hint:'Lower
-    = fresher data, more Doris loads'},\n    {label:'Flush at rows / size', key:{All:'sink.buffer-flush.max-rows
-    · max-bytes'}, val:'500,000 · 100 MB', restart:false, hint:'Whichever comes first'},\n
-    \   {label:'Retries', key:{All:'sink.max-retries'}, val:'3', restart:false, hint:'Then
-    the source fails and alerts'}\n  ],\n  alerts:[\n    {label:'Lag alert threshold',
-    key:{All:'cdc_app.setting'}, val:'5 min', restart:false, hint:'Opens an alert
-    when any source exceeds this'},\n    {label:'Oplog window warning', key:{All:'cdc_app.setting'},
-    val:'2 days', restart:false, hint:'Opens an alert when oplog/WAL window is below
-    this'},\n    {label:'Alert channel', key:{All:'cdc_app.setting'}, val:'platform-alerts',
-    restart:false, hint:'Slack / webhook channel'}\n  ],\n  advanced:[]\n};\nfunction
-    showSettSection(sec){\n  document.querySelectorAll('.sn').forEach(function(el){
-    el.classList.toggle('on', el.textContent.toLowerCase().includes(sec==='reading'?'reading':sec));
-    });\n  var entries = SETT[sec]||[];\n  if(!entries.length){ document.getElementById('sett-panels').innerHTML='<div
-    class=\"card\" style=\"padding:14px 16px\"><b>Advanced options</b> <span class=\"sub\">·
-    For options not in the registry. Admin allow-list required; reviewed like any
-    change.</span></div>'; return; }\n  var secLabel={reading:'Reading from the source',flink:'Flink
-    job',doris:'Writing to Doris',alerts:'Alerts and schedule'}[sec]||sec;\n  document.getElementById('sett-panels').innerHTML='<div
-    class=\"card\"><div style=\"display:flex;justify-content:space-between;padding:12px
-    16px;border-bottom:1px solid var(--line)\"><b>'+secLabel+'</b><span class=\"sub\">Same
-    for MongoDB, PostgreSQL and Oracle</span></div>'+\n    entries.map(function(e){\n
-    \     var kh=Object.entries(e.key).map(function(kv){return '<span class=\"'+(kv[0]==='All'||kv[0]==='MongoDB'?'me':'')+'\">'+(kv[0])+'</span><code>'+esc(kv[1])+'</code>';}).join('');\n
-    \     return '<div class=\"prm\"><div><b>'+esc(e.label)+'</b><div class=\"ky\">'+kh+'</div></div><div
-    class=\"ival\">'+esc(e.val)+'</div><div class=\"rs'+(e.restart?' rst':'')+'\">'+esc(e.restart?'Restart
-    · ':'')+esc(e.hint)+'</div></div>';\n    }).join('')+'</div>';\n}\n\n// ═══════════════════════════════════════════════════════════\n//
+    PAGE\n// ═══════════════════════════════════════════════════════════\n// (showSettSection
+    is now defined below — real API-backed, replaces static SETT)\n\n// ═══════════════════════════════════════════════════════════\n//
     OPT RADIO HELPER\n// ═══════════════════════════════════════════════════════════\nfunction
     optPick(el){\n  var og = el.closest('.og');\n  if(!og) return;\n  var wasOn =
     el.classList.contains('on');\n  // Always deselect all in this group first\n  og.querySelectorAll('.opt').forEach(function(o){
@@ -1653,6 +1837,248 @@ data:
     \   optPick(opt);\n  }\n  // Global .ck toggle — skip labels that manage their
     own onclick (toggleCk etc.)\n  var ck = e.target.closest('.ck');\n  if(ck && !ck.getAttribute('onclick')){
     var i=ck.querySelector('i'); if(i) i.classList.toggle('on'); }\n});\n\n// ═══════════════════════════════════════════════════════════\n//
+    PROCESS STATUS  — real Flink capture/apply state\n// ═══════════════════════════════════════════════════════════\nvar
+    _procStatus = { capture_running: false, apply_running: false };\nvar _startTarget
+    = 'capture';  // 'capture' | 'apply'\nvar _stopTarget  = 'capture';  // 'capture'
+    | 'apply' | 'all'\n\nfunction loadProcStatus(srcId){\n  if(!srcId) return;\n  //
+    Load capture status\n  apiGet('/process/'+srcId+'/capture/status', function(cs){\n
+    \   var capState = cs.flink_state || (cs.capture_job_id ? 'RUNNING' : null);\n
+    \   var capRunning = capState === 'RUNNING' || capState === 'CREATED';\n    _procStatus.capture_running
+    = capRunning;\n    var capEl = document.getElementById('proc-capture-state');\n
+    \   if(capEl){\n      capEl.textContent = 'Capture: '+(capRunning ? 'Running'
+    : (capState || (cs.pipeline_status==='error'?'Error':'Stopped')));\n      capEl.className
+    = 'fstate '+(capRunning?'run': (cs.pipeline_status==='error'?'err':'stop'));\n
+    \   }\n    // Update capture job ID\n    var cjEl = document.getElementById('pm-capture-job');\n
+    \   if(cjEl) cjEl.textContent = cs.capture_job_id ? cs.capture_job_id.substring(0,8)+'…'
+    : '—';\n    // Source lag from live metrics\n    var lagEl = document.getElementById('pm-lag');\n
+    \   if(lagEl) lagEl.textContent = cs.lag_ms != null ? (cs.lag_ms/1000).toFixed(1)+'
+    s' : '—';\n    // Staging file count\n    var stEl = document.getElementById('pm-staging');\n
+    \   if(stEl){\n      var totFiles = 0;\n      Object.values(cs.staging_stats||{}).forEach(function(t){
+    totFiles += (t.file_count||0); });\n      stEl.textContent = totFiles + ' files';\n
+    \   }\n    // Show/hide buttons\n    var bs = document.getElementById('btn-capture-start');\n
+    \   var be = document.getElementById('btn-capture-stop');\n    if(bs) bs.style.display
+    = capRunning ? 'none' : '';\n    if(be) be.style.display = capRunning ? '' : 'none';\n
+    \   var bsa = document.getElementById('btn-stop-all');\n    if(bsa) bsa.style.display
+    = capRunning ? '' : 'none';\n    // Re-render table rows with correct live state\n
+    \   renderCollections();\n  }, function(){\n    var capEl = document.getElementById('proc-capture-state');\n
+    \   if(capEl){ capEl.textContent='Capture: API unavailable'; capEl.className='fstate
+    err'; }\n  });\n\n  // Load apply status\n  apiGet('/process/'+srcId+'/apply/status',
+    function(as){\n    var apState = as.flink_state || (as.apply_job_id ? 'RUNNING'
+    : null);\n    var apRunning = apState === 'RUNNING' || apState === 'CREATED';\n
+    \   _procStatus.apply_running = apRunning;\n    var apEl = document.getElementById('proc-apply-state');\n
+    \   if(apEl){\n      apEl.textContent = 'Apply: '+(apRunning ? 'Running' : (apState
+    || 'Stopped'));\n      apEl.className = 'fstate '+(apRunning?'run':'stop');\n
+    \   }\n    var ajEl = document.getElementById('pm-apply-job');\n    if(ajEl) ajEl.textContent
+    = as.apply_job_id ? as.apply_job_id.substring(0,8)+'…' : '—';\n    // Doris row
+    totals\n    var drEl = document.getElementById('pm-doris');\n    if(drEl){\n      var
+    totRows = 0;\n      Object.values(as.doris_counts||{}).forEach(function(v){ totRows
+    += (v||0); });\n      drEl.textContent = totRows > 0 ? totRows.toLocaleString()+'
+    rows' : (as.apply_job_id ? 'counting…' : '—');\n    }\n    var bas = document.getElementById('btn-apply-start');\n
+    \   var bae = document.getElementById('btn-apply-stop');\n    if(bas) bas.style.display
+    = apRunning ? 'none' : '';\n    if(bae) bae.style.display = apRunning ? '' : 'none';\n
+    \ }, function(){\n    var apEl = document.getElementById('proc-apply-state');\n
+    \   if(apEl){ apEl.textContent='Apply: API unavailable'; apEl.className='fstate
+    err'; }\n  });\n}\n\n// ── Start modal ──────────────────────────────────────────────────────────────\n\nfunction
+    openStartModal(target){\n  _startTarget = target;\n  var src = _sources.find(function(s){
+    return s.id==_curSrcId; }) || {};\n  var stype = (src.source_type||'oracle').toLowerCase();\n
+    \ document.getElementById('start-modal-title').textContent = 'Start '+(target==='apply'?'apply
+    (staging → Doris)':'capture (source → staging)');\n  // Label the position option
+    per DB type\n  var posLabel = stype==='oracle' ? 'Start from SCN' : stype==='postgresql'
+    ? 'Start from LSN' : 'Start from resume token';\n  var posSub   = stype==='oracle'
+    ? 'Oracle redo log SCN number (e.g. 1234567)' : stype==='postgresql' ? 'PostgreSQL
+    WAL LSN (e.g. 0/1A2B3C4)' : 'MongoDB resume token or timestamp {ts:{$timestamp:...}}';\n
+    \ var posHint  = stype==='oracle' ? 'Oracle: ALTER SESSION SET NLS_DATE_FORMAT=...
+    then SELECT current_scn FROM v$database' : stype==='postgresql' ? \"PostgreSQL:
+    SELECT pg_current_wal_lsn()::text\" : 'MongoDB: db.getReplicationInfo() or rs.status()';\n
+    \ var posEl = document.getElementById('start-pos-label'); if(posEl) posEl.textContent
+    = posLabel;\n  var posSEl = document.getElementById('start-pos-sub');  if(posSEl)
+    posSEl.textContent = posSub;\n  var posHEl = document.getElementById('start-pos-hint');
+    if(posHEl) posHEl.textContent = posHint;\n  var posFL  = document.getElementById('start-pos-field-label');
+    if(posFL) posFL.textContent = posLabel;\n  var posVEl = document.getElementById('start-pos-val');
+    if(posVEl) posVEl.placeholder = stype==='oracle' ? 'e.g. 1234567' : stype==='postgresql'
+    ? 'e.g. 0/1A2B3C4' : 'e.g. {\"_data\":\"...\"}';\n  // Hide batch wrap for apply
+    (apply reads staging, no initial load)\n  var bw = document.getElementById('start-batch-wrap');
+    if(bw) bw.style.display = target==='apply' ? 'none' : '';\n  document.getElementById('start-status').innerHTML
+    = '';\n  document.getElementById('start-modal').classList.add('open');\n  // Wire
+    opt selection to show/hide sub-fields\n  document.querySelectorAll('#start-from-og
+    .opt').forEach(function(el){\n    el.onclick = function(){ optPick(el); _onStartFromChange();
+    };\n  });\n  // Select first option (initial)\n  var firstOpt = document.querySelector('#start-from-og
+    .opt'); if(firstOpt) firstOpt.classList.add('on');\n  _onStartFromChange();\n}\n\nfunction
+    _onStartFromChange(){\n  var sel = (document.querySelector('#start-from-og .opt.on')||{});\n
+    \ var val = (sel.dataset||{}).val || (sel.querySelector('b')||{}).textContent
+    || '';\n  document.getElementById('start-time-wrap').style.display = val==='time'
+    ? '' : 'none';\n  document.getElementById('start-pos-wrap').style.display  = val==='position'
+    ? '' : 'none';\n  var bw = document.getElementById('start-batch-wrap');\n  if(bw)
+    bw.style.display = (val==='initial' && _startTarget==='capture') ? '' : 'none';\n}\n\nfunction
+    execStart(){\n  var selEl = document.querySelector('#start-from-og .opt.on');\n
+    \ var fromVal = selEl ? (selEl.dataset.val || '') : 'initial';\n  var statusEl
+    = document.getElementById('start-status');\n  var btn = document.getElementById('start-modal-btn');\n
+    \ statusEl.innerHTML = '<span class=\"sub\">Starting…</span>';\n  if(btn){ btn.disabled=true;
+    btn.textContent='Starting…'; }\n\n  var endpoint = '/process/'+_curSrcId+'/'+_startTarget+'/start';\n
+    \ var body = {};\n  if(fromVal === 'time'){\n    var tv = (document.getElementById('start-time-val').value||'');\n
+    \   if(tv) body.start_time = tv;\n  } else if(fromVal === 'position'){\n    var
+    pv = (document.getElementById('start-pos-val').value||'').trim();\n    if(pv)
+    body.start_position = pv;\n  } else if(fromVal === 'checkpoint'){\n    body.start_mode
+    = 'continue';\n  } else {\n    body.start_mode = 'initial';\n    var chunk = parseInt(document.getElementById('start-batch-val').value||'64000',
+    10);\n    if(chunk) body.snapshot_chunk_size = chunk;\n  }\n\n  // Apply snapshot_chunk_size
+    to settings before starting\n  if(body.snapshot_chunk_size){\n    apiPut('/settings/'+_curSrcId+'/snapshot_chunk_mb',
+    {value: String(Math.round(body.snapshot_chunk_size/1000))}, function(){}, function(){});\n
+    \   delete body.snapshot_chunk_size;\n  }\n\n  fetch('/api/cdc'+endpoint, {method:'POST',
+    headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)})\n    .then(function(r){
+    return r.ok ? r.json() : r.json().then(function(e){ throw new Error(e.detail||'Error
+    '+r.status); }); })\n    .then(function(r){\n      statusEl.innerHTML = '<span
+    style=\"color:var(--ok)\">✓ '+(r.status||'Started')+' — job '+((r.capture_job_id||r.apply_job_id||'').substring(0,8)||'submitted')+'</span>';\n
+    \     toast(_startTarget+' started ✓');\n      closeModal('start-modal');\n      setTimeout(function(){
+    loadProcStatus(_curSrcId); }, 2000);\n    })\n    .catch(function(e){\n      statusEl.innerHTML
+    = '<span style=\"color:var(--err)\">⚠ '+esc(e.message||String(e))+'</span>';\n
+    \   })\n    .finally(function(){ if(btn){ btn.disabled=false; btn.textContent='Start';
+    } });\n}\n\n// ── Stop modal ───────────────────────────────────────────────────────────────\n\nfunction
+    openStopModal(target){\n  _stopTarget = target;\n  var label = target==='all'
+    ? 'capture and apply' : target;\n  document.getElementById('stop-modal-title').textContent
+    = 'Stop '+label;\n  document.getElementById('stop-modal-sub').textContent = 'A
+    checkpoint will be saved before the process stops.';\n  document.getElementById('stop-status').innerHTML
+    = '';\n  document.getElementById('stop-modal').classList.add('open');\n}\n\nfunction
+    execStop(){\n  var selEl = document.querySelector('#stop-mode-og .opt.on');\n
+    \ var mode = selEl ? (selEl.dataset.val || 'graceful') : 'graceful';\n  var statusEl
+    = document.getElementById('stop-status');\n  var btn = document.getElementById('stop-modal-btn');\n
+    \ statusEl.innerHTML = '<span class=\"sub\">Stopping…</span>';\n  if(btn){ btn.disabled=true;
+    btn.textContent='Stopping…'; }\n\n  var targets = _stopTarget === 'all' ? ['capture','apply']
+    : [_stopTarget];\n  var done = 0, total = targets.length;\n  targets.forEach(function(t){\n
+    \   fetch('/api/cdc/process/'+_curSrcId+'/'+t+'/stop', {method:'POST', headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({mode:mode})})\n      .then(function(r){ return r.ok ? r.json()
+    : r.json().then(function(e){ throw new Error(e.detail||r.status); }); })\n      .then(function(r){\n
+    \       done++;\n        if(done >= total){\n          statusEl.innerHTML = '<span
+    style=\"color:var(--ok)\">✓ Stopped — checkpoint saved</span>';\n          toast('Stopped
+    ✓ — checkpoint saved');\n          closeModal('stop-modal');\n          setTimeout(function(){
+    loadProcStatus(_curSrcId); _loadCollectionsForSource(_curSrcId); }, 2000);\n        }\n
+    \     })\n      .catch(function(e){\n        statusEl.innerHTML = '<span style=\"color:var(--err)\">⚠
+    '+esc(e.message||String(e))+'</span>';\n        if(btn){ btn.disabled=false; btn.textContent='Stop';
+    }\n      });\n  });\n}\n\n// ── Add table modal ──────────────────────────────────────────────────────────\n\nfunction
+    openAddTableModal(){\n  if(!_curSrcId){ toast('⚠ Open a source first'); return;
+    }\n  var src = _sources.find(function(s){ return s.id==_curSrcId; }) || {};\n
+    \ // Pre-fill schema from source connection\n  var conn = _allConns.find(function(c){
+    return c.id===src.connection_id; }) || {};\n  var defaultSchema = '';\n  try {
+    var eo = JSON.parse(conn.extra_opts||'{}'); defaultSchema = eo.schema || eo.pdb
+    || conn.database || ''; } catch(e){}\n  var schemaEl = document.getElementById('at-schema');\n
+    \ if(schemaEl) schemaEl.value = defaultSchema;\n  var tableEl = document.getElementById('at-table');
+    \ if(tableEl) tableEl.value='';\n  var ddbEl   = document.getElementById('at-doris-db');
+    if(ddbEl) ddbEl.value='';\n  var dtEl    = document.getElementById('at-doris-tbl');
+    if(dtEl) dtEl.value='';\n  document.getElementById('at-status').innerHTML = '';\n
+    \ document.getElementById('add-table-modal').classList.add('open');\n}\n\nfunction
+    execAddTable(){\n  var schema  = (document.getElementById('at-schema').value||'').trim();\n
+    \ var tblName = (document.getElementById('at-table').value||'').trim();\n  var
+    dorisDb = (document.getElementById('at-doris-db').value||'').trim();\n  var dorisTbl=
+    (document.getElementById('at-doris-tbl').value||'').trim();\n  var chunk   = parseInt(document.getElementById('at-chunk').value||'64000',10);\n
+    \ var parallel= parseInt(document.getElementById('at-parallel').value||'2',10);\n
+    \ if(!tblName){ toast('⚠ Table name is required'); return; }\n  var statusEl =
+    document.getElementById('at-status');\n  statusEl.innerHTML = '<span class=\"sub\">Adding
+    table…</span>';\n\n  // Optionally save chunk size to settings\n  if(chunk &&
+    chunk !== 64000){\n    apiPut('/settings/'+_curSrcId+'/snapshot_chunk_mb', {value:
+    String(Math.round(chunk/1000))}, function(){}, function(){});\n    apiPut('/settings/'+_curSrcId+'/parallelism',
+    {value: String(parallel)}, function(){}, function(){});\n  }\n\n  apiPost('/process/'+_curSrcId+'/tables/add',
+    {\n    source_database: schema,\n    collection_name: tblName,\n    doris_db:
+    \       dorisDb || undefined,\n    doris_table:     dorisTbl || undefined,\n  },
+    function(r){\n    statusEl.innerHTML = '<span style=\"color:var(--ok)\">✓ '+esc(r.note||'Table
+    added')+'</span>';\n    toast('Table added ✓');\n    setTimeout(function(){\n
+    \     closeModal('add-table-modal');\n      _loadCollectionsForSource(_curSrcId);\n
+    \   }, 1200);\n  }, function(e){\n    statusEl.innerHTML = '<span style=\"color:var(--err)\">⚠
+    '+esc(e.message||String(e))+'</span>';\n  });\n}\n\n// ── Field rule modal ─────────────────────────────────────────────────────────\n\nfunction
+    openFieldRuleModal(colId, fieldName, currentLandsAs){\n  document.getElementById('frm-title').textContent
+    = 'Rule for field: '+fieldName;\n  document.getElementById('frm-field').value
+    = fieldName;\n  document.getElementById('frm-action').value = currentLandsAs ||
+    'column';\n  document.getElementById('frm-status').innerHTML = '';\n  onFrmActionChange();\n
+    \ // Store colId in a data attribute\n  document.getElementById('field-rule-modal').dataset.colId
+    = colId;\n  document.getElementById('field-rule-modal').classList.add('open');\n}\n\nfunction
+    onFrmActionChange(){\n  var val = document.getElementById('frm-action').value;\n
+    \ var hint = document.getElementById('frm-mask-hint');\n  if(hint) hint.style.display
+    = val.startsWith('mask') ? '' : 'none';\n}\n\nfunction execFieldRule(){\n  var
+    colId     = document.getElementById('field-rule-modal').dataset.colId;\n  var
+    fieldName = document.getElementById('frm-field').value;\n  var action    = document.getElementById('frm-action').value;\n
+    \ var statusEl  = document.getElementById('frm-status');\n  statusEl.innerHTML
+    = '<span class=\"sub\">Saving…</span>';\n\n  var maskType = action.startsWith('mask')
+    ? action : null;\n  var landsAs  = action;\n\n  apiPost('/collections/'+colId+'/field-rule',
+    {field_name: fieldName, lands_as: landsAs, mask_type: maskType}, function(r){\n
+    \   statusEl.innerHTML = '<span style=\"color:var(--ok)\">✓ Rule saved permanently</span>';\n
+    \   toast('Field rule saved ✓');\n    setTimeout(function(){\n      closeModal('field-rule-modal');\n
+    \     apiGet('/collections/'+colId+'/fields', function(fields){\n        renderFieldsFromApi(fields,
+    colId);\n      });\n    }, 800);\n  }, function(e){\n    statusEl.innerHTML =
+    '<span style=\"color:var(--err)\">⚠ '+esc(e.message||String(e))+'</span>';\n  });\n}\n\n//
+    ═══════════════════════════════════════════════════════════\n// SETTINGS PAGE
+    \ — real API-backed, per-source\n// ═══════════════════════════════════════════════════════════\nvar
+    _settData    = [];   // array from GET /api/cdc/settings/{srcId}\nvar _settSection
+    = 'reading';\n\nfunction showSettSection(sec){\n  _settSection = sec;\n  document.querySelectorAll('.sn').forEach(function(el){\n
+    \   el.classList.toggle('on', el.textContent.toLowerCase().includes(\n      sec==='reading'?'reading':
+    sec==='flink'?'flink': sec==='doris'?'doris': sec==='alerts'?'alerts': sec\n    ));\n
+    \ });\n  if(!_curSrcId){ _renderSettPanel([]); return; }\n  if(_settData.length){\n
+    \   _renderSettPanel(_settData.filter(function(e){ return e.section===sec && e.applies!==false;
+    }));\n    return;\n  }\n  // Load from API\n  apiGet('/settings/'+_curSrcId, function(list){\n
+    \   _settData = list;\n    _renderSettPanel(list.filter(function(e){ return e.section===sec
+    && e.applies!==false; }));\n  }, function(){\n    document.getElementById('sett-panels').innerHTML
+    = '<div class=\"card\" style=\"padding:14px 16px\"><div class=\"sub\" style=\"color:var(--warn)\">Could
+    not load settings — check CDC API.</div></div>';\n  });\n}\n\nfunction _renderSettPanel(entries){\n
+    \ if(!entries.length){\n    document.getElementById('sett-panels').innerHTML =
+    '<div class=\"card\" style=\"padding:14px 16px\"><div class=\"empty\">No settings
+    for this section / source type.</div></div>';\n    return;\n  }\n  var secLabels
+    = {reading:'Reading from the source',flink:'Flink job',doris:'Writing to Doris',alerts:'Alerts
+    and schedule',advanced:'Advanced options'};\n  document.getElementById('sett-panels').innerHTML
+    = '<div class=\"card\">'+\n    '<div style=\"display:flex;justify-content:space-between;align-items:center;padding:12px
+    16px;border-bottom:1px solid var(--line)\">'+\n      '<b>'+esc(secLabels[_settSection]||_settSection)+'</b>'+\n
+    \     '<span class=\"sub\" style=\"font-size:11.5px\">Source: '+esc((_sources.find(function(s){return
+    s.id==_curSrcId;})||{}).name||_curSrcId||'—')+'</span>'+\n    '</div>'+\n    entries.map(function(e){\n
+    \     var isOverridden = e.is_overridden;\n      var val = e.value || e.default
+    || '';\n      var inputId = 'sett-'+e.key;\n      var inputHtml = '';\n      //
+    Choose input type\n      if(e.key === 'log_mining_strategy'){\n        inputHtml
+    = '<select class=\"sel\" id=\"'+inputId+'\" style=\"width:220px;font-size:12.5px\"
+    onchange=\"saveSetting(\\''+e.key+'\\',this.value)\">'+\n          '<option value=\"online_catalog\"'+(val==='online_catalog'?'
+    selected':'')+'>online_catalog (default)</option>'+\n          '<option value=\"redo_log_catalog\"'+(val==='redo_log_catalog'?'
+    selected':'')+'>redo_log_catalog (reliable)</option>'+\n          '</select>';\n
+    \     } else if(e.key === 'log_mining_buffer_type'){\n        inputHtml = '<select
+    class=\"sel\" id=\"'+inputId+'\" style=\"width:220px;font-size:12.5px\" onchange=\"saveSetting(\\''+e.key+'\\',this.value)\">'+\n
+    \         '<option value=\"MEMORY\"'+(val==='MEMORY'?' selected':'')+'>MEMORY
+    (default)</option>'+\n          '<option value=\"INFINISPAN\"'+(val==='INFINISPAN'?'
+    selected':'')+'>INFINISPAN (large txns)</option>'+\n          '</select>';\n      }
+    else if(e.key === 'read_from'){\n        inputHtml = '<select class=\"sel\" id=\"'+inputId+'\"
+    style=\"width:220px;font-size:12.5px\" onchange=\"saveSetting(\\''+e.key+'\\',this.value)\">'+\n
+    \         '<option value=\"secondary_preferred\"'+(val==='secondary_preferred'?'
+    selected':'')+'>Replica if possible</option>'+\n          '<option value=\"primary\"'+(val==='primary'?'
+    selected':'')+'>Primary only</option>'+\n          '</select>';\n      } else
+    if(e.key === 'full_changelog' || e.key === 'daily_savepoint'){\n        inputHtml
+    = '<input class=\"inp\" id=\"'+inputId+'\" value=\"'+esc(val)+'\" style=\"width:220px;font-size:12.5px\"
+    onblur=\"saveSetting(\\''+e.key+'\\',this.value)\">';\n      } else {\n        var
+    inputType = (e.key.endsWith('_s') || e.key.endsWith('_ms') || e.key.includes('_mb')
+    || e.key.includes('size') || e.key.includes('interval')) ? 'number' : 'text';\n
+    \       inputHtml = '<input class=\"'+( isOverridden?'inp':'inp')+'\" id=\"'+inputId+'\"
+    type=\"'+inputType+'\" value=\"'+esc(val)+'\" style=\"width:160px;font-size:12.5px;border-color:'+(isOverridden?'var(--acc)':'var(--line)')+'\"
+    onblur=\"saveSetting(\\''+e.key+'\\',this.value)\">'+(e.unit?' <span class=\"sub\"
+    style=\"font-size:11px\">'+esc(e.unit)+'</span>':'');\n      }\n      var resetBtn
+    = isOverridden\n        ? ' <button class=\"btn sm\" onclick=\"resetSetting(\\''+e.key+'\\')\"
+    title=\"Reset to workspace default\" style=\"margin-left:4px;font-size:11px\">↺</button>'\n
+    \       : '';\n      return '<div class=\"prm'+(isOverridden?' chg':'')+'\">'+\n
+    \       '<div>'+\n          '<b style=\"font-size:13px\">'+esc(e.label)+'</b>'+\n
+    \         '<div class=\"ky\"><span>'+(e.source_types==='all'?'All':''+e.source_types)+'</span><code>'+esc(e.flink_param||e.key)+'</code></div>'+\n
+    \       '</div>'+\n        '<div>'+inputHtml+resetBtn+'</div>'+\n        '<div
+    class=\"rs'+(e.needs_restart?' rst':'')+'\">'+esc(e.needs_restart?'Needs restart
+    · ':'')+esc(e.help||'')+'</div>'+\n      '</div>';\n    }).join('')+\n  '</div>';\n}\n\nfunction
+    saveSetting(key, value){\n  if(!_curSrcId){ toast('⚠ Open a source first'); return;
+    }\n  apiPut('/settings/'+_curSrcId+'/'+key, {value: String(value)}, function(){\n
+    \   toast('Setting \"'+key+'\" saved ✓');\n    // Update local cache\n    var
+    e = _settData.find(function(x){ return x.key===key; });\n    if(e){ e.value=value;
+    e.is_overridden=true; }\n    var el = document.getElementById('sett-'+key);\n
+    \   if(el && el.style) el.style.borderColor = 'var(--acc)';\n  }, function(e){
+    toast('⚠ Save failed: '+(e.message||e)); });\n}\n\nfunction resetSetting(key){\n
+    \ if(!_curSrcId){ return; }\n  fetch('/api/cdc/settings/'+_curSrcId+'/'+key, {method:'DELETE'})\n
+    \   .then(function(r){\n      if(r.status===204||r.ok){\n        toast('Setting
+    \"'+key+'\" reset to workspace default ✓');\n        // Clear local override\n
+    \       var e = _settData.find(function(x){ return x.key===key; });\n        if(e){
+    e.value=e.default; e.is_overridden=false; }\n        // Re-render panel\n        _renderSettPanel(_settData.filter(function(e){
+    return e.section===_settSection && e.applies!==false; }));\n      }\n    })\n
+    \   .catch(function(e){ toast('⚠ Reset failed: '+(e.message||e)); });\n}\n\n//
+    Reload settings when switching to a new source\nvar _origShowSourceDetail = showSourceDetail;\n//
+    Hook into showSourceDetail to also load settings + process status\nvar _origShowSrcDetail2
+    = showSourceDetail;\nshowSourceDetail = function(srcId){\n  _settData = [];  //
+    clear cached settings for previous source\n  _origShowSrcDetail2(srcId);\n  //
+    Load live process status after source detail loads\n  setTimeout(function(){ loadProcStatus(srcId);
+    }, 400);\n};\n\n// ═══════════════════════════════════════════════════════════\n//
     INIT\n// ═══════════════════════════════════════════════════════════\nloadConnections();\nloadSources();\nloadAlerts();\n</script>\n</body>\n</html>\n"
 kind: ConfigMap
 metadata:
