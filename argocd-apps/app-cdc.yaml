@@ -88,11 +88,13 @@ spec:
       kind: FlinkDeployment
       jqPathExpressions:
         - .status
-        # ── Dynamic scaling fields ────────────────────────────────────────────
-        # These three fields are patched live by the CDC API (Task Manager
-        # scaling endpoints).  Ignoring them here means ArgoCD will never
-        # revert a scale-up/scale-down back to the git baseline — changes
-        # from the UI are permanent until explicitly changed back in git.
+        # ── Dynamic scaling fields (patched live by the CDC API) ──────────────
+        # selfHeal=true is safe here because RespectIgnoreDifferences=true
+        # tells ArgoCD to exclude these three fields from BOTH the diff check
+        # AND the sync apply.  Any value patched by the UI survives a selfHeal
+        # cycle — ArgoCD simply does not touch these fields.
+        # Everything else in the FlinkDeployment (image, flink config, affinity,
+        # JM resources, …) IS healed back to git on drift — which is desired.
         - .spec.taskManager.replicas
         - .spec.taskManager.resource.memory
         - '.spec.flinkConfiguration["taskmanager.numberOfTaskSlots"]'
@@ -103,17 +105,12 @@ spec:
         - /
   syncPolicy:
     automated:
-      prune: false        # never prune — PVCs hold state
-      # selfHeal disabled for the Flink cluster: the CDC API patches
-      # spec.taskManager.replicas, spec.taskManager.resource.memory and
-      # spec.flinkConfiguration[taskmanager.numberOfTaskSlots] dynamically
-      # from the UI.  selfHeal=true would immediately revert those patches
-      # back to the git baseline on the next reconcile cycle.
-      # ArgoCD will still sync when explicitly triggered (manual or image change).
-      selfHeal: false
+      prune: false   # never prune — PVCs hold state
+      selfHeal: true # heals all fields EXCEPT the three ignoreDifferences above
     syncOptions:
       - CreateNamespace=true
       - RespectIgnoreDifferences=true
+      - ServerSideApply=true
 
 ---
 # ── CDC API + Monitor Sidecar ─────────────────────────────────────────────────
