@@ -161,7 +161,18 @@ async def _submit_sql_via_gateway(sql_script: str, job_label: str) -> str:
     log.info("SQL Gateway session: %s", session_handle)
 
     job_id: Optional[str] = None
-    stmts = [st.strip() for st in sql_script.split(";") if st.strip() and not st.strip().startswith("--")]
+    # Split on ";" but strip leading comment lines from each fragment before filtering.
+    # A fragment may start with "-- comment\nCREATE TABLE ..." — we keep it if it
+    # contains a real SQL statement after stripping comment lines.
+    def _strip_leading_comments(s: str) -> str:
+        lines = s.splitlines()
+        for i, ln in enumerate(lines):
+            if ln.strip() and not ln.strip().startswith("--"):
+                return "\n".join(lines[i:]).strip()
+        return ""
+
+    raw_parts = [_strip_leading_comments(st) for st in sql_script.split(";")]
+    stmts = [st for st in raw_parts if st]
 
     for stmt in stmts:
         op_resp = await _gw_post(
@@ -199,8 +210,29 @@ async def _submit_sql_via_gateway(sql_script: str, job_label: str) -> str:
                             pass
                         break
                     elif code in ("ERROR", "CANCELED", "CLOSED"):
-                        err = raw_status if isinstance(raw_status, str) else raw_status.get("errorMessage", "unknown")
-                        raise RuntimeError(f"SQL Gateway INSERT [{job_label}] failed: {err}")
+                        # Fetch the actual error from /result/0 for diagnostics
+                        err_detail = ""
+                        try:
+                            err_resp = await _gw_get(
+                                f"/v1/sessions/{session_handle}/operations/{op_handle}/result/0"
+                            )
+                            errs = err_resp.get("errors", [])
+                            if errs:
+                                # Extract root cause from Java stack trace
+                                for e in errs:
+                                    if "Caused by:" in e:
+                                        for line in e.split("\n"):
+                                            if "Caused by:" in line and "SqlGateway" not in line:
+                                                err_detail = line.strip()
+                                                break
+                                if not err_detail:
+                                    err_detail = errs[-1][:300] if errs else ""
+                        except Exception:
+                            pass
+                        if not err_detail:
+                            err_detail = raw_status if isinstance(raw_status, str) else str(raw_status)
+                        log.error("SQL Gateway INSERT [%s] ERROR: %s", job_label, err_detail)
+                        raise RuntimeError(f"SQL Gateway INSERT [{job_label}] failed: {err_detail}")
                 except httpx.HTTPStatusError:
                     break
 
