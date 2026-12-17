@@ -1032,11 +1032,16 @@ table.t tbody tr:hover td{background:#fafbfc;cursor:pointer}
     <!-- (a) Schema / Database -->
     <div class="f">
       <label id="at-schema-label">Schema / Database</label>
-      <div style="display:flex;gap:6px">
+      <div style="display:flex;gap:6px;align-items:center">
         <select class="sel" id="at-schema-sel" style="flex:1" onchange="onAtSchemaChange()">
           <option value="">— loading… —</option>
         </select>
-        <button class="btn sm" onclick="atLoadSchemas()" title="Reload">↻</button>
+        <button class="btn sm" onclick="atLoadSchemas()" title="Reload from DB">↻</button>
+      </div>
+      <!-- shown only when /databases fails (e.g. Oracle offline) -->
+      <div id="at-schema-manual-wrap" style="display:none;margin-top:6px">
+        <input class="inp" id="at-schema-manual" placeholder="Type schema name manually (e.g. CACHE_TESTING)"
+               oninput="onAtSchemaManualInput()" style="font-family:var(--mono)">
       </div>
       <div class="fh" id="at-schema-hint"></div>
     </div>
@@ -3730,77 +3735,127 @@ function _atGetSelVal(selId){ var el=document.getElementById(selId); return el?e
 //   and use it directly as the schema input.
 // For PG/Mongo: /databases returns real database list.
 
+// Returns the effective schema/database value — either from dropdown or manual text box
+function _atEffectiveSchema(){
+  var fromSel = _atGetSelVal('at-schema-sel');
+  if(fromSel) return fromSel;
+  var manualEl = document.getElementById('at-schema-manual');
+  return manualEl ? (manualEl.value||'').trim() : '';
+}
+
 function atLoadSchemas(){
   if(!_atConnId) return;
   var schSel = document.getElementById('at-schema-sel');
   if(schSel) schSel.innerHTML = '<option value="">Loading…</option>';
+  // Hide manual input while loading
+  var manWrap = document.getElementById('at-schema-manual-wrap');
+  if(manWrap) manWrap.style.display = 'none';
 
   apiGet('/connections/'+_atConnId+'/databases', function(resp){
+    // ── API succeeded ──
     var list = Array.isArray(resp) ? resp : (resp.databases||resp.schemas||[]);
     if(!list.length){
-      _atSetSel('at-schema-sel',[{value:'',label:'— no items found —'}]);
+      _atSetSel('at-schema-sel',[{value:'',label:'— no schemas/databases found —'}]);
+      var h=document.getElementById('at-schema-hint');
+      if(h) h.textContent='No schemas found. The connection may be empty or restricted.';
       return;
     }
-    var opts = [{value:'',label:'— select —'}].concat(list.map(function(d){
-      return {value:d, label:d};
-    }));
+    var opts=[{value:'',label:'— select —'}].concat(list.map(function(d){ return {value:d,label:d}; }));
     _atSetSel('at-schema-sel', opts);
+    var h=document.getElementById('at-schema-hint');
+    if(h) h.textContent=list.length+' schema'+(list.length!==1?'s':'')+' loaded from the database.';
     _atAutoSelectSchema();
-  }, function(err){
-    // Fallback for Oracle: derive schema from connection config
+  }, function(){
+    // ── API failed (e.g. Oracle ORA-01109: database not open) ──
+    // Build list from: 1) extra_opts.schema, 2) existing collections on this source
     var conn2 = _allConns.find(function(c){ return c.id===_atConnId; }) || {};
-    // For Oracle, conn.database is the PDB (XEPDB1); the actual schema
-    // is stored in extra_opts.schema or we ask the user to type it
-    var fallbackSchema = '';
-    try{ var eo=JSON.parse(conn2.extra_opts||'{}'); fallbackSchema=eo.schema||''; }catch(e){}
-    // If Oracle, show known schema names from existing collections on this source
-    if(_atSrcType === 'oracle'){
-      var knownSchemas = [];
-      (_srcColls||[]).forEach(function(c){
-        var db = c.source_database||'';
-        if(db && knownSchemas.indexOf(db)<0) knownSchemas.push(db);
-      });
-      if(!knownSchemas.length && fallbackSchema) knownSchemas.push(fallbackSchema);
-      var opts = [{value:'',label:'— select or the DB may be offline —'}].concat(
-        knownSchemas.map(function(s){ return {value:s,label:s}; })
-      );
-      var schHint = document.getElementById('at-schema-hint');
-      if(schHint) schHint.textContent = 'Oracle DB may be offline — showing known schemas from existing collections.';
-      _atSetSel('at-schema-sel', opts);
-      if(knownSchemas.length===1){
-        var el=document.getElementById('at-schema-sel');
-        if(el){ el.value=knownSchemas[0]; onAtSchemaChange(); }
-      }
-    } else {
-      _atSetSel('at-schema-sel',[{value:'',label:'— could not load — check connection —'}]);
+    var fromExtraOpts = '';
+    try{ var eo=JSON.parse(conn2.extra_opts||'{}'); fromExtraOpts=eo.schema||''; }catch(e){}
+
+    var knownSchemas = [];
+    // Add from existing collections on this source
+    (_srcColls||[]).forEach(function(c){
+      var db=c.source_database||'';
+      if(db && knownSchemas.indexOf(db)<0) knownSchemas.push(db);
+    });
+    // Add from extra_opts.schema if not already present
+    if(fromExtraOpts && knownSchemas.indexOf(fromExtraOpts)<0) knownSchemas.push(fromExtraOpts);
+
+    // Build the dropdown with what we know + a "type manually" option
+    var opts=[{value:'',label:'— select a known schema, or type below —'}].concat(
+      knownSchemas.map(function(s){ return {value:s,label:s}; })
+    );
+    _atSetSel('at-schema-sel', opts);
+
+    // Always show the manual text input so user can type any schema name
+    if(manWrap) manWrap.style.display = '';
+    var manEl = document.getElementById('at-schema-manual');
+    if(manEl) manEl.value = '';
+
+    var h=document.getElementById('at-schema-hint');
+    if(h) h.innerHTML = knownSchemas.length
+      ? 'DB connection failed — showing <b>'+knownSchemas.length+'</b> schema'+(knownSchemas.length!==1?'s':'')+' from existing tables. Select one or type a new schema name below.'
+      : 'DB connection failed — type the schema name manually (e.g. <code>CACHE_TESTING</code>).';
+
+    // Auto-select & auto-load tables if exactly one known schema
+    if(knownSchemas.length===1){
+      var selEl=document.getElementById('at-schema-sel');
+      if(selEl){ selEl.value=knownSchemas[0]; onAtSchemaChange(); }
     }
   });
 }
 
 function _atAutoSelectSchema(){
-  // Auto-select if the connection has a known default
   var conn2 = _allConns.find(function(c){ return c.id===_atConnId; }) || {};
   var defSch='';
   try{ var eo=JSON.parse(conn2.extra_opts||'{}'); defSch=eo.schema||''; }catch(e){}
-  // For PostgreSQL/MongoDB: single database — auto-select it
+  // PG/MongoDB: auto-select the single database from connection
   if(!defSch && (_atSrcType==='postgresql'||_atSrcType==='mongodb')){
-    defSch = conn2.database||'';
+    defSch=conn2.database||'';
   }
   if(defSch){
     var el=document.getElementById('at-schema-sel');
-    if(el && el.querySelector('option[value="'+defSch+'"]')){
+    if(el && el.querySelector('option[value="'+CSS.escape(defSch)+'"]')){
       el.value=defSch; onAtSchemaChange();
+    } else if(el){
+      // Value not in list — just pre-select if an exact match exists
+      for(var i=0;i<el.options.length;i++){
+        if(el.options[i].value===defSch){ el.value=defSch; onAtSchemaChange(); break; }
+      }
     }
   }
 }
 
+// Called when user picks from the dropdown
 function onAtSchemaChange(){
-  var schema=_atGetSelVal('at-schema-sel');
-  if(!schema){
+  // Clear manual text box when dropdown has a valid selection
+  var schema = _atGetSelVal('at-schema-sel');
+  if(schema){
+    var manEl=document.getElementById('at-schema-manual');
+    if(manEl) manEl.value='';
+  }
+  var effective = _atEffectiveSchema();
+  if(!effective){
     _atSetSel('at-table-sel',[{value:'',label:'— select schema/database first —'}]);
     return;
   }
   atLoadTables();
+}
+
+// Called when user types in the manual schema input
+function onAtSchemaManualInput(){
+  var manVal = (document.getElementById('at-schema-manual').value||'').trim();
+  if(!manVal) return;
+  // Clear dropdown selection so manual value takes precedence
+  var selEl=document.getElementById('at-schema-sel');
+  if(selEl) selEl.value='';
+  // Trigger table load after short debounce
+  if(window._atSchemaTypingTimer) clearTimeout(window._atSchemaTypingTimer);
+  window._atSchemaTypingTimer = setTimeout(function(){
+    if((document.getElementById('at-schema-manual').value||'').trim() === manVal){
+      atLoadTables();
+    }
+  }, 600);
 }
 
 // ── (a) Table name ────────────────────────────────────────────────────────────
@@ -3811,7 +3866,7 @@ function onAtSchemaChange(){
 
 function atLoadTables(){
   if(!_atConnId) return;
-  var schema=_atGetSelVal('at-schema-sel');
+  var schema=_atEffectiveSchema();
   if(!schema){ toast('⚠ Select a schema/database first'); return; }
   var sel=document.getElementById('at-table-sel');
   if(sel) sel.innerHTML='<option value="">Loading…</option>';
@@ -4109,7 +4164,7 @@ function atRecomputeParallel(){
 // ── Execute add table ─────────────────────────────────────────────────────────
 
 function execAddTable(){
-  var schema  = _atGetSelVal('at-schema-sel');
+  var schema  = _atEffectiveSchema();
   var tblName = _atGetSelVal('at-table-sel');
   if(!tblName){ toast('⚠ Select a table first'); return; }
 
