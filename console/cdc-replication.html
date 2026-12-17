@@ -415,10 +415,14 @@ table.t tbody tr:hover td{background:#fafbfc;cursor:pointer}
     <div style="display:flex;gap:10px;align-items:center;padding:12px 16px;border-bottom:1px solid var(--line)">
       <b id="src-coll-label" style="white-space:nowrap">—</b>
       <div class="search-row" style="flex:1"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg><input id="coll-q" placeholder="Find a collection, table, or Doris target…" oninput="renderCollections()"></div>
+      <div id="bulk-actions-wrap" style="display:none;align-items:center;gap:6px">
+        <span class="sub" style="font-size:12px" id="bulk-sel-count"></span>
+        <button class="btn sm" onclick="openBulkDataRefreshModal()">↺ Bulk Data Refresh</button>
+      </div>
       <button class="btn sm p" onclick="openAddTableModal()">+ Add table</button>
     </div>
     <div class="pr" style="padding:10px 16px;border-bottom:1px solid var(--line2)" id="coll-pills"></div>
-    <div style="overflow-x:auto"><table class="t"><thead><tr><th>Collection / table</th><th>Lands in Doris</th><th>State</th><th>Lag</th><th>Changes / s</th><th>Deletes</th><th>History</th><th style="min-width:160px"></th></tr></thead><tbody id="coll-tbody"></tbody></table></div>
+    <div style="overflow-x:auto"><table class="t"><thead><tr><th style="width:28px"><input type="checkbox" id="coll-select-all" onclick="toggleAllCollCheckboxes(this)" title="Select all" style="cursor:pointer"></th><th>Collection / table</th><th>Lands in Doris</th><th>State</th><th>Lag</th><th>Changes / s</th><th>Deletes</th><th>History</th><th style="min-width:160px"></th></tr></thead><tbody id="coll-tbody"></tbody></table></div>
   </div>
   </div>
 
@@ -1027,139 +1031,222 @@ table.t tbody tr:hover td{background:#fafbfc;cursor:pointer}
 <div class="modal-bg" id="add-table-modal" onclick="if(event.target===this)closeModal('add-table-modal')">
   <div class="modal wide">
     <h3>Add table to replication</h3>
-    <p class="sub" style="margin-bottom:14px" id="at-hint"></p>
 
-    <!-- (a) Schema / Database -->
-    <div class="f">
-      <label id="at-schema-label">Schema / Database</label>
-      <div style="display:flex;gap:6px;align-items:center">
-        <select class="sel" id="at-schema-sel" style="flex:1" onchange="onAtSchemaChange()">
-          <option value="">— loading… —</option>
-        </select>
-        <button class="btn sm" onclick="atLoadSchemas()" title="Reload from DB">↻</button>
-      </div>
-      <!-- shown only when /databases fails (e.g. Oracle offline) -->
-      <div id="at-schema-manual-wrap" style="display:none;margin-top:6px">
-        <input class="inp" id="at-schema-manual" placeholder="Type schema name manually (e.g. CACHE_TESTING)"
-               oninput="onAtSchemaManualInput()" style="font-family:var(--mono)">
-      </div>
-      <div class="fh" id="at-schema-hint"></div>
+    <!-- Step indicators -->
+    <div class="steps" id="at-steps">
+      <div class="step cu" data-step="1">1 · Select tables</div>
+      <div class="step" data-step="2">2 · Source checks</div>
+      <div class="step" data-step="3">3 · Confirm &amp; add</div>
     </div>
 
-    <!-- (a) Table name -->
-    <div class="f">
-      <label>Table name</label>
-      <div style="display:flex;gap:6px">
-        <select class="sel" id="at-table-sel" style="flex:1" onchange="onAtTableChange()">
-          <option value="">— select schema/database first —</option>
-        </select>
-        <button class="btn sm" onclick="atLoadTables()" title="Reload">↻</button>
-      </div>
-      <div class="fh" id="at-table-hint">Pick a schema above first.</div>
-    </div>
+    <!-- ── STEP 1: Select schema + multiple tables ── -->
+    <div id="at-step1">
+      <p class="sub" style="margin-bottom:14px" id="at-hint"></p>
 
-    <!-- PK warning (shown only when no PK detected) -->
-    <div id="at-pk-warn" style="display:none;padding:10px 14px;border-radius:8px;background:#fff4e5;border:1px solid #f08c00;font-size:12.5px;margin-bottom:12px">
-      <b>⚠ No primary key detected on this table.</b><br>
-      Chunked snapshot requires a column to split rows by. Enter one below, or the snapshot falls back to a full sequential scan (slow, high memory).
-      <div style="margin-top:8px">
-        <label style="font-size:12.5px;font-weight:600">Chunk column</label>
-        <input class="inp" id="at-pk-override" placeholder="e.g. ID, order_id, ROWNUM" style="margin-top:4px">
-        <div class="fh">Must be numeric. Used to split the snapshot into equal ranges.</div>
-      </div>
-    </div>
-
-    <!-- (b) Doris target database -->
-    <div class="f">
-      <label>Doris target database <span class="sub">(auto-filled if blank)</span></label>
-      <select class="sel" id="at-doris-db-sel" onchange="onAtDorisDbChange()">
-        <option value="">— auto (backend will choose) —</option>
-      </select>
-      <div class="fh">Choose an existing Doris database. Leave blank and the backend picks <code>ods_&lt;source_name&gt;</code>.</div>
-    </div>
-
-    <!-- (c) Doris target table -->
-    <div class="f">
-      <label>Doris target table <span class="sub">(auto-create with matching columns if blank)</span></label>
-      <select class="sel" id="at-doris-tbl-sel" onchange="onAtDorisTblChange()">
-        <option value="">— auto-create from source columns —</option>
-      </select>
-      <div class="fh" id="at-doris-tbl-hint">Leave blank → table is created automatically in Doris with compatible column types.</div>
-    </div>
-
-    <!-- Column mapping preview (appears after table is chosen) -->
-    <div id="at-col-preview" style="display:none;margin-bottom:12px">
-      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px">
-        <b style="font-size:13px">Column mapping preview</b>
-        <span class="sub" style="font-size:11px" id="at-col-preview-sub"></span>
-      </div>
-      <div style="max-height:160px;overflow-y:auto;border:1px solid var(--line);border-radius:7px">
-        <table class="t" style="font-size:12px">
-          <thead><tr><th>Source column</th><th>Source type</th><th>Doris type</th><th>PK</th></tr></thead>
-          <tbody id="at-col-tbody"></tbody>
-        </table>
-      </div>
-    </div>
-
-    <!-- (d/e/f/g) Initial load settings -->
-    <details id="at-init-details" open style="margin-bottom:12px;border:1px solid var(--line);border-radius:8px;padding:0">
-      <summary style="cursor:pointer;color:var(--acc);font-weight:600;font-size:13px;padding:10px 14px;background:var(--acc-bg);border-radius:8px 8px 0 0">▼ Initial load &amp; CDC settings</summary>
-      <div style="padding:12px 14px">
-
-        <!-- (e) SCN/LSN capture notice -->
-        <div style="padding:9px 12px;border-radius:7px;background:#f0faf4;border:1px solid #a3d9b8;font-size:12.5px;margin-bottom:12px">
-          <b style="color:var(--ok)">✓ Current SCN / LSN / timestamp is captured automatically</b> before the snapshot starts —
-          real-time CDC resumes from exactly that point so no changes are missed during the initial load.
+      <!-- Schema / Database -->
+      <div class="f">
+        <label id="at-schema-label">Schema / Database</label>
+        <div style="display:flex;gap:6px;align-items:center">
+          <select class="sel" id="at-schema-sel" style="flex:1" onchange="onAtSchemaChange()">
+            <option value="">— loading… —</option>
+          </select>
+          <button class="btn sm" onclick="atLoadSchemas()" title="Reload from DB">↻</button>
         </div>
+        <div id="at-schema-manual-wrap" style="display:none;margin-top:6px">
+          <input class="inp" id="at-schema-manual" placeholder="Type schema name manually (e.g. CACHE_TESTING)"
+                 oninput="onAtSchemaManualInput()" style="font-family:var(--mono)">
+        </div>
+        <div class="fh" id="at-schema-hint"></div>
+      </div>
 
-        <!-- (d) Chunk size — blank by default, user enters explicitly -->
+      <!-- Multi-select table list with checkboxes -->
+      <div class="f">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px">
+          <label>Tables <span class="sub" id="at-table-count-lbl">(select one or more)</span></label>
+          <div style="display:flex;gap:6px;align-items:center">
+            <button class="btn sm" onclick="atSelectAllTables()" id="at-sel-all-btn" style="display:none">Select all</button>
+            <button class="btn sm" onclick="atClearAllTables()" id="at-clr-all-btn" style="display:none">Clear</button>
+            <button class="btn sm" onclick="atLoadTables()" title="Reload">↻</button>
+          </div>
+        </div>
+        <div class="fh" id="at-table-hint">Pick a schema above first.</div>
+        <!-- Searchable table list with checkboxes -->
+        <div id="at-table-search-wrap" style="display:none;margin-top:6px;margin-bottom:4px">
+          <input class="inp" id="at-table-search-inp" placeholder="Search tables…" oninput="atFilterTableList()" style="font-size:12.5px;padding:5px 10px">
+        </div>
+        <div id="at-table-list" style="max-height:200px;overflow-y:auto;border:1px solid var(--line);border-radius:7px;background:#fff;display:none">
+          <!-- rows rendered by JS -->
+        </div>
+        <!-- Single-table legacy fallback (hidden when multi-select is active) -->
+        <div id="at-table-single-wrap">
+          <select class="sel" id="at-table-sel" style="display:none" onchange="onAtTableChange()">
+            <option value="">— select schema/database first —</option>
+          </select>
+        </div>
+      </div>
+
+      <!-- Doris target database -->
+      <div class="f">
+        <label>Doris target database <span class="sub">(auto-filled if blank)</span></label>
+        <select class="sel" id="at-doris-db-sel" onchange="onAtDorisDbChange()">
+          <option value="">— auto (backend will choose) —</option>
+        </select>
+        <div class="fh">Leave blank → backend picks <code>ods_&lt;source_name&gt;</code>.</div>
+      </div>
+
+      <!-- Doris target table (single-table only) -->
+      <div class="f" id="at-doris-tbl-wrap">
+        <label>Doris target table <span class="sub">(auto-create if blank, single table only)</span></label>
+        <select class="sel" id="at-doris-tbl-sel" onchange="onAtDorisTblChange()">
+          <option value="">— auto-create from source columns —</option>
+        </select>
+        <div class="fh" id="at-doris-tbl-hint">Leave blank → auto-created with compatible column types.</div>
+      </div>
+
+      <!-- Column mapping preview (single table only) -->
+      <div id="at-col-preview" style="display:none;margin-bottom:12px">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px">
+          <b style="font-size:13px">Column mapping preview</b>
+          <span class="sub" style="font-size:11px" id="at-col-preview-sub"></span>
+        </div>
+        <div style="max-height:160px;overflow-y:auto;border:1px solid var(--line);border-radius:7px">
+          <table class="t" style="font-size:12px">
+            <thead><tr><th>Source column</th><th>Source type</th><th>Doris type</th><th>PK</th></tr></thead>
+            <tbody id="at-col-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="modal-foot">
+        <button class="btn" onclick="closeModal('add-table-modal')">Cancel</button>
+        <button class="btn p" id="at-next-btn" onclick="atGoStep2()">Next: Run checks →</button>
+      </div>
+    </div>
+
+    <!-- ── STEP 2: Prerequisite checks (source prereqs + supplemental logging + duplicate) ── -->
+    <div id="at-step2" style="display:none">
+      <p class="sub" style="margin-bottom:12px">Running prerequisite checks before adding <b id="at-step2-title">the table(s)</b>…</p>
+
+      <!-- Check list -->
+      <div id="at-checks-list" style="border:1px solid var(--line);border-radius:8px;overflow:hidden;margin-bottom:14px">
+        <div style="padding:14px;text-align:center;color:var(--mute)">Running checks…</div>
+      </div>
+
+      <!-- Error / blocking message -->
+      <div id="at-checks-err" style="display:none;padding:10px 14px;border-radius:8px;background:var(--err-bg);border:1px solid var(--err);font-size:12.5px;margin-bottom:12px"></div>
+
+      <div class="modal-foot">
+        <button class="btn" onclick="atGoStep1()">← Back</button>
+        <button class="btn p" id="at-checks-next-btn" disabled onclick="atGoStep3()">Next: Confirm →</button>
+      </div>
+    </div>
+
+    <!-- ── STEP 3: PK / unique column + confirm ── -->
+    <div id="at-step3" style="display:none">
+      <!-- PK status banner -->
+      <div id="at-pk-banner" style="padding:10px 14px;border-radius:8px;font-size:12.5px;margin-bottom:12px"></div>
+
+      <!-- No-PK: prompt for unique column (required to proceed) -->
+      <div id="at-unique-col-wrap" style="display:none;margin-bottom:14px">
         <div class="f">
-          <label>Snapshot chunk size (rows) <span class="sub">— leave blank to use server default (8 000)</span></label>
-          <input class="inp" id="at-chunk" type="number" placeholder="e.g. 8000" min="100" max="1000000">
-          <div class="fh">Table is split into ranges of this many rows by PK. Each range = one independent Flink task. Only meaningful if the table has a numeric PK.</div>
+          <label>Unique column <span style="color:var(--err)">*</span></label>
+          <input class="inp" id="at-unique-col" placeholder="e.g. CUSTOMER_ID, order_id, ROWID"
+                 style="font-family:var(--mono)">
+          <div class="fh">
+            This column must have unique, non-null values in every row (acts as the replication key).
+            It will be used instead of a primary key for CDC change tracking and chunked snapshot.
+          </div>
         </div>
+      </div>
 
-        <!-- (f/g) Task Manager + slots -->
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:4px">
-          <div class="f">
-            <label>Task Manager for this table</label>
-            <div style="display:flex;gap:6px">
-              <select class="sel" id="at-tm-sel" style="flex:1" onchange="onAtTMChange()">
-                <option value="">— loading TMs… —</option>
-              </select>
-              <button class="btn sm" onclick="atLoadTMs()" title="Reload">↻</button>
-            </div>
-            <div class="fh" id="at-tm-hint">Select one or more TM pods to assign to this table for both snapshot and live CDC. Leave blank to use the shared pool.</div>
-          </div>
-          <div class="f">
-            <label>Snapshot parallelism (threads) <span class="sub" id="at-parallel-auto-lbl"></span></label>
-            <input class="inp" id="at-parallel" type="number" placeholder="e.g. 2" min="1" max="32">
-            <div class="fh" id="at-parallel-hint">Must not exceed total free TM slots. Auto-computed from TM selection below.</div>
-          </div>
-        </div>
+      <!-- Summary of what will be added -->
+      <div id="at-step3-summary" style="background:#f7f8fa;border:1px solid var(--line);border-radius:8px;padding:12px 14px;font-size:13px;margin-bottom:14px"></div>
 
-        <!-- TM replica + slots — wired to real /flink/cluster data -->
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:4px">
-          <div class="f">
-            <label>TM replicas for this table</label>
-            <input class="inp" id="at-tm-replicas" type="number" placeholder="1" min="1" max="16" oninput="atRecomputeParallel()">
-            <div class="fh" id="at-tm-replicas-hint">Number of TM pods to dedicate. Max: <span id="at-tm-max-replicas">—</span> (cluster size).</div>
-          </div>
-          <div class="f">
-            <label>Slots per TM for this table</label>
-            <input class="inp" id="at-tm-slots" type="number" placeholder="1" min="1" max="32" oninput="atRecomputeParallel()">
-            <div class="fh" id="at-tm-slots-hint">Slots available per TM: <span id="at-tm-free-slots">—</span> free on selected TM.</div>
-          </div>
+      <div id="at-status" style="font-size:12.5px;margin-bottom:8px"></div>
+      <div class="modal-foot">
+        <button class="btn" onclick="atGoStep2()">← Back</button>
+        <button class="btn p" id="at-add-btn" onclick="execAddTable()">Add table</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ══════════════════════════════════════════════════════════
+     DATA REFRESH MODAL — initial load settings
+     All snapshot/TM/parallelism config lives HERE, not in Add Table.
+══════════════════════════════════════════════════════════ -->
+<div class="modal-bg" id="data-refresh-modal" onclick="if(event.target===this)closeModal('data-refresh-modal')">
+  <div class="modal wide">
+    <h3 id="dr-title">Data Refresh — Initial Load</h3>
+    <p class="sub" style="margin-bottom:14px" id="dr-sub">Configure and start a full snapshot for this table.</p>
+
+    <!-- Multi-table info banner -->
+    <div id="dr-multi-info" style="display:none;padding:9px 12px;border-radius:7px;background:var(--acc-bg);border:1px solid var(--acc);font-size:12.5px;margin-bottom:10px">
+      <b style="color:var(--acc)" id="dr-multi-label"></b>
+      <div id="dr-multi-list" style="margin-top:4px;font-family:var(--mono);font-size:11px;color:var(--acc)"></div>
+    </div>
+
+    <!-- SCN / LSN info -->
+    <div style="padding:9px 12px;border-radius:7px;background:#f0faf4;border:1px solid #a3d9b8;font-size:12.5px;margin-bottom:10px">
+      <b style="color:var(--ok)">✓ Doris table(s) will be TRUNCATED before snapshot</b> — all existing data removed, then fresh load.
+      Current SCN / LSN is captured before truncation so no CDC changes are missed.
+      <span id="dr-scn-val" style="display:none;margin-left:8px;font-family:var(--mono);font-size:12px;color:var(--ok)"></span>
+    </div>
+
+    <!-- Snapshot chunk size -->
+    <div class="f">
+      <label>Snapshot chunk size (rows)</label>
+      <input class="inp" id="dr-chunk" type="number" placeholder="e.g. 50000 (blank = server default)" min="100" max="10000000">
+      <div class="fh">Table is split into sub-ranges of this many rows by PK. Each range = one independent Flink task. Leave blank to use the connector default.</div>
+    </div>
+
+    <!-- PK / unique column -->
+    <div class="f">
+      <label>PK / Unique column for chunking <span class="sub">(auto-detected if blank)</span></label>
+      <input class="inp" id="dr-pk-col" type="text" placeholder="e.g. CUSTOMER_ID" style="font-family:var(--mono)">
+      <div class="fh">Used to split the snapshot range. Leave blank to use the detected primary key.</div>
+    </div>
+
+    <!-- Parallelism + TM replicas -->
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+      <div class="f">
+        <label>Snapshot parallelism (threads)</label>
+        <input class="inp" id="dr-parallel" type="number" placeholder="e.g. 4" min="1" max="64" oninput="drRecomputeParallel()">
+        <div class="fh" id="dr-parallel-hint">Concurrent chunk tasks. Each thread consumes one Flink task slot.</div>
+      </div>
+      <div class="f">
+        <label>TM replicas for this table</label>
+        <input class="inp" id="dr-tm-replicas" type="number" placeholder="1" min="1" max="16" oninput="drRecomputeParallel()">
+        <div class="fh">Number of Task Manager pods to dedicate. Leave blank to use the shared cluster pool.</div>
+      </div>
+    </div>
+
+    <!-- TM slots -->
+    <div class="f" style="margin-top:4px">
+      <label>Slots per TM</label>
+      <input class="inp" id="dr-tm-slots" type="number" placeholder="1" min="1" max="32" oninput="drRecomputeParallel()">
+      <div class="fh" id="dr-tm-slots-hint">Task slots per TM pod for this table.</div>
+    </div>
+
+    <!-- Parallelism summary -->
+    <div id="dr-parallel-summary" style="font-size:12px;color:var(--mute);background:#f7f8fa;border-radius:6px;padding:7px 12px;margin-bottom:12px"></div>
+
+    <!-- Timestamp column (optional advanced) -->
+    <details style="margin-bottom:12px;border:1px solid var(--line);border-radius:8px;padding:0">
+      <summary style="cursor:pointer;font-size:13px;padding:9px 14px;color:var(--mute)">▶ Advanced: timestamp column</summary>
+      <div style="padding:10px 14px">
+        <div class="f">
+          <label>Timestamp column</label>
+          <input class="inp" id="dr-ts-col" type="text" placeholder="e.g. CREATED_AT, updated_at">
+          <div class="fh">Optional. When set the snapshot is also chunked by time ranges in addition to PK ranges — useful for large historical tables where rows are mostly append-only.</div>
         </div>
-        <!-- Live TM capacity summary -->
-        <div id="at-tm-capacity" style="font-size:12px;color:var(--mute);background:#f7f8fa;border-radius:6px;padding:7px 12px;margin-top:6px"></div>
       </div>
     </details>
 
-    <div id="at-status" style="font-size:12.5px;margin-bottom:8px"></div>
+    <div id="dr-status" style="font-size:12.5px;margin-bottom:8px"></div>
     <div class="modal-foot">
-      <button class="btn" onclick="closeModal('add-table-modal')">Cancel</button>
-      <button class="btn p" id="at-add-btn" onclick="execAddTable()">Add table</button>
+      <button class="btn" onclick="closeModal('data-refresh-modal')">Cancel</button>
+      <button class="btn p" id="dr-start-btn" onclick="execDataRefresh()">Start data refresh</button>
     </div>
   </div>
 </div>
@@ -1335,9 +1422,13 @@ function apiPut(path, body, cb, fail){
 }
 function apiDel(path, cb, fail){
   fetch('/api/cdc' + path, {method:'DELETE'})
-    .then(function(r){ return r.ok ? r.json() : Promise.reject('HTTP '+r.status); })
-    .then(cb)
-    .catch(function(e){ if(fail) fail(e); else toast('⚠ '+e); });
+    .then(function(r){
+      if(r.ok){ cb(); return; }
+      return r.json()
+        .catch(function(){ return {}; })
+        .then(function(e){ return Promise.reject(new Error(e.detail || 'HTTP '+r.status)); });
+    })
+    .catch(function(e){ if(fail) fail(e); else toast('⚠ '+(e.message||e)); });
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -1372,6 +1463,7 @@ function stateChip(s){
     'running':      'Running',
     'snapshotting': 'Snapshotting',
     'pending':      'Pending',
+    'configured':   'Configured',
     'stopped':      'Stopped',
     'paused':       'Stopped',
     'error':        'Failed',
@@ -1380,7 +1472,8 @@ function stateChip(s){
   var cls = {
     'Running':      'ok',
     'Snapshotting': 'a',
-    'Pending':      'p',
+    'Configured':   'a',
+    'Pending':      '',
     'Stopped':      'w',
     'Failed':       'e',
   }[display] || '';
@@ -1719,20 +1812,26 @@ function renderCollections(){
           '<button onclick="closeActMenus();showCollDetail('+c.id+')">Open</button>'+
           '<button class="ok" onclick="closeActMenus();openTableStopModal('+c.id+',\''+esc(c.collection_name)+'\')">■ Stop</button>'+
           '<button class="ok" onclick="closeActMenus();openTableStartModal('+c.id+',\''+esc(c.collection_name)+'\')">▶ Start</button>'+
+          '<button onclick="closeActMenus();openDataRefreshModal(['+c.id+'],\''+esc(c.source_database||'')+'\')">↺ Data Refresh</button>'+
           '<hr class="act-sep">'+
           '<button class="d" onclick="closeActMenus();openTableDeleteModal('+c.id+',\''+esc(c.collection_name)+'\')">✕ Delete</button>'+
         '</div>'+
       '</div>';
-    return '<tr onclick="showCollDetail('+c.id+')">'+
-      '<td><b>'+esc(c.collection_name||'—')+'</b><div class="sub">'+esc(c.source_database||'')+'</div></td>'+
-      '<td>'+dorisLand+'</td>'+
-      '<td>'+stateChip(stDisplay)+'</td>'+
-      '<td>'+esc(lagTxt)+'</td>'+
-      '<td>'+esc(cpsTxt)+'</td>'+
-      '<td>'+esc(c.delete_mode||c.del_mode||'—')+'</td>'+
-      '<td>'+(c.history_on?'<span class="chip a">on</span>':'<span class="sub">off</span>')+'</td>'+
+    return '<tr>'+
+      '<td style="width:28px" onclick="event.stopPropagation()">'+
+        '<input type="checkbox" class="coll-ck" data-id="'+c.id+'" data-name="'+esc(c.collection_name)+'" data-src="'+esc(c.source_database||'')+'" onchange="updateBulkActionsBar()" style="cursor:pointer">'+
+      '</td>'+
+      '<td onclick="showCollDetail('+c.id+')" style="cursor:pointer"><b>'+esc(c.collection_name||'—')+'</b><div class="sub">'+esc(c.source_database||'')+'</div></td>'+
+      '<td onclick="showCollDetail('+c.id+')" style="cursor:pointer">'+dorisLand+'</td>'+
+      '<td onclick="showCollDetail('+c.id+')" style="cursor:pointer">'+stateChip(stDisplay)+'</td>'+
+      '<td onclick="showCollDetail('+c.id+')" style="cursor:pointer">'+esc(lagTxt)+'</td>'+
+      '<td onclick="showCollDetail('+c.id+')" style="cursor:pointer">'+esc(cpsTxt)+'</td>'+
+      '<td onclick="showCollDetail('+c.id+')" style="cursor:pointer">'+esc(c.delete_mode||c.del_mode||'—')+'</td>'+
+      '<td onclick="showCollDetail('+c.id+')" style="cursor:pointer">'+(c.history_on?'<span class="chip a">on</span>':'<span class="sub">off</span>')+'</td>'+
       '<td style="white-space:nowrap;text-align:right">'+actMenu+'</td></tr>';
   }).join('');
+  // Update bulk-actions bar based on current checkbox state
+  updateBulkActionsBar();
 }
 function filterCollPill(el){ document.querySelectorAll('#coll-pills .pill').forEach(function(p){p.classList.remove('on');}); el.classList.add('on'); }
 
@@ -1824,6 +1923,15 @@ function _renderRawLog(wrap, text){
     } else if(line.indexOf('[STOP]') !== -1){
       bg    = 'background:rgba(240,140,0,0.10);border-left:3px solid #f08c00;padding-left:9px;';
       color = '#f0a830';
+    } else if(line.indexOf('[DELETE]') !== -1){
+      bg    = 'background:rgba(220,38,38,0.08);border-left:3px solid #f85149;padding-left:9px;';
+      color = '#f85149';
+    } else if(line.indexOf('[ADD TABLE]') !== -1 || line.indexOf('[BULK ADD]') !== -1){
+      bg    = 'background:rgba(52,67,200,0.10);border-left:3px solid #5b6fe6;padding-left:9px;';
+      color = '#7c8fff';
+    } else if(line.indexOf('[DATA REFRESH]') !== -1 || line.indexOf('[BULK REFRESH]') !== -1){
+      bg    = 'background:rgba(0,160,160,0.10);border-left:3px solid #00b4b4;padding-left:9px;';
+      color = '#56d6d6';
     } else if(line.indexOf(' ERROR ') !== -1 || line.indexOf('ERROR') === 25){
       color = '#ff7b72';
     } else if(line.indexOf(' WARN ') !== -1 || line.indexOf('WARN') === 25){
@@ -2810,8 +2918,17 @@ function testConn(){
       .catch(function(e){ resEl.style.display='block'; resEl.style.background='#ffeded'; resEl.style.color='#c92a2a'; resEl.textContent='✗ '+e.message; })
       .finally(function(){ btn.disabled=false; btn.textContent='Test connection'; });
   };
-  if(_editConnId){ fetch('/api/cdc/connections/'+_editConnId,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}).then(function(){doTest(_editConnId);}).catch(function(e){toast('⚠ '+e.message);btn.disabled=false;btn.textContent='Test connection';}); }
-  else { fetch('/api/cdc/connections',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}).then(function(r){return r.json();}).then(function(d){ _editConnId=d.id; doTest(d.id); loadConnections(); }).catch(function(e){toast('⚠ '+e.message);btn.disabled=false;btn.textContent='Test connection';}); }
+  if(_editConnId){
+    fetch('/api/cdc/connections/'+_editConnId,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
+      .then(function(r){ return r.ok ? r.json() : r.json().then(function(e){ throw new Error(e.detail||'Save failed'); }); })
+      .then(function(){ doTest(_editConnId); })
+      .catch(function(e){ toast('⚠ '+e.message); btn.disabled=false; btn.textContent='Test connection'; });
+  } else {
+    fetch('/api/cdc/connections',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
+      .then(function(r){ return r.ok ? r.json() : r.json().then(function(e){ throw new Error(e.detail||'Save failed'); }); })
+      .then(function(d){ _editConnId=d.id; doTest(d.id); loadConnections(); })
+      .catch(function(e){ toast('⚠ '+e.message); btn.disabled=false; btn.textContent='Test connection'; });
+  }
 }
 var var_ok_bg='#e5f6ec',var_err_bg='#ffeded',var_ok='#1f8a4c',var_err='#c92a2a';
 
@@ -3652,11 +3769,13 @@ function execStop(){
 // ── Add table modal ──────────────────────────────────────────────────────────
 // Ground-truth state: all values come from real API calls only.
 
-var _atSrcType  = '';    // 'oracle' | 'postgresql' | 'mongodb'
-var _atConnId   = null;
-var _atColCache = [];    // columns from /connections/{id}/columns
-var _atHasPK    = true;
-var _atTMData   = null;  // full /flink/cluster response
+var _atSrcType      = '';    // 'oracle' | 'postgresql' | 'mongodb'
+var _atConnId       = null;
+var _atColCache     = [];    // columns from /connections/{id}/columns
+var _atHasPK        = true;
+var _atTMData       = null;  // full /flink/cluster response
+var _atChecksResult = null;  // cached checks from step 2
+var _atPKColumns    = [];    // PK columns detected
 
 function openAddTableModal(){
   if(!_curSrcId){ toast('⚠ Open a source first'); return; }
@@ -3667,6 +3786,8 @@ function openAddTableModal(){
   _atColCache = [];
   _atHasPK    = true;
   _atTMData   = null;
+  _atChecksResult = null;
+  _atPKColumns    = [];
 
   // Label schema/db field per source type
   var label = _atSrcType === 'oracle' ? 'Schema'
@@ -3685,36 +3806,200 @@ function openAddTableModal(){
   // Source-type hint text
   var hintEl = document.getElementById('at-hint');
   if(hintEl) hintEl.textContent = _atSrcType === 'oracle'
-    ? 'Oracle: supplemental logging must be enabled — ALTER TABLE … ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS.'
+    ? 'Oracle: supplemental logging must be enabled for ALL columns on each table.'
     : _atSrcType === 'postgresql'
     ? 'PostgreSQL: the replication user needs REPLICATION privilege and wal_level = logical.'
     : 'MongoDB: change streams require a replica set or sharded cluster.';
 
-  // Reset
+  // Reset step 1 inputs
+  _atAllSourceTables = [];
   _atSetSel('at-schema-sel', [{value:'', label:'— loading… —'}]);
   _atSetSel('at-table-sel',  [{value:'', label:'— select schema/database first —'}]);
   _atSetSel('at-doris-db-sel', [{value:'', label:'— loading Doris databases… —'}]);
   _atSetSel('at-doris-tbl-sel',[{value:'', label:'— auto-create from source columns —'}]);
-  document.getElementById('at-pk-warn').style.display     = 'none';
-  document.getElementById('at-pk-override').value         = '';
   document.getElementById('at-col-preview').style.display = 'none';
   document.getElementById('at-col-tbody').innerHTML       = '';
-  document.getElementById('at-chunk').value               = '';
-  document.getElementById('at-parallel').value            = '';
-  document.getElementById('at-tm-replicas').value         = '';
-  document.getElementById('at-tm-slots').value            = '';
-  document.getElementById('at-tm-capacity').textContent   = '';
-  var lbl = document.getElementById('at-parallel-auto-lbl'); if(lbl) lbl.textContent='';
+  var atList = document.getElementById('at-table-list'); if(atList){ atList.innerHTML=''; atList.style.display='none'; }
+  var atSrch = document.getElementById('at-table-search-wrap'); if(atSrch) atSrch.style.display='none';
+  var selAllBtn = document.getElementById('at-sel-all-btn'); if(selAllBtn) selAllBtn.style.display='none';
+  var clrBtn    = document.getElementById('at-clr-all-btn');  if(clrBtn)    clrBtn.style.display='none';
+  var countLbl  = document.getElementById('at-table-count-lbl'); if(countLbl) countLbl.textContent='(select one or more)';
+  var dorisTblWrap = document.getElementById('at-doris-tbl-wrap'); if(dorisTblWrap) dorisTblWrap.style.display='';
+
+  // Reset step 2
+  document.getElementById('at-checks-list').innerHTML = '<div style="padding:14px;text-align:center;color:var(--mute)">Running checks…</div>';
+  document.getElementById('at-checks-err').style.display = 'none';
+  document.getElementById('at-checks-next-btn').disabled = true;
+
+  // Reset step 3
+  document.getElementById('at-unique-col-wrap').style.display = 'none';
+  var uniEl = document.getElementById('at-unique-col'); if(uniEl) uniEl.value = '';
+  document.getElementById('at-step3-summary').innerHTML = '';
   document.getElementById('at-status').innerHTML = '';
   var addBtn = document.getElementById('at-add-btn');
   if(addBtn){ addBtn.disabled=false; addBtn.textContent='Add table'; }
 
+  // Go to step 1
+  _atShowStep(1);
+
   // Load all dynamic data
   atLoadSchemas();
   atLoadDorisDatabases();
-  atLoadTMs();
 
   document.getElementById('add-table-modal').classList.add('open');
+}
+
+// ── Step navigation ───────────────────────────────────────────────────────────
+
+function _atShowStep(n){
+  [1,2,3].forEach(function(i){
+    var el = document.getElementById('at-step'+i);
+    if(el) el.style.display = (i===n) ? '' : 'none';
+  });
+  document.querySelectorAll('#at-steps .step').forEach(function(s){
+    var sn = parseInt(s.dataset.step);
+    s.className = 'step' + (sn < n ? ' dn' : sn === n ? ' cu' : '');
+  });
+}
+
+function atGoStep1(){
+  _atShowStep(1);
+}
+
+function atGoStep2(){
+  var schema   = _atEffectiveSchema();
+  var checked  = _atGetCheckedTables();
+  if(!checked.length){
+    // Fallback to old single-select if checkbox list not used
+    var selVal = _atGetSelVal('at-table-sel');
+    if(selVal) checked = [selVal];
+  }
+  if(!checked.length){ toast('⚠ Select at least one table first'); return; }
+  _atShowStep(2);
+  var label = checked.length === 1
+    ? schema + '.' + checked[0]
+    : checked.length + ' tables in ' + schema;
+  document.getElementById('at-step2-title').textContent = label;
+  _atRunChecks(schema, checked[0]); // run prereqs against first table (source-level checks)
+}
+
+function _atRunChecks(schema, tblName){
+  var listEl  = document.getElementById('at-checks-list');
+  var errEl   = document.getElementById('at-checks-err');
+  var nextBtn = document.getElementById('at-checks-next-btn');
+  listEl.innerHTML = '<div style="padding:14px;text-align:center;color:var(--mute)">Running checks…</div>';
+  errEl.style.display = 'none';
+  nextBtn.disabled = true;
+
+  fetch('/api/cdc/connections/'+_atConnId+'/check-prerequisites', {method:'POST'})
+    .then(function(r){ return r.ok ? r.json() : r.json().then(function(d){ return Promise.reject(d); }); })
+    .then(function(resp){
+      var checks = resp.checks || [];
+      _atRenderChecks(checks, schema, tblName);
+    })
+    .catch(function(e){
+      var msg = (e && e.detail) ? (typeof e.detail === 'string' ? e.detail : JSON.stringify(e.detail)) : String(e);
+      listEl.innerHTML =
+        '<div style="padding:10px 14px;background:#fff4e5;border-bottom:1px solid var(--line);font-size:12.5px">' +
+        '<b style="color:var(--warn)">⚠ Could not reach source for prerequisite checks:</b> ' + esc(msg) + '</div>';
+      errEl.textContent = 'Prerequisite checks could not be completed. Ensure the source DB is properly configured.';
+      errEl.style.display = '';
+      errEl.style.background = '#fff4e5';
+      errEl.style.borderColor = '#f08c00';
+      errEl.style.color = '';
+      nextBtn.disabled = false;
+    });
+}
+
+function _atRenderChecks(checks, schema, tblName){
+  var listEl  = document.getElementById('at-checks-list');
+  var errEl   = document.getElementById('at-checks-err');
+  var nextBtn = document.getElementById('at-checks-next-btn');
+
+  if(!checks.length){
+    listEl.innerHTML = '<div style="padding:14px;color:var(--mute);font-size:12.5px">No checks returned — source may not support prerequisite inspection.</div>';
+    nextBtn.disabled = false;
+    return;
+  }
+
+  var hasBlock = checks.some(function(c){ return !c.ok && !c.warn; });
+  listEl.innerHTML = checks.map(function(c){
+    var icon  = c.ok ? '✓' : (c.warn ? '⚠' : '✕');
+    var color = c.ok ? 'var(--ok)' : (c.warn ? 'var(--warn)' : 'var(--err)');
+    var bg    = c.ok ? '' : (c.warn ? '#fff4e5' : '#ffeded');
+    return '<div style="display:flex;align-items:flex-start;gap:10px;padding:9px 14px;border-bottom:1px solid var(--line2);background:'+bg+'">'+
+      '<b style="color:'+color+';font-size:14px;flex-shrink:0">'+icon+'</b>'+
+      '<span style="font-size:12.5px">'+esc(c.text||'')+(c.fix?'<br><code style="font-size:11.5px;color:var(--acc)">'+esc(c.fix)+'</code>':'')+'</span>'+
+      '</div>';
+  }).join('');
+
+  if(hasBlock){
+    var failed = checks.filter(function(c){ return !c.ok && !c.warn; });
+    errEl.innerHTML = '<b>⚠ Blocking issue'+(failed.length>1?'s':'')+' found:</b> ' +
+      failed.map(function(c){ return esc(c.text); }).join('; ') +
+      '. Fix these on the source database before adding this table.';
+    errEl.style.display = '';
+    errEl.style.background = 'var(--err-bg)';
+    errEl.style.borderColor = 'var(--err)';
+    errEl.style.color = 'var(--err)';
+    nextBtn.disabled = true;
+  } else {
+    errEl.style.display = 'none';
+    nextBtn.disabled = false;
+  }
+  _atChecksResult = checks;
+}
+
+function atGoStep3(){
+  var schema  = _atEffectiveSchema();
+  var checked = _atGetCheckedTables();
+  if(!checked.length){
+    var selVal = _atGetSelVal('at-table-sel');
+    if(selVal) checked = [selVal];
+  }
+  _atShowStep(3);
+
+  // Build PK banner
+  var bannerEl = document.getElementById('at-pk-banner');
+  var uniWrap  = document.getElementById('at-unique-col-wrap');
+  var addBtn   = document.getElementById('at-add-btn');
+
+  if(checked.length > 1){
+    // Multi-table: skip PK check UI (each table checked individually on add)
+    bannerEl.style.cssText = 'padding:10px 14px;border-radius:8px;font-size:12.5px;margin-bottom:12px;background:var(--acc-bg);border:1px solid var(--acc)';
+    bannerEl.innerHTML = '<b style="color:var(--acc)">Adding '+checked.length+' tables.</b> Prerequisites will be checked for each table individually.';
+    uniWrap.style.display = 'none';
+  } else if(_atHasPK && _atPKColumns.length){
+    bannerEl.style.cssText = 'padding:10px 14px;border-radius:8px;font-size:12.5px;margin-bottom:12px;background:#f0faf4;border:1px solid #a3d9b8;color:var(--ok)';
+    bannerEl.innerHTML = '<b>✓ Primary key detected:</b> <code>' + esc(_atPKColumns.join(', ')) + '</code> — table is ready for replication.';
+    uniWrap.style.display = 'none';
+  } else if(_atHasPK){
+    bannerEl.style.cssText = 'padding:10px 14px;border-radius:8px;font-size:12.5px;margin-bottom:12px;background:#f0faf4;border:1px solid #a3d9b8;color:var(--ok)';
+    bannerEl.innerHTML = '<b>✓ Primary key detected</b> — table is ready for replication.';
+    uniWrap.style.display = 'none';
+  } else {
+    bannerEl.style.cssText = 'padding:10px 14px;border-radius:8px;font-size:12.5px;margin-bottom:12px;background:#fff4e5;border:1px solid #f08c00';
+    bannerEl.innerHTML = '<b style="color:var(--warn)">⚠ No primary key detected on this table.</b><br>' +
+      'You must provide a unique column below. It must have unique, non-null values in every row.';
+    uniWrap.style.display = '';
+  }
+
+  // Summary
+  var dorisDb  = _atGetSelVal('at-doris-db-sel') || '(auto)';
+  var dorisTbl = checked.length === 1 ? (_atGetSelVal('at-doris-tbl-sel') || '(auto-create)') : '(auto-create each)';
+  var tableListHtml = checked.length > 1
+    ? '<ul style="margin:4px 0 0 0;padding-left:18px;font-family:var(--mono);font-size:12px">'+
+        checked.map(function(t){ return '<li>'+esc(schema+'.'+t)+'</li>'; }).join('')+
+      '</ul>'
+    : '<b style="font-family:var(--mono)">'+esc(schema)+'.'+esc(checked[0] || '—')+'</b>';
+
+  document.getElementById('at-step3-summary').innerHTML =
+    '<div style="display:grid;grid-template-columns:140px 1fr;gap:6px 10px;font-size:13px">'+
+    '<span class="sub">Source table'+(checked.length>1?'s':'')+'</span>'+tableListHtml+
+    '<span class="sub">Doris target</span><span style="font-family:var(--mono)">'+esc(dorisDb)+'.'+esc(dorisTbl)+'</span>'+
+    '<span class="sub">Initial state</span><b>Configured</b> <span class="sub">(use Data Refresh to load data)</span>'+
+    '</div>';
+  if(addBtn){ addBtn.disabled=false; addBtn.textContent=checked.length>1?'Add '+checked.length+' tables':'Add table'; }
 }
 
 // ── Shared helpers ────────────────────────────────────────────────────────────
@@ -3864,32 +4149,98 @@ function onAtSchemaManualInput(){
 // For PG: `database` param = database name (tables returned as "schema.table")
 // For Mongo: `database` param = database name (collections returned)
 
+// All available tables for multi-select (populated from API)
+var _atAllSourceTables = [];
+
 function atLoadTables(){
   if(!_atConnId) return;
   var schema=_atEffectiveSchema();
   if(!schema){ toast('⚠ Select a schema/database first'); return; }
-  var sel=document.getElementById('at-table-sel');
-  if(sel) sel.innerHTML='<option value="">Loading…</option>';
   var hintEl=document.getElementById('at-table-hint');
+  var listEl=document.getElementById('at-table-list');
+  var searchWrap=document.getElementById('at-table-search-wrap');
+  var selAllBtn=document.getElementById('at-sel-all-btn');
+  var clrBtn=document.getElementById('at-clr-all-btn');
+  var countLbl=document.getElementById('at-table-count-lbl');
   if(hintEl) hintEl.textContent='Loading…';
+  if(listEl){ listEl.style.display='none'; listEl.innerHTML=''; }
+  _atAllSourceTables=[];
 
   apiGet('/connections/'+_atConnId+'/tables?database='+encodeURIComponent(schema), function(resp){
     var tables=Array.isArray(resp)?resp:(resp.tables||[]);
-    if(!tables.length){
-      _atSetSel('at-table-sel',[{value:'',label:'— no tables found —'}]);
+    _atAllSourceTables=tables.map(function(t){ return typeof t==='string'?t:(t.name||String(t)); });
+    if(!_atAllSourceTables.length){
       if(hintEl) hintEl.textContent='No tables found. Verify the schema/database and connection.';
+      if(listEl) listEl.style.display='none';
       return;
     }
-    var opts=[{value:'',label:'— select table —'}].concat(tables.map(function(t){
-      var n=typeof t==='string'?t:(t.name||String(t));
-      return {value:n, label:n};
-    }));
-    _atSetSel('at-table-sel',opts);
-    if(hintEl) hintEl.textContent=tables.length+' table'+(tables.length!==1?'s':'')+' in "'+schema+'".';
+    if(hintEl) hintEl.textContent='';
+    if(selAllBtn) selAllBtn.style.display='';
+    if(clrBtn) clrBtn.style.display='';
+    if(countLbl) countLbl.textContent='('+_atAllSourceTables.length+' tables — check to select)';
+    if(searchWrap) searchWrap.style.display=_atAllSourceTables.length>10?'':'none';
+    if(listEl) listEl.style.display='';
+    _atRenderTableCheckboxList(_atAllSourceTables);
+    // Hide the old single-select (kept for compat but replaced by checkbox list)
+    var sel=document.getElementById('at-table-sel'); if(sel) sel.style.display='none';
   }, function(){
-    _atSetSel('at-table-sel',[{value:'',label:'— error loading tables —'}]);
     if(hintEl) hintEl.textContent='⚠ Could not load tables — check connection status.';
   });
+}
+
+function _atRenderTableCheckboxList(tables){
+  var search=(document.getElementById('at-table-search-inp')||{value:''}).value.toLowerCase();
+  var filtered=tables.filter(function(t){ return !search||t.toLowerCase().includes(search); });
+  var listEl=document.getElementById('at-table-list');
+  if(!listEl) return;
+  listEl.innerHTML=filtered.map(function(t){
+    return '<label style="display:flex;align-items:center;gap:8px;padding:7px 10px;border-bottom:1px solid var(--line2);cursor:pointer;font-size:13px" onclick="event.stopPropagation()">'+
+      '<input type="checkbox" class="at-tbl-ck" value="'+esc(t)+'" onchange="_atOnTableCheckChange(this)" style="flex-shrink:0">'+
+      '<span style="font-family:var(--mono)">'+esc(t)+'</span>'+
+      '</label>';
+  }).join('');
+}
+
+function atFilterTableList(){
+  _atRenderTableCheckboxList(_atAllSourceTables);
+}
+
+function atSelectAllTables(){
+  document.querySelectorAll('#at-table-list .at-tbl-ck').forEach(function(ck){ ck.checked=true; });
+  _atOnTableCheckChange(null);
+}
+function atClearAllTables(){
+  document.querySelectorAll('#at-table-list .at-tbl-ck').forEach(function(ck){ ck.checked=false; });
+  _atOnTableCheckChange(null);
+  document.getElementById('at-col-preview').style.display='none';
+  document.getElementById('at-col-tbody').innerHTML='';
+}
+
+function _atGetCheckedTables(){
+  var checked=[];
+  document.querySelectorAll('#at-table-list .at-tbl-ck:checked').forEach(function(ck){
+    checked.push(ck.value);
+  });
+  return checked;
+}
+
+function _atOnTableCheckChange(ck){
+  var checked=_atGetCheckedTables();
+  var countLbl=document.getElementById('at-table-count-lbl');
+  if(countLbl) countLbl.textContent='('+checked.length+' selected of '+_atAllSourceTables.length+')';
+  // Show column preview for first selected table (single-table compat)
+  var schema=_atEffectiveSchema();
+  if(checked.length===1){
+    _atLoadColumns(schema, checked[0]);
+    _atLoadDorisTables();
+    var dorisTblWrap=document.getElementById('at-doris-tbl-wrap');
+    if(dorisTblWrap) dorisTblWrap.style.display='';
+  } else {
+    document.getElementById('at-col-preview').style.display='none';
+    document.getElementById('at-col-tbody').innerHTML='';
+    var dorisTblWrap=document.getElementById('at-doris-tbl-wrap');
+    if(dorisTblWrap) dorisTblWrap.style.display='none'; // auto for multi
+  }
 }
 
 function onAtTableChange(){
@@ -3950,6 +4301,7 @@ function _atLoadColumns(schema,tbl){
   subEl.textContent='Loading columns…';
   tbody.innerHTML='<tr><td colspan="4" class="empty">Loading…</td></tr>';
   _atColCache=[];
+  _atPKColumns=[];
 
   var url='/api/cdc/connections/'+_atConnId+'/columns?table='+encodeURIComponent(tbl)+
           (schema?'&schema='+encodeURIComponent(schema)+'&database='+encodeURIComponent(schema):'');
@@ -3958,9 +4310,9 @@ function _atLoadColumns(schema,tbl){
     .then(function(cols){
       _atColCache=cols||[];
       _atHasPK=cols.some(function(c){ return c.key||c.is_primary_key; });
-      document.getElementById('at-pk-warn').style.display=_atHasPK?'none':'';
+      _atPKColumns=cols.filter(function(c){ return c.key||c.is_primary_key; }).map(function(c){ return c.name; });
       subEl.textContent=cols.length+' col'+(cols.length!==1?'s':'')+
-        (_atHasPK?' · ✓ PK found':' · ⚠ no PK — chunk column required');
+        (_atHasPK?' · ✓ PK: '+_atPKColumns.join(', '):' · ⚠ no PK — unique column required');
       tbody.innerHTML=cols.map(function(c){
         var stype=c.type||c.data_type||'—';
         var dtype=_atMapDorisType(stype);
@@ -3975,6 +4327,7 @@ function _atLoadColumns(schema,tbl){
     })
     .catch(function(){
       _atHasPK=true; // don't block on column load failure
+      _atPKColumns=[];
       previewEl.style.display='none';
     });
 }
@@ -4068,162 +4421,310 @@ function onAtDorisTblChange(){
 // Slots per TM = how many task slots each TM dedicates
 // snapshot_parallelism = replicas × slots (computed automatically)
 
-function atLoadTMs(){
-  var selEl=document.getElementById('at-tm-sel');
-  if(selEl) selEl.innerHTML='<option value="">Loading…</option>';
+// atLoadTMs / onAtTMChange / atRecomputeParallel removed:
+// TM assignment and snapshot parallelism are now part of the Data Refresh dialog,
+// not the Add Table flow. See drRecomputeParallel() and openDataRefreshModal().
+function atLoadTMs(){ /* moved to Data Refresh */ }
+function onAtTMChange(){ /* moved to Data Refresh */ }
+function atRecomputeParallel(){ /* moved to Data Refresh */ }
 
-  apiGet('/flink/cluster', function(d){
-    _atTMData=d;
-    var pods=d.pods||[];
-    var totalSlots=d.total_slots||((d.replicas||1)*(d.slots||4));
-    var freeSlots=d.free_slots!=null?d.free_slots:totalSlots;
+// ── Execute add table (Step 3 confirm) ───────────────────────────────────────
 
-    // TM selector: one option per real pod
-    var opts=[{value:'',label:'— shared pool ('+freeSlots+' free / '+totalSlots+' total slots) —'}];
-    pods.forEach(function(p){
-      var name=p.pod_name||p.name||'';
-      var free=p.free_slots!=null?p.free_slots:p.total_slots||d.slots||4;
-      var total=p.total_slots||d.slots||4;
-      var status=p.status||'';
-      opts.push({value:name, label:name+' · '+status+' · '+free+'/'+total+' slots free'});
-    });
-    _atSetSel('at-tm-sel',opts);
+function execAddTable(){
+  var schema   = _atEffectiveSchema();
+  var checked  = _atGetCheckedTables();
+  if(!checked.length){
+    var selVal = _atGetSelVal('at-table-sel');
+    if(selVal) checked = [selVal];
+  }
+  if(!checked.length){ toast('⚠ Select at least one table first'); return; }
 
-    // Populate max-replicas and free-slots hints
-    var maxR=document.getElementById('at-tm-max-replicas');
-    if(maxR) maxR.textContent=d.replicas||pods.length||'?';
-    var freeS=document.getElementById('at-tm-free-slots');
-    if(freeS) freeS.textContent=freeSlots+' (cluster total)';
+  var dorisDb   = _atGetSelVal('at-doris-db-sel');
+  var dorisTbl  = checked.length === 1 ? _atGetSelVal('at-doris-tbl-sel') : '';
+  var uniqueCol = (document.getElementById('at-unique-col').value||'').trim();
 
-    // Capacity bar
-    var cap=document.getElementById('at-tm-capacity');
-    if(cap){
-      cap.innerHTML='Cluster: <b>'+(d.replicas||pods.length)+'</b> TM × <b>'+(d.slots||4)+'</b> slots = <b>'+totalSlots+'</b> total | <b>'+freeSlots+'</b> free'+
-        (d.used_slots!=null?' | <b>'+d.used_slots+'</b> in use':'')+
-        (d.flink_up?' · Flink UP':' · <span style="color:var(--warn)">Flink may be down</span>');
+  var statusEl = document.getElementById('at-status');
+  var addBtn   = document.getElementById('at-add-btn');
+
+  // Single table path
+  if(checked.length === 1){
+    var tblName = checked[0];
+    if(!_atHasPK && !uniqueCol){
+      var uniWrap = document.getElementById('at-unique-col-wrap');
+      if(uniWrap){ uniWrap.style.outline='2px solid var(--err)'; }
+      toast('⚠ No PK on this table — enter a unique column above');
+      return;
     }
+    statusEl.innerHTML = '<span class="sub">Adding table…</span>';
+    if(addBtn){ addBtn.disabled=true; addBtn.textContent='Adding…'; }
+    var body = { source_database: schema, collection_name: tblName };
+    if(dorisDb)   body.doris_db      = dorisDb;
+    if(dorisTbl)  body.doris_table   = dorisTbl;
+    if(uniqueCol) body.unique_column = uniqueCol;
 
-    // Hint for parallelism
-    var hintEl=document.getElementById('at-parallel-hint');
-    if(hintEl) hintEl.textContent='Cluster has '+freeSlots+' free slots. Parallelism = replicas × slots/TM.';
+    apiPost('/process/'+_curSrcId+'/tables/add', body, function(r){
+      var status = r.status || 'configured';
+      statusEl.innerHTML =
+        '<span style="color:var(--ok)">✓ Table added — status: <b>'+esc(status)+'</b></span>'+
+        '<div style="margin-top:6px;font-size:12px;color:var(--mute)">The table is now configured. Use <b>Actions → Data Refresh</b> to start the initial load.</div>';
+      var checks = r.checks_run || [];
+      if(checks.length){
+        var passed = checks.filter(function(c){ return c.ok; }).length;
+        statusEl.innerHTML += '<div style="margin-top:4px;font-size:12px;color:var(--mute)">Checks: '+passed+'/'+checks.length+' passed</div>';
+      }
+      toast('Table added ✓');
+      setTimeout(function(){ closeModal('add-table-modal'); _loadCollectionsForSource(_curSrcId); }, 1800);
+    }, function(e){
+      var msg = e.message || String(e);
+      statusEl.innerHTML = '<span style="color:var(--err)">⚠ '+esc(msg)+'</span>';
+      if(addBtn){ addBtn.disabled=false; addBtn.textContent='Add table'; }
+    });
+    return;
+  }
 
-    // If nothing yet entered in replicas/slots, pre-fill with cluster defaults
-    var replInput=document.getElementById('at-tm-replicas');
-    var slotInput=document.getElementById('at-tm-slots');
-    if(replInput&&!replInput.value) replInput.value=String(d.replicas||1);
-    if(slotInput&&!slotInput.value) slotInput.value=String(d.slots||4);
-    atRecomputeParallel();
-  }, function(){
-    _atSetSel('at-tm-sel',[{value:'',label:'— could not load TM data —'}]);
-    var cap=document.getElementById('at-tm-capacity');
-    if(cap) cap.textContent='Could not reach /flink/cluster — check Flink status.';
+  // ── Multi-table path ──────────────────────────────────────────────────────
+  statusEl.innerHTML = '<span class="sub">Adding '+checked.length+' tables…</span>';
+  if(addBtn){ addBtn.disabled=true; addBtn.textContent='Adding…'; }
+
+  var bulkBody = {
+    tables: checked.map(function(t){
+      var item = { source_database: schema, collection_name: t };
+      if(dorisDb) item.doris_db = dorisDb;
+      return item;
+    })
+  };
+
+  apiPost('/process/'+_curSrcId+'/tables/add-bulk', bulkBody, function(r){
+    var succeeded = r.succeeded || 0;
+    var failed    = r.failed    || 0;
+    var total     = r.total     || checked.length;
+    var color     = failed > 0 ? 'var(--warn)' : 'var(--ok)';
+    statusEl.innerHTML =
+      '<span style="color:'+color+'">'+(failed>0?'⚠':'✓')+' '+succeeded+'/'+total+' tables added successfully</span>';
+    if(failed > 0){
+      var failedItems = (r.results||[]).filter(function(x){ return !x.ok; });
+      statusEl.innerHTML +=
+        '<div style="margin-top:8px;border:1px solid var(--line);border-radius:7px;overflow:hidden">'+
+        failedItems.map(function(x){
+          return '<div style="padding:6px 12px;border-bottom:1px solid var(--line2);font-size:12px;color:var(--err)">✕ '+esc(x.table)+': '+esc(x.error||'')+'</div>';
+        }).join('')+'</div>';
+    }
+    if(succeeded > 0) statusEl.innerHTML += '<div style="margin-top:6px;font-size:12px;color:var(--mute)">Use <b>Bulk Data Refresh</b> or <b>capture/start</b> to begin replication.</div>';
+    toast(succeeded+'/'+total+' tables added ✓');
+    setTimeout(function(){ closeModal('add-table-modal'); _loadCollectionsForSource(_curSrcId); }, 2000);
+  }, function(e){
+    statusEl.innerHTML = '<span style="color:var(--err)">⚠ '+esc(e.message||String(e))+'</span>';
+    if(addBtn){ addBtn.disabled=false; addBtn.textContent='Add '+checked.length+' tables'; }
   });
 }
 
-function onAtTMChange(){
-  // When a specific TM is selected, update the free-slots hint for that pod
-  var podName=_atGetSelVal('at-tm-sel');
-  if(!podName||!_atTMData) return;
-  var pod=(_atTMData.pods||[]).find(function(p){ return (p.pod_name||p.name)===podName; });
-  if(!pod) return;
-  var free=pod.free_slots!=null?pod.free_slots:pod.total_slots||4;
-  var total=pod.total_slots||4;
-  var freeS=document.getElementById('at-tm-free-slots');
-  if(freeS) freeS.textContent=free+' free / '+total+' total on this pod';
-  // Auto-fill slots input to that pod's available slots
-  var slotInput=document.getElementById('at-tm-slots');
-  if(slotInput&&!slotInput.value) slotInput.value=String(free);
-  atRecomputeParallel();
-}
+// ── Checkbox bulk actions bar ─────────────────────────────────────────────────
 
-function atRecomputeParallel(){
-  // snapshot_parallelism = replicas × slots_per_tm (what gets sent to tables/add)
-  var replicas=parseInt((document.getElementById('at-tm-replicas')||{}).value||'1',10)||1;
-  var slotsPerTM=parseInt((document.getElementById('at-tm-slots')||{}).value||'1',10)||1;
-  var computed=replicas*slotsPerTM;
-  var parallelInput=document.getElementById('at-parallel');
-  if(parallelInput) parallelInput.value=String(computed);
-  var lbl=document.getElementById('at-parallel-auto-lbl');
-  if(lbl) lbl.textContent='(= '+replicas+' replicas × '+slotsPerTM+' slots)';
-  // Warn if exceeds free slots
-  if(_atTMData){
-    var free=_atTMData.free_slots!=null?_atTMData.free_slots:(_atTMData.total_slots||8);
-    var hintEl=document.getElementById('at-parallel-hint');
-    if(hintEl){
-      if(computed>free){
-        hintEl.style.color='var(--err)';
-        hintEl.textContent='⚠ '+computed+' > '+free+' free slots — reduce replicas or slots.';
-      } else {
-        hintEl.style.color='';
-        hintEl.textContent=computed+' threads requested · '+free+' slots free in cluster.';
-      }
+function updateBulkActionsBar(){
+  var checked = document.querySelectorAll('#coll-tbody .coll-ck:checked');
+  var wrap    = document.getElementById('bulk-actions-wrap');
+  var cntEl   = document.getElementById('bulk-sel-count');
+  var allCk   = document.getElementById('coll-select-all');
+  if(wrap){
+    if(checked.length > 0){
+      wrap.style.display='flex';
+      if(cntEl) cntEl.textContent=checked.length+' selected';
+    } else {
+      wrap.style.display='none';
     }
+  }
+  // Sync the header "select all" checkbox state
+  var total = document.querySelectorAll('#coll-tbody .coll-ck').length;
+  if(allCk){
+    allCk.indeterminate = checked.length > 0 && checked.length < total;
+    allCk.checked       = total > 0 && checked.length === total;
   }
 }
 
-// ── Execute add table ─────────────────────────────────────────────────────────
+function toggleAllCollCheckboxes(masterCk){
+  document.querySelectorAll('#coll-tbody .coll-ck').forEach(function(ck){
+    ck.checked = masterCk.checked;
+  });
+  updateBulkActionsBar();
+}
 
-function execAddTable(){
-  var schema  = _atEffectiveSchema();
-  var tblName = _atGetSelVal('at-table-sel');
-  if(!tblName){ toast('⚠ Select a table first'); return; }
+function _getCheckedCollections(){
+  var result = [];
+  document.querySelectorAll('#coll-tbody .coll-ck:checked').forEach(function(ck){
+    result.push({ id: ck.dataset.id, name: ck.dataset.name, src: ck.dataset.src });
+  });
+  return result;
+}
 
-  // Block if no PK and no chunk-column override provided
-  if(!_atHasPK){
-    var pkOvr2=(document.getElementById('at-pk-override').value||'').trim();
-    if(!pkOvr2){
-      var w=document.getElementById('at-pk-warn');
-      if(w){ w.style.background='#ffeded'; w.style.borderColor='#c92a2a'; }
-      toast('⚠ No PK on this table — enter a chunk column above');
-      return;
-    }
+// ── Data Refresh modal ────────────────────────────────────────────────────────
+// collIds: array of collection IDs  |  sourceDb: shared source_database
+
+var _drCollIds  = [];   // array of {id, name, src}
+var _drSourceDb = '';
+
+// Legacy single-call shim (from Actions menu): openDataRefreshModal([collId], sourceDb)
+function openDataRefreshModal(collIds, sourceDb){
+  if(!Array.isArray(collIds)) collIds=[collIds];
+  var colls = collIds.map(function(id){
+    var c = _srcColls.find(function(x){ return x.id == id; }) || {};
+    return { id: id, name: c.collection_name||'', src: sourceDb || c.source_database || '' };
+  });
+  _openDataRefreshFor(colls, sourceDb);
+}
+
+function openBulkDataRefreshModal(){
+  var checked = _getCheckedCollections();
+  if(!checked.length){ toast('⚠ Check at least one table'); return; }
+  _openDataRefreshFor(checked, checked[0].src);
+}
+
+function _openDataRefreshFor(colls, sourceDb){
+  _drCollIds  = colls;
+  _drSourceDb = sourceDb || (colls[0] && colls[0].src) || '';
+
+  var title = document.getElementById('dr-title');
+  var sub   = document.getElementById('dr-sub');
+  var multi = document.getElementById('dr-multi-info');
+  var mlbl  = document.getElementById('dr-multi-label');
+  var mlist = document.getElementById('dr-multi-list');
+
+  if(colls.length === 1){
+    if(title) title.textContent = 'Data Refresh — Initial Load';
+    if(sub)   sub.textContent = 'Truncate Doris table, verify columns, and start full snapshot for: ' +
+      (_drSourceDb ? _drSourceDb+'.' : '') + (colls[0].name||'');
+    if(multi) multi.style.display='none';
+  } else {
+    if(title) title.textContent = 'Bulk Data Refresh — '+colls.length+' Tables';
+    if(sub)   sub.textContent = 'Each Doris table will be TRUNCATED, columns verified, then fresh snapshot started.';
+    if(multi) multi.style.display='';
+    if(mlbl)  mlbl.textContent = colls.length+' tables will be refreshed:';
+    if(mlist) mlist.textContent = colls.map(function(c){ return c.name; }).join(', ');
   }
 
-  var dorisDb  = _atGetSelVal('at-doris-db-sel');
-  var dorisTbl = _atGetSelVal('at-doris-tbl-sel');
-  // chunk: send only if user entered a value; otherwise let backend use its default
-  var chunkRaw = (document.getElementById('at-chunk').value||'').trim();
-  var chunk    = chunkRaw ? parseInt(chunkRaw,10) : null;
-  // parallelism comes from atRecomputeParallel (replicas × slots)
-  var parallelRaw=(document.getElementById('at-parallel').value||'').trim();
-  var parallel = parallelRaw ? parseInt(parallelRaw,10) : null;
-  var tmPod    = _atGetSelVal('at-tm-sel');
-  var tmRepl   = parseInt((document.getElementById('at-tm-replicas').value||'1'),10)||1;
-  var tmSlots  = parseInt((document.getElementById('at-tm-slots').value||'1'),10)||1;
-  var pkOvr    = (document.getElementById('at-pk-override').value||'').trim();
+  // Reset fields
+  var ids = ['dr-chunk','dr-pk-col','dr-parallel','dr-tm-replicas','dr-tm-slots','dr-ts-col'];
+  ids.forEach(function(id){ var el=document.getElementById(id); if(el) el.value=''; });
+  document.getElementById('dr-status').innerHTML = '';
+  document.getElementById('dr-parallel-summary').textContent = '';
+  var scnEl = document.getElementById('dr-scn-val'); if(scnEl){ scnEl.style.display='none'; scnEl.textContent=''; }
+  var btn = document.getElementById('dr-start-btn');
+  if(btn){ btn.disabled=false; btn.textContent=colls.length>1?'Start bulk data refresh':'Start data refresh'; }
 
-  var statusEl=document.getElementById('at-status');
-  var addBtn=document.getElementById('at-add-btn');
-  statusEl.innerHTML='<span class="sub">Adding table…</span>';
-  if(addBtn){ addBtn.disabled=true; addBtn.textContent='Adding…'; }
+  // Fetch TM cluster data to populate hints
+  apiGet('/flink/cluster', function(d){
+    var total = d.total_slots || ((d.replicas||1)*(d.slots||4));
+    var free  = d.free_slots  != null ? d.free_slots : total;
+    document.getElementById('dr-parallel-summary').textContent =
+      'Cluster: '+(d.replicas||1)+' TM × '+(d.slots||4)+' slots = '+total+' total | '+free+' free';
+  }, function(){});
 
-  // Build the request body — only include fields with real values
-  var body = {
-    source_database: schema,
-    collection_name: tblName,
+  document.getElementById('data-refresh-modal').classList.add('open');
+}
+
+function drRecomputeParallel(){
+  var r = parseInt((document.getElementById('dr-tm-replicas').value||'1'),10)||1;
+  var s = parseInt((document.getElementById('dr-tm-slots').value||'1'),10)||1;
+  var p = parseInt((document.getElementById('dr-parallel').value||'0'),10);
+  if(!p) document.getElementById('dr-parallel').value = String(r * s);
+  document.getElementById('dr-parallel-summary').textContent =
+    'Effective parallelism: ' + r + ' TM replicas × ' + s + ' slots = ' + (r*s) + ' threads';
+}
+
+function execDataRefresh(){
+  if(!_drCollIds.length){ toast('⚠ No table selected'); return; }
+  if(!_curSrcId){ toast('⚠ No source selected'); return; }
+
+  var chunk   = parseInt((document.getElementById('dr-chunk').value||'0'),10)||null;
+  var pkCol   = (document.getElementById('dr-pk-col').value||'').trim();
+  var parallel= parseInt((document.getElementById('dr-parallel').value||'0'),10)||null;
+  var tmRepl  = parseInt((document.getElementById('dr-tm-replicas').value||'0'),10)||null;
+  var tmSlots = parseInt((document.getElementById('dr-tm-slots').value||'0'),10)||null;
+  var tsCol   = (document.getElementById('dr-ts-col').value||'').trim();
+
+  var statusEl = document.getElementById('dr-status');
+  var btn      = document.getElementById('dr-start-btn');
+  if(btn){ btn.disabled=true; btn.textContent='Starting…'; }
+
+  // ── Single table ──────────────────────────────────────────────────────────
+  if(_drCollIds.length === 1){
+    statusEl.innerHTML = '<span class="sub">Truncating Doris table and starting snapshot…</span>';
+    var c = _drCollIds[0];
+    var body = { collection_name: c.name, source_database: _drSourceDb };
+    if(chunk)   body.snapshot_chunk_size  = chunk;
+    if(pkCol)   body.pk_column            = pkCol;
+    if(parallel)body.snapshot_parallelism = parallel;
+    if(tmRepl)  body.tm_replicas          = tmRepl;
+    if(tmSlots) body.tm_slots             = tmSlots;
+    if(tsCol)   body.timestamp_column     = tsCol;
+
+    apiPost('/process/'+_curSrcId+'/tables/refresh', body, function(r){
+      var pos    = (r.source_position||{});
+      var posStr = pos.position_value ? pos.position_type+'='+pos.position_value : '(not captured)';
+      var trunc  = r.truncate || {};
+      var colChk = trunc.column_check || '';
+      var colOk  = colChk === 'ok';
+      statusEl.innerHTML =
+        '<span style="color:var(--ok)">✓ Doris table truncated ('+(trunc.rows_before||0)+' rows removed)</span>'+
+        '<div style="margin-top:3px;font-size:12px;color:'+(colOk?'var(--ok)':'var(--warn)')+'">'+
+          'Column check: '+esc(colChk)+'</div>'+
+        '<div style="margin-top:3px;font-size:12px;color:var(--ok)">Snapshot started — Flink job: <code>'+esc((r.flink_job_id||'').substring(0,12))+'</code></div>'+
+        '<div style="margin-top:2px;font-size:12px;color:var(--mute)">CDC resumes from: <code>'+esc(posStr)+'</code></div>';
+      toast('Data refresh started ✓');
+      setTimeout(function(){
+        closeModal('data-refresh-modal');
+        _loadCollectionsForSource(_curSrcId);
+        loadCaptureLogs(_curSrcId);
+      }, 2000);
+    }, function(e){
+      statusEl.innerHTML = '<span style="color:var(--err)">⚠ '+esc(e.message||String(e))+'</span>';
+      if(btn){ btn.disabled=false; btn.textContent='Start data refresh'; }
+    });
+    return;
+  }
+
+  // ── Multi-table bulk refresh ──────────────────────────────────────────────
+  statusEl.innerHTML = '<span class="sub">Truncating '+_drCollIds.length+' Doris tables and starting snapshot…</span>';
+  var bulkBody = {
+    tables:       _drCollIds.map(function(c){ return c.name; }),
+    source_database: _drSourceDb,
   };
-  if(dorisDb)  body.doris_db    = dorisDb;
-  if(dorisTbl) body.doris_table = dorisTbl;
-  if(chunk)    body.snapshot_chunk_size  = chunk;
-  if(parallel) body.snapshot_parallelism = parallel;
-  if(pkOvr)    body.pk_column   = pkOvr;
+  if(chunk)   bulkBody.snapshot_chunk_size  = chunk;
+  if(pkCol)   bulkBody.pk_column            = pkCol;
+  if(parallel)bulkBody.snapshot_parallelism = parallel;
+  if(tmRepl)  bulkBody.tm_replicas          = tmRepl;
+  if(tmSlots) bulkBody.tm_slots             = tmSlots;
+  if(tsCol)   bulkBody.timestamp_column     = tsCol;
 
-  apiPost('/process/'+_curSrcId+'/tables/add', body, function(r){
-    var msg = r.note||'Table added successfully';
-    statusEl.innerHTML = '<span style="color:var(--ok)">✓ '+esc(msg)+'</span>';
-    // Show CDC start position if returned
-    var pos = r.capture_start_scn||r.capture_start_lsn||r.capture_start_ts||'';
-    if(pos) statusEl.innerHTML+='<div style="margin-top:4px;font-size:12px;color:var(--ok)">CDC starts from: <code>'+esc(String(pos))+'</code></div>';
-    // TM assignment note
-    if(tmPod) statusEl.innerHTML+='<div style="margin-top:4px;font-size:12px;color:var(--mute)">TM: <code>'+esc(tmPod)+'</code> · '+tmRepl+' replica(s) × '+tmSlots+' slot(s) assigned</div>';
-    toast('Table added ✓');
+  apiPost('/process/'+_curSrcId+'/tables/refresh-bulk', bulkBody, function(r){
+    var pos       = (r.source_position||{});
+    var posStr    = pos.position_value ? pos.position_type+'='+pos.position_value : '(not captured)';
+    var succeeded = r.succeeded||0;
+    var total     = r.total||_drCollIds.length;
+    var color     = r.failed > 0 ? 'var(--warn)' : 'var(--ok)';
+    statusEl.innerHTML =
+      '<span style="color:'+color+'">'+(r.failed>0?'⚠':'✓')+' '+succeeded+'/'+total+' tables truncated &amp; verified</span>'+
+      '<div style="margin-top:4px;font-size:12px;color:var(--ok)">Snapshot started — Flink job: <code>'+esc((r.flink_job_id||'').substring(0,12))+'</code></div>'+
+      '<div style="margin-top:2px;font-size:12px;color:var(--mute)">CDC resumes from: <code>'+esc(posStr)+'</code></div>';
+    // Per-table results
+    if(r.table_results && r.table_results.length){
+      statusEl.innerHTML += '<div style="margin-top:8px;border:1px solid var(--line);border-radius:7px;overflow:hidden">' +
+        r.table_results.map(function(t){
+          var chk = (t.truncate||{}).column_check||'';
+          var ok  = t.ok;
+          return '<div style="padding:5px 12px;border-bottom:1px solid var(--line2);font-size:11.5px;color:'+(ok?'var(--ok)':'var(--err)')+'">'+
+            (ok?'✓':'✕')+' '+esc(t.table)+' — truncated, col: '+esc(chk||'—')+'</div>';
+        }).join('')+'</div>';
+    }
+    toast(succeeded+'/'+total+' tables bulk refreshed ✓');
     setTimeout(function(){
-      closeModal('add-table-modal');
+      closeModal('data-refresh-modal');
       _loadCollectionsForSource(_curSrcId);
-    },1400);
+      loadCaptureLogs(_curSrcId);
+      updateBulkActionsBar();
+    }, 2000);
   }, function(e){
-    statusEl.innerHTML='<span style="color:var(--err)">⚠ '+esc(e.message||String(e))+'</span>';
-    if(addBtn){ addBtn.disabled=false; addBtn.textContent='Add table'; }
+    statusEl.innerHTML = '<span style="color:var(--err)">⚠ '+esc(e.message||String(e))+'</span>';
+    if(btn){ btn.disabled=false; btn.textContent='Start bulk data refresh'; }
   });
 }
 

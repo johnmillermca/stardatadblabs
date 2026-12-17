@@ -97,6 +97,32 @@ GRANT LOGMINING TO c##dbzuser CONTAINER=ALL;
 
 OpenBao path: `secret/data/oracle/credentials`
 
+## PDB Auto-Open on Restart
+
+Oracle XE leaves PDBs in `MOUNTED` state after every pod/CDB restart. A startup SQL script ([`manifests/oracle/oracle-deployment.yaml` — `oracle-pdb-startup` ConfigMap](../manifests/oracle/oracle-deployment.yaml)) is mounted at `/opt/oracle/scripts/startup/` and runs **on every container start** as SYSDBA via the gvenzl image startup hook:
+
+```sql
+-- Fix XE PDB limit (ORA-65010 prevention)
+ALTER SYSTEM SET "_max_pdbs" = 3 SCOPE=SPFILE;
+
+-- Force-open all PDBs (handles MOUNTED state after unclean shutdown)
+ALTER PLUGGABLE DATABASE ALL OPEN FORCE;
+
+-- Persist open state so Oracle reopens PDBs automatically after future CDB restarts
+ALTER PLUGGABLE DATABASE ALL SAVE STATE;
+```
+
+**Why `FORCE`?** After an OOM-kill or node reboot, PDBs may hold stale mount locks. `FORCE` bypasses those locks. Without it, `ALTER PLUGGABLE DATABASE ALL OPEN` fails with `ORA-65020`.
+
+**Why `_max_pdbs = 3`?** Oracle XE 21c enforces a hard ceiling of 3 PDBs. Setting this internal parameter explicitly makes the limit visible in `V$PARAMETER` and prevents a confusing `ORA-65010: maximum number of pluggable databases has been reached` when creating additional PDBs close to the limit.
+
+> To verify PDB state at any time:
+> ```bash
+> kubectl exec -n prod -l app=oracle-xe -- \
+>   bash -c "echo 'SELECT name, open_mode FROM v\$pdbs;' | \
+>            sqlplus -S / as sysdba"
+> ```
+
 ## Troubleshooting
 
 ### CrashLoopBackOff — Exit Code 57 (ORA-01081)

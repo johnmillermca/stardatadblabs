@@ -75,6 +75,18 @@ async def init_db() -> None:
             "ALTER TABLE pipeline_table ADD COLUMN IF NOT EXISTS snapshot_chunk_size  INTEGER",
             "ALTER TABLE pipeline_table ADD COLUMN IF NOT EXISTS timestamp_column     TEXT",
             "ALTER TABLE pipeline_table ADD COLUMN IF NOT EXISTS snapshot_parallelism INTEGER",
+            # Enforce unique connection names per tenant (idempotent — skipped if already exists)
+            """
+            DO $$ BEGIN
+              IF NOT EXISTS (
+                SELECT 1 FROM pg_constraint
+                WHERE conname = 'uq_connection_tenant_name'
+              ) THEN
+                ALTER TABLE connection
+                  ADD CONSTRAINT uq_connection_tenant_name UNIQUE (tenant_id, name);
+              END IF;
+            END $$
+            """,
         ]:
             await conn.execute(__import__("sqlalchemy").text(sql))
 

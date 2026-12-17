@@ -105,6 +105,7 @@ class AppUser(Base):
 
 class Connection(Base):
     __tablename__ = "connection"
+    __table_args__ = (UniqueConstraint("tenant_id", "name", name="uq_connection_tenant_name"),)
     id:          Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     tenant_id:   Mapped[int] = mapped_column(ForeignKey("tenant.id"), nullable=False)
     name:        Mapped[str] = mapped_column(String(120), nullable=False)

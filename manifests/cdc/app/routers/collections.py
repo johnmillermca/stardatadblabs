@@ -27,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_session
 from app.models import Connection, FieldMap, Metric, Pipeline, PipelineTable
+from app.process_engine import _write_log
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/cdc/collections", tags=["collections"])
@@ -260,7 +261,10 @@ async def delete_collection(col_id: int, session: AsyncSession = Depends(get_ses
         raise HTTPException(404, "Collection not found")
 
     collection_name = tbl.collection_name
+    source_database = tbl.source_database or ""
     pipeline_id     = tbl.pipeline_id
+    doris_db        = tbl.doris_db or ""
+    doris_table     = tbl.doris_table or ""
 
     # Delete all associated field map rows first (FK constraint)
     await session.execute(
@@ -275,6 +279,12 @@ async def delete_collection(col_id: int, session: AsyncSession = Depends(get_ses
     await session.commit()
 
     log.info("Collection %d (%s) permanently deleted", col_id, collection_name)
+
+    # Write to pipeline log so the action appears in the Capture logs panel
+    await _write_log(session, pipeline_id, "capture", "INFO",
+        f"[DELETE] {source_database}.{collection_name} permanently removed from replication. "
+        f"Doris table {doris_db}.{doris_table} preserved — only CDC configuration deleted.")
+
     return {
         "ok":              True,
         "deleted_id":      col_id,

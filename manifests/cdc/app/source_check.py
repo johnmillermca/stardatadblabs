@@ -40,6 +40,30 @@ class SourceCheck:
     async def check_prerequisites(self) -> list[dict]:
         raise NotImplementedError
 
+    async def check_table_pk(self, database: str, table: str) -> dict:
+        """Check whether the table has a primary key.
+        Returns: {ok, text, pk_columns: [str]}
+        """
+        raise NotImplementedError
+
+    async def check_table_supplemental_logging(self, database: str, table: str) -> dict:
+        """Check whether ALL COLUMNS supplemental logging is enabled on the table.
+        Oracle only — other source types return ok=True (not applicable).
+        Returns: {ok, text}
+        """
+        return {"ok": True, "text": "Supplemental logging check not applicable for this source type."}
+
+    async def get_current_position(self) -> dict:
+        """Capture the current log position (SCN, LSN, or timestamp) from the source.
+        Returns: {position_type, position_value, captured_at}
+        """
+        from datetime import datetime
+        return {
+            "position_type":  "timestamp",
+            "position_value": datetime.utcnow().isoformat() + "Z",
+            "captured_at":    datetime.utcnow().isoformat() + "Z",
+        }
+
     async def list_databases(self) -> list[str]:
         raise NotImplementedError
 
@@ -126,6 +150,40 @@ class MongoDBSourceCheck(SourceCheck):
         except Exception as e:
             checks.append({"ok": False, "text": f"Connection error: {e}"})
         return checks
+
+    async def check_table_pk(self, database: str, table: str) -> dict:
+        """MongoDB collections don't have a traditional PK — _id is always present."""
+        return {
+            "ok": True,
+            "text": f"MongoDB collection '{database}.{table}': _id field serves as the primary key.",
+            "pk_columns": ["_id"],
+        }
+
+    async def get_current_position(self) -> dict:
+        """Get the latest oplog timestamp as the current position."""
+        import asyncio
+        from datetime import datetime
+        try:
+            def _run():
+                client = self._client(5000)
+                oplog = client.local["oplog.rs"]
+                last = oplog.find_one(sort=[("ts", -1)])
+                client.close()
+                return last["ts"].time if last else None
+            ts = await asyncio.get_event_loop().run_in_executor(None, _run)
+            return {
+                "position_type":  "oplog_timestamp",
+                "position_value": str(ts) if ts else datetime.utcnow().isoformat() + "Z",
+                "captured_at":    datetime.utcnow().isoformat() + "Z",
+            }
+        except Exception as e:
+            from datetime import datetime
+            return {
+                "position_type":  "timestamp",
+                "position_value": datetime.utcnow().isoformat() + "Z",
+                "captured_at":    datetime.utcnow().isoformat() + "Z",
+                "warn":           f"Could not read oplog: {e}",
+            }
 
     async def list_databases(self) -> list[str]:
         import asyncio
@@ -228,6 +286,69 @@ class PostgreSQLSourceCheck(SourceCheck):
             checks.append({"ok": False, "text": f"Connection error: {e}"})
         return checks
 
+    async def check_table_pk(self, database: str, table: str) -> dict:
+        """Check whether the table has a primary key in PostgreSQL."""
+        import asyncpg
+        schema, tbl = (table.split(".", 1) if "." in table else ("public", table))
+        try:
+            conn = await asyncpg.connect(
+                host=self.conn.host, port=self.conn.port,
+                user=self.conn.username, password=self.conn.password,
+                database=database, timeout=8,
+            )
+            rows = await conn.fetch(
+                "SELECT kcu.column_name "
+                "FROM information_schema.table_constraints tc "
+                "JOIN information_schema.key_column_usage kcu "
+                "  ON tc.constraint_name = kcu.constraint_name "
+                " AND tc.table_schema = kcu.table_schema "
+                " AND tc.table_name = kcu.table_name "
+                "WHERE tc.constraint_type = 'PRIMARY KEY' "
+                "  AND tc.table_schema = $1 AND tc.table_name = $2 "
+                "ORDER BY kcu.ordinal_position",
+                schema, tbl,
+            )
+            await conn.close()
+            pk_cols = [r["column_name"] for r in rows]
+            if pk_cols:
+                return {
+                    "ok": True,
+                    "text": f"Primary key found on '{database}.{table}': {', '.join(pk_cols)}",
+                    "pk_columns": pk_cols,
+                }
+            return {
+                "ok": False,
+                "text": f"No primary key found on '{database}.{table}'. Provide unique_column to proceed.",
+                "pk_columns": [],
+            }
+        except Exception as e:
+            return {"ok": False, "text": f"PK check failed: {e}", "pk_columns": []}
+
+    async def get_current_position(self) -> dict:
+        """Get the current PostgreSQL WAL LSN as the current position."""
+        import asyncpg
+        from datetime import datetime
+        try:
+            conn = await asyncpg.connect(
+                host=self.conn.host, port=self.conn.port,
+                user=self.conn.username, password=self.conn.password,
+                database=self.conn.database or "postgres", timeout=8,
+            )
+            lsn = await conn.fetchval("SELECT pg_current_wal_lsn()::text")
+            await conn.close()
+            return {
+                "position_type":  "lsn",
+                "position_value": str(lsn),
+                "captured_at":    datetime.utcnow().isoformat() + "Z",
+            }
+        except Exception as e:
+            return {
+                "position_type":  "timestamp",
+                "position_value": datetime.utcnow().isoformat() + "Z",
+                "captured_at":    datetime.utcnow().isoformat() + "Z",
+                "warn":           f"Could not read WAL LSN: {e}",
+            }
+
     async def list_databases(self) -> list[str]:
         import asyncpg
         conn = await asyncpg.connect(
@@ -284,10 +405,21 @@ class PostgreSQLSourceCheck(SourceCheck):
 # ─── Oracle ───────────────────────────────────────────────────
 
 class OracleSourceCheck(SourceCheck):
+    def _pdb(self) -> str:
+        """Resolve the PDB name: extra_opts.pdb → conn.database → XEPDB1 fallback."""
+        c = self.conn
+        try:
+            import json
+            eo = json.loads(c.extra_opts or "{}")
+            if eo.get("pdb"):
+                return eo["pdb"]
+        except Exception:
+            pass
+        return c.database or "XEPDB1"
+
     def _dsn(self) -> str:
         c = self.conn
-        pdb = c.database or "XEPDB1"
-        return f"{c.host}:{c.port}/{pdb}"
+        return f"{c.host}:{c.port}/{self._pdb()}"
 
     async def test_connection(self) -> dict:
         try:
@@ -337,6 +469,154 @@ class OracleSourceCheck(SourceCheck):
             checks.append({"ok": False, "text": f"Connection error: {e}"})
         return checks
 
+    async def check_table_pk(self, database: str, table: str) -> dict:
+        """Check whether the Oracle table has a primary key."""
+        import oracledb
+        import asyncio
+        loop = asyncio.get_event_loop()
+        schema = database.upper()
+        tbl    = table.upper()
+        try:
+            conn = await loop.run_in_executor(None, lambda: oracledb.connect(
+                user=self.conn.username,
+                password=self.conn.password,
+                dsn=self._dsn(),
+            ))
+            cur = conn.cursor()
+            cur.execute(
+                "SELECT cols.COLUMN_NAME "
+                "FROM ALL_CONSTRAINTS cons "
+                "JOIN ALL_CONS_COLUMNS cols "
+                "  ON cons.CONSTRAINT_NAME = cols.CONSTRAINT_NAME "
+                " AND cons.OWNER = cols.OWNER "
+                "WHERE cons.OWNER = :1 "
+                "  AND cons.TABLE_NAME = :2 "
+                "  AND cons.CONSTRAINT_TYPE = 'P' "
+                "ORDER BY cols.POSITION",
+                [schema, tbl],
+            )
+            pk_cols = [r[0] for r in cur.fetchall()]
+            conn.close()
+            if pk_cols:
+                return {
+                    "ok": True,
+                    "text": f"Primary key found on '{schema}.{tbl}': {', '.join(pk_cols)}",
+                    "pk_columns": pk_cols,
+                }
+            return {
+                "ok": False,
+                "text": f"No primary key found on '{schema}.{tbl}'. Provide unique_column to proceed.",
+                "pk_columns": [],
+            }
+        except Exception as e:
+            return {"ok": False, "text": f"PK check failed: {e}", "pk_columns": []}
+
+    async def check_table_supplemental_logging(self, database: str, table: str) -> dict:
+        """
+        Check that supplemental logging for ALL COLUMNS is enabled on the Oracle table.
+
+        Flink oracle-cdc requires ALL COLUMNS supplemental logging so that every
+        column value is included in redo log entries (not just changed columns).
+
+        Oracle provides this via ALL_LOG_GROUPS:
+          - LOG_GROUP_TYPE = 'ALL COLUMN LOGGING' means ALL COLUMNS is enabled
+        OR via ALL_TAB_SUPPLEMENTAL_LOG:
+          - LOG_ALL = 'YES' means ALL COLUMNS is enabled
+        """
+        import oracledb
+        import asyncio
+        loop = asyncio.get_event_loop()
+        schema = database.upper()
+        tbl    = table.upper()
+        try:
+            conn = await loop.run_in_executor(None, lambda: oracledb.connect(
+                user=self.conn.username,
+                password=self.conn.password,
+                dsn=self._dsn(),
+            ))
+            cur = conn.cursor()
+
+            # Method 1: check ALL_LOG_GROUPS for all-column logging
+            cur.execute(
+                "SELECT LOG_GROUP_TYPE "
+                "FROM ALL_LOG_GROUPS "
+                "WHERE OWNER = :1 AND TABLE_NAME = :2 "
+                "  AND LOG_GROUP_TYPE IN ('ALL COLUMN LOGGING', 'USER LOG GROUP')",
+                [schema, tbl],
+            )
+            rows = cur.fetchall()
+            has_all_col = any(r[0] == "ALL COLUMN LOGGING" for r in rows)
+
+            # Method 2: check ALL_TAB_SUPPLEMENTAL_LOG (available in Oracle 12c+)
+            if not has_all_col:
+                try:
+                    cur.execute(
+                        "SELECT LOG_ALL "
+                        "FROM ALL_TAB_SUPPLEMENTAL_LOG "
+                        "WHERE OWNER = :1 AND TABLE_NAME = :2",
+                        [schema, tbl],
+                    )
+                    r2 = cur.fetchone()
+                    if r2 and r2[0] == "YES":
+                        has_all_col = True
+                except Exception:
+                    pass  # view may not exist on older Oracle versions
+
+            conn.close()
+
+            if has_all_col:
+                return {
+                    "ok": True,
+                    "text": (
+                        f"ALL COLUMNS supplemental logging is enabled on '{schema}.{tbl}' — "
+                        "Flink oracle-cdc will capture full row images."
+                    ),
+                }
+            return {
+                "ok": False,
+                "text": (
+                    f"ALL COLUMNS supplemental logging is NOT enabled on '{schema}.{tbl}'. "
+                    f"Run: ALTER TABLE {schema}.{tbl} ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS;"
+                ),
+                "fix": f"ALTER TABLE {schema}.{tbl} ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS;",
+            }
+        except Exception as e:
+            return {
+                "ok": False,
+                "text": f"Supplemental logging check failed: {e}",
+                "fix": f"ALTER TABLE {schema}.{tbl} ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS;",
+            }
+
+    async def get_current_position(self) -> dict:
+        """Get the current Oracle SCN as the position before initial load."""
+        import oracledb
+        import asyncio
+        from datetime import datetime
+        loop = asyncio.get_event_loop()
+        try:
+            conn = await loop.run_in_executor(None, lambda: oracledb.connect(
+                user=self.conn.username,
+                password=self.conn.password,
+                dsn=self._dsn(),
+            ))
+            cur = conn.cursor()
+            cur.execute("SELECT CURRENT_SCN FROM V$DATABASE")
+            scn = cur.fetchone()[0]
+            conn.close()
+            return {
+                "position_type":  "scn",
+                "position_value": str(scn),
+                "captured_at":    datetime.utcnow().isoformat() + "Z",
+            }
+        except Exception as e:
+            from datetime import datetime
+            return {
+                "position_type":  "timestamp",
+                "position_value": datetime.utcnow().isoformat() + "Z",
+                "captured_at":    datetime.utcnow().isoformat() + "Z",
+                "warn":           f"Could not read SCN from V$DATABASE: {e}",
+            }
+
     async def list_databases(self) -> list[str]:
         import oracledb
         import asyncio
@@ -377,12 +657,26 @@ class OracleSourceCheck(SourceCheck):
             dsn=self._dsn(),
         ))
         cur = conn.cursor()
+        # Fetch columns
         cur.execute(
             "SELECT COLUMN_NAME, DATA_TYPE FROM ALL_TAB_COLUMNS "
             "WHERE OWNER=:1 AND TABLE_NAME=:2 ORDER BY COLUMN_ID",
             [database.upper(), collection.upper()],
         )
         cols = cur.fetchall()
+        # Fetch primary key columns for this table
+        cur.execute(
+            "SELECT cols.COLUMN_NAME "
+            "FROM ALL_CONSTRAINTS cons "
+            "JOIN ALL_CONS_COLUMNS cols "
+            "  ON cons.CONSTRAINT_NAME = cols.CONSTRAINT_NAME "
+            " AND cons.OWNER = cols.OWNER "
+            "WHERE cons.OWNER = :1 "
+            "  AND cons.TABLE_NAME = :2 "
+            "  AND cons.CONSTRAINT_TYPE = 'P'",
+            [database.upper(), collection.upper()],
+        )
+        pk_cols = {r[0] for r in cur.fetchall()}
         conn.close()
         return [
             {
@@ -391,6 +685,7 @@ class OracleSourceCheck(SourceCheck):
                 "presence_pct": 100.0,
                 "sample_value": None,
                 "lands_as":     "column",
+                "key":          r[0] in pk_cols,
             }
             for r in cols
         ]

@@ -129,6 +129,11 @@ spec:
             - name: dbz-grants
               mountPath: /docker-entrypoint-initdb.d
               readOnly: true
+            # Startup SQL executed on EVERY container start (gvenzl convention):
+            # opens all PDBs with FORCE and sets _max_pdbs for the XE limit.
+            - name: pdb-startup
+              mountPath: /opt/oracle/scripts/startup
+              readOnly: true
           resources:
             requests:
               memory: 3Gi
@@ -158,6 +163,9 @@ spec:
         - name: dbz-grants
           configMap:
             name: oracle-dbz-grants
+        - name: pdb-startup
+          configMap:
+            name: oracle-pdb-startup
 ---
 # Init SQL for C##DBZUSER — runs only on first-time DB initialisation
 # (gvenzl/oracle-xe executes /docker-entrypoint-initdb.d/*.sql on fresh PVC).
@@ -183,6 +191,57 @@ data:
     GRANT CREATE TABLE            TO C##DBZUSER CONTAINER=ALL;
     GRANT CREATE SEQUENCE         TO C##DBZUSER CONTAINER=ALL;
     GRANT UNLIMITED TABLESPACE    TO C##DBZUSER CONTAINER=ALL;
+---
+# =============================================================================
+# oracle-pdb-startup ConfigMap
+# Mounted as /opt/oracle/scripts/startup/01_open_all_pdbs.sql
+# (gvenzl/oracle-xe runs every *.sql in /opt/oracle/scripts/startup/ as SYSDBA
+#  on EVERY container start, after the CDB is open — perfect for PDB management)
+#
+# What it does
+# ────────────
+# 1. _max_pdbs = 3
+#    Oracle XE 21c hard-caps PDB count at 3.  Setting this internal parameter
+#    to 3 (the XE maximum) makes the limit explicit and prevents ORA-65010
+#    "maximum number of PDBs already reached" if you create additional PDBs.
+#    It is set SCOPE=SPFILE so it survives restarts.
+#
+# 2. ALTER PLUGGABLE DATABASE ALL OPEN FORCE
+#    After an unclean shutdown or pod restart, PDBs are left in MOUNTED state.
+#    FORCE opens them even if another session holds a mount lock, without
+#    requiring knowledge of individual PDB names.
+#
+# 3. ALTER PLUGGABLE DATABASE ALL SAVE STATE
+#    Persists the OPEN state in the CDB so Oracle auto-reopens PDBs after
+#    future CDB restarts without needing this script to run again.
+# =============================================================================
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: oracle-pdb-startup
+  namespace: prod
+data:
+  01_open_all_pdbs.sql: |
+    -- ── XE PDB limit fix ─────────────────────────────────────────────────────
+    -- Oracle XE 21c enforces a hard maximum of 3 PDBs.  Explicitly set the
+    -- internal parameter so the limit is visible in V$PARAMETER and ORA-65010
+    -- is never raised unexpectedly.
+    ALTER SYSTEM SET "_max_pdbs" = 3 SCOPE=SPFILE;
+
+    -- ── Force-open all PDBs ───────────────────────────────────────────────────
+    -- FORCE is required when a PDB is left in MOUNTED state after an unclean
+    -- shutdown (e.g. pod OOM-kill, node reboot).  Without FORCE, the open
+    -- fails with ORA-65020 if mount locks are still held.
+    ALTER PLUGGABLE DATABASE ALL OPEN FORCE;
+
+    -- ── Persist open state ────────────────────────────────────────────────────
+    -- Write the current OPEN state to the CDB data dictionary so Oracle
+    -- automatically re-opens all PDBs after any future CDB restart, even
+    -- without this script.
+    ALTER PLUGGABLE DATABASE ALL SAVE STATE;
+
+    -- Confirm
+    SELECT name, open_mode FROM v$pdbs;
 ---
 apiVersion: v1
 kind: Service

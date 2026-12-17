@@ -35,6 +35,9 @@ router = APIRouter(prefix="/api/cdc/connections", tags=["connections"])
 # populate the "Doris target → Connection" dropdown in Setup Step 3.
 doris_router = APIRouter(prefix="/api/cdc/doris-connections", tags=["doris-connections"])
 
+# A separate mini-router for /api/cdc/doris/* queries (databases, tables in Doris)
+doris_query_router = APIRouter(prefix="/api/cdc/doris", tags=["doris-query"])
+
 
 @doris_router.get("")
 async def list_doris_connections(session: AsyncSession = Depends(get_session)):
@@ -60,6 +63,60 @@ async def list_doris_connections(session: AsyncSession = Depends(get_session)):
             "user": user,
         }
     ]
+
+
+@doris_query_router.get("/databases")
+async def list_doris_databases():
+    """
+    Return all databases in the Doris cluster.
+
+    Used by the Add Table modal to populate the Doris target database dropdown.
+    Connects via MySQL protocol using CDC_DORIS_* env vars.
+    """
+    import pymysql
+    host = os.getenv("CDC_DORIS_HOST", "stardata-fe.prod.svc.cluster.local")
+    port = int(os.getenv("CDC_DORIS_MYSQL_PORT", os.getenv("CDC_DORIS_PORT", "9030")))
+    user = os.getenv("CDC_DORIS_USER", "root")
+    pw   = os.getenv("CDC_DORIS_PASSWORD", "")
+    try:
+        conn = pymysql.connect(
+            host=host, port=port,
+            user=user, password=pw,
+            connect_timeout=5,
+        )
+        cur = conn.cursor()
+        cur.execute("SHOW DATABASES")
+        # Skip built-in Doris databases
+        skip = {"information_schema", "mysql", "__internal_schema", "_statistics_"}
+        dbs = [r[0] for r in cur.fetchall() if r[0] not in skip]
+        conn.close()
+        return {"databases": dbs}
+    except Exception as e:
+        raise HTTPException(503, f"Could not connect to Doris: {e}")
+
+
+@doris_query_router.get("/databases/{db_name}/tables")
+async def list_doris_tables(db_name: str):
+    """Return all tables in a Doris database."""
+    import pymysql
+    host = os.getenv("CDC_DORIS_HOST", "stardata-fe.prod.svc.cluster.local")
+    port = int(os.getenv("CDC_DORIS_MYSQL_PORT", os.getenv("CDC_DORIS_PORT", "9030")))
+    user = os.getenv("CDC_DORIS_USER", "root")
+    pw   = os.getenv("CDC_DORIS_PASSWORD", "")
+    try:
+        conn = pymysql.connect(
+            host=host, port=port,
+            user=user, password=pw,
+            database=db_name,
+            connect_timeout=5,
+        )
+        cur = conn.cursor()
+        cur.execute("SHOW TABLES")
+        tables = [r[0] for r in cur.fetchall()]
+        conn.close()
+        return {"database": db_name, "tables": tables}
+    except Exception as e:
+        raise HTTPException(503, f"Could not list tables in Doris {db_name}: {e}")
 
 
 class ConnectionIn(BaseModel):
@@ -105,6 +162,11 @@ async def create_connection(
     body: ConnectionIn,
     session: AsyncSession = Depends(get_session),
 ):
+    existing = (await session.execute(
+        select(Connection).where(Connection.name == body.name, Connection.tenant_id == body.tenant_id)
+    )).scalars().first()
+    if existing:
+        raise HTTPException(409, f"A connection named \"{body.name}\" already exists")
     conn = Connection(**body.model_dump())
     session.add(conn)
     await session.commit()
@@ -129,6 +191,17 @@ async def update_connection(
     conn = await session.get(Connection, conn_id)
     if not conn:
         raise HTTPException(404, "Connection not found")
+    # Only check for name collision when the name is being changed
+    if body.name != conn.name:
+        existing = (await session.execute(
+            select(Connection).where(
+                Connection.name == body.name,
+                Connection.tenant_id == body.tenant_id,
+                Connection.id != conn_id,
+            )
+        )).scalars().first()
+        if existing:
+            raise HTTPException(409, f"A connection named \"{body.name}\" already exists")
     for k, v in body.model_dump(exclude_unset=True).items():
         setattr(conn, k, v)
     await session.commit()

@@ -239,6 +239,18 @@ spec:
             - name: cdc-models-fix
               mountPath: /app/app/models.py
               subPath: models.py
+            - name: cdc-connections-fix
+              mountPath: /app/app/routers/connections.py
+              subPath: connections.py
+            - name: cdc-database-fix
+              mountPath: /app/app/database.py
+              subPath: database.py
+            - name: cdc-source-check-fix
+              mountPath: /app/app/source_check.py
+              subPath: source_check.py
+            - name: cdc-collections-fix
+              mountPath: /app/app/routers/collections.py
+              subPath: collections.py
 
           resources:
             requests:
@@ -313,6 +325,9 @@ spec:
             - name: cdc-models-fix
               mountPath: /app/app/models.py
               subPath: models.py
+            - name: cdc-database-fix
+              mountPath: /app/app/database.py
+              subPath: database.py
 
           resources:
             requests:
@@ -350,6 +365,18 @@ spec:
         - name: cdc-models-fix
           configMap:
             name: cdc-models-fix
+        - name: cdc-connections-fix
+          configMap:
+            name: cdc-connections-fix
+        - name: cdc-database-fix
+          configMap:
+            name: cdc-database-fix
+        - name: cdc-source-check-fix
+          configMap:
+            name: cdc-source-check-fix
+        - name: cdc-collections-fix
+          configMap:
+            name: cdc-collections-fix
 
 ---
 apiVersion: v1

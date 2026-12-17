@@ -371,13 +371,24 @@ def _doris_sink_with(doris_db: str, doris_tbl: str, s: dict[str, str]) -> list[s
 
 # ── Oracle ────────────────────────────────────────────────────────────────────
 
+def _oracle_pdb(conn: Connection) -> str:
+    """Resolve PDB from extra_opts.pdb → conn.database → XEPDB1."""
+    try:
+        import json
+        eo = json.loads(conn.extra_opts or "{}")
+        if eo.get("pdb"):
+            return eo["pdb"]
+    except Exception:
+        pass
+    return conn.database or "XEPDB1"
+
+
 def build_oracle_capture_sql(pipeline: Pipeline, conn: Connection,
                               tables: list[PipelineTable], s: dict[str, str]) -> str:
     """Oracle redo logs (Debezium LogMiner) → Doris StreamLoad, one job."""
-    pdb        = conn.database or "XEPDB1"
+    pdb        = _oracle_pdb(conn)
     heartbeat  = int(float(s.get("heartbeat_s", "30"))) * 1000
     batch_size = s.get("poll_max_batch_size", "2048")
-    chunk_size = int(float(s.get("snapshot_chunk_mb", "64"))) * 1000
     fetch_size = s.get("snapshot_fetch_size", "1024")
     strategy   = s.get("log_mining_strategy", "online_catalog")
 
@@ -390,6 +401,19 @@ def build_oracle_capture_sql(pipeline: Pipeline, conn: Connection,
         doris_tbl = t.doris_table or tbl.lower()
         src_id    = f"src_oracle_{schema}_{tbl}".lower()
         sink_id   = f"sink_doris_oracle_{schema}_{tbl}".lower()
+
+        # Snapshot chunk size: use per-table value if set; otherwise omit so the
+        # connector auto-sizes based on the PK range (no arbitrary 64000 default).
+        chunk_opts = []
+        if t.snapshot_chunk_size:
+            chunk_opts = [f"  'scan.incremental.snapshot.chunk.size' = '{t.snapshot_chunk_size}',"]
+
+        # Snapshot parallelism: per-table override → global setting → omit
+        par_val = None
+        if t.snapshot_parallelism:
+            par_val = t.snapshot_parallelism
+        elif s.get("snapshot_parallelism"):
+            par_val = int(s["snapshot_parallelism"])
 
         lines += [
             f"-- ── {schema}.{tbl} → {doris_db}.{doris_tbl} ──────────────────────",
@@ -415,7 +439,7 @@ def build_oracle_capture_sql(pipeline: Pipeline, conn: Connection,
             f"  'debezium.heartbeat.interval.ms'       = '{heartbeat}',",
             f"  'debezium.max.batch.size'              = '{batch_size}',",
             f"  'scan.incremental.snapshot.enabled'    = 'true',",
-            f"  'scan.incremental.snapshot.chunk.size' = '{chunk_size}',",
+        ] + chunk_opts + [
             f"  'scan.snapshot.fetch.size'             = '{fetch_size}',",
             f"  'scan.startup.mode'                    = 'initial'",
             f");",

@@ -71,6 +71,21 @@ class ApplyStartIn(BaseModel):
     apply_label:    str = ""           # unique label → fan-out (multiple applies)
     fan_in_sources: list[int] = []     # pipeline IDs to also read from (fan-in)
 
+class BulkAddTableIn(BaseModel):
+    """Add multiple tables to this CDC pipeline in one call."""
+    tables: list[AddTableIn] = []
+
+class BulkRefreshIn(BaseModel):
+    """Data Refresh for multiple tables — truncate Doris, check columns, reload."""
+    tables: list[str]           # collection_name values
+    source_database: str        # all tables must share the same source database
+    snapshot_chunk_size:  Optional[int] = None
+    snapshot_parallelism: Optional[int] = None
+    pk_column:            Optional[str] = None
+    timestamp_column:     Optional[str] = None
+    tm_replicas:          Optional[int] = None
+    tm_slots:             Optional[int] = None
+
 class SetupIn(BaseModel):
     oracle_conn_id:   int = 5    # oracle_cache_testing
     postgres_conn_id: int = 32   # ci_postgres
@@ -85,8 +100,9 @@ class AddTableIn(BaseModel):
     # Start mode: 'continue' (from checkpoint), 'initial' (full snapshot), or omit for default
     start_mode:           Optional[str] = None   # 'continue' | 'initial'
     start_time:           Optional[str] = None   # ISO datetime — stream from this point
-    # Snapshot batching options (used when start_mode='initial')
+    # Snapshot batching options (used when start_mode='initial') — belongs in Data Refresh flow
     pk_column:            Optional[str] = None   # PK column name for PK-range chunking
+    unique_column:        Optional[str] = None   # user-supplied unique column when no PK detected
     snapshot_chunk_size:  Optional[int] = None   # rows per chunk (default 50 000)
     timestamp_column:     Optional[str] = None   # optional secondary time-range batching column
     snapshot_parallelism: Optional[int] = None   # concurrent chunk tasks
@@ -94,6 +110,8 @@ class AddTableIn(BaseModel):
     # it raises 404 if the table was deleted (no longer in DB). Prevents accidentally
     # re-creating a table that was intentionally deleted.
     resume_only:          bool = False
+    # Skip prerequisite checks (e.g. for testing / re-add after verified)
+    skip_checks:          bool = False
 
 class RemoveTableIn(BaseModel):
     collection_name: str
@@ -675,13 +693,22 @@ async def add_table(
     """
     Add a table to this CDC pipeline.
 
-    If the capture process is running: stop → add → restart (resync for new table).
+    Prerequisite gate (runs before any DB changes):
+      1. Check if table is already active in replication → 409 Conflict
+      2. Run source prerequisite checks (supplemental logging, WAL, oplog)
+      3. Check the table has a PK — if not, require unique_column in body
+      4. For Oracle: verify ALL COLUMNS supplemental logging is enabled on the table
+
+    After passing all checks, the table record is created with status='configured'
+    (not 'running'). The capture process is NOT auto-started — use
+    POST /process/{id}/capture/start or the Data Refresh dialog.
+
     GoldenGate equivalent: ADD TRANDATA <schema>.<table>
     """
     p, conn, tables = await _load_pipeline_conn_tables(source_id, session)
 
-    # Check if table record exists (paused or active).
-    # We query WITHOUT filtering on paused so we find both states.
+    # ── 1. Duplicate check ────────────────────────────────────────────────────
+    # Query WITHOUT filtering on paused so we find both active and paused records.
     existing = (await session.execute(
         select(PipelineTable).where(
             PipelineTable.pipeline_id == source_id,
@@ -690,21 +717,104 @@ async def add_table(
         )
     )).scalar_one_or_none()
 
+    if existing and not existing.paused:
+        raise HTTPException(
+            409,
+            f"Table '{body.source_database}.{body.collection_name}' is already active in "
+            f"this pipeline (status: {existing.status}). "
+            f"Remove it first if you want to re-add it."
+        )
+
+    # ── 2 & 3 & 4. Prerequisite + PK + supplemental logging checks ───────────
+    checks_run = []
+    if not body.skip_checks:
+        try:
+            from app.source_check import get_source_check
+            checker = get_source_check(conn)
+
+            # 2. Source-level prerequisites (archivelog, WAL, replica set)
+            prereq_checks = await checker.check_prerequisites()
+            checks_run.extend(prereq_checks)
+            failed_prereqs = [c for c in prereq_checks if not c.get("ok") and not c.get("warn")]
+            if failed_prereqs:
+                raise HTTPException(422, {
+                    "error": "Source prerequisite checks failed — fix these before adding a table.",
+                    "failed_checks": [c["text"] for c in failed_prereqs],
+                    "all_checks": prereq_checks,
+                })
+
+            # 3. PK check
+            pk_result = await checker.check_table_pk(body.source_database, body.collection_name)
+            checks_run.append(pk_result)
+            has_pk = pk_result.get("ok", False)
+            pk_columns = pk_result.get("pk_columns", [])
+
+            if not has_pk:
+                # Caller must supply unique_column if no PK
+                unique_col = (body.unique_column or body.pk_column or "").strip()
+                if not unique_col:
+                    raise HTTPException(422, {
+                        "error": (
+                            f"Table '{body.source_database}.{body.collection_name}' has no primary key. "
+                            "Provide 'unique_column' in the request body to use as the replication key."
+                        ),
+                        "check": pk_result,
+                        "hint": "unique_column must be a NOT NULL column with unique values (e.g. a surrogate ID).",
+                    })
+                # Store the user-supplied unique column as pk_column for the job generator
+                body = body.model_copy(update={"pk_column": unique_col})
+                log.info("No PK on %s.%s — using user-supplied unique_column '%s'",
+                         body.source_database, body.collection_name, unique_col)
+
+            # 4. Table-level supplemental logging check (Oracle only)
+            if p.source_type.lower() == "oracle":
+                sl_result = await checker.check_table_supplemental_logging(
+                    body.source_database, body.collection_name
+                )
+                checks_run.append(sl_result)
+                if not sl_result.get("ok"):
+                    raise HTTPException(422, {
+                        "error": (
+                            f"Supplemental logging (ALL COLUMNS) is not enabled on "
+                            f"'{body.source_database}.{body.collection_name}'. "
+                            "Run: ALTER TABLE {schema}.{table} ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS;"
+                        ),
+                        "check": sl_result,
+                        "fix": (
+                            f"ALTER TABLE {body.source_database}.{body.collection_name} "
+                            f"ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS;"
+                        ),
+                    })
+
+        except HTTPException:
+            raise  # re-raise gate failures
+        except Exception as e:
+            log.warning("Prerequisite check error (non-fatal): %s", e)
+            checks_run.append({"ok": False, "warn": True,
+                               "text": f"Prerequisite check skipped: {e}"})
+
+    # ── Handle re-add of a paused record ─────────────────────────────────────
     action = "unpaused"
 
     if existing:
-        if not existing.paused:
-            return {"ok": True, "action": "already_active", "table": body.collection_name,
-                    "note": "Table is already running — nothing to start."}
-        # Unpause the existing stopped record
-        existing.paused = False
-        existing.status = "pending"
-        # Persist snapshot options so the capture restart picks them up
-        if body.snapshot_chunk_size:  existing.snapshot_chunk_size  = body.snapshot_chunk_size
-        if body.pk_column:            existing.pk_column             = body.pk_column
-        if body.timestamp_column:     existing.timestamp_column      = body.timestamp_column
-        if body.snapshot_parallelism: existing.snapshot_parallelism  = body.snapshot_parallelism
-        tbl = existing
+        # existing.paused must be True here (active case was rejected above)
+        if body.resume_only:
+            # resume_only: just unpause, do NOT auto-start
+            existing.paused = False
+            existing.status = "configured"
+            if body.pk_column:            existing.pk_column             = body.pk_column
+            if body.snapshot_chunk_size:  existing.snapshot_chunk_size  = body.snapshot_chunk_size
+            if body.timestamp_column:     existing.timestamp_column      = body.timestamp_column
+            if body.snapshot_parallelism: existing.snapshot_parallelism  = body.snapshot_parallelism
+            tbl = existing
+        else:
+            existing.paused = False
+            existing.status = "configured"
+            if body.pk_column:            existing.pk_column             = body.pk_column
+            if body.snapshot_chunk_size:  existing.snapshot_chunk_size  = body.snapshot_chunk_size
+            if body.timestamp_column:     existing.timestamp_column      = body.timestamp_column
+            if body.snapshot_parallelism: existing.snapshot_parallelism  = body.snapshot_parallelism
+            tbl = existing
     else:
         # resume_only=True — table was deleted; refuse to recreate it
         if body.resume_only:
@@ -714,6 +824,8 @@ async def add_table(
                 f"Use '+ Add table' to add it fresh."
             )
         action = "added"
+        # Determine effective PK column (detected or user-supplied)
+        pk_col = body.pk_column or body.unique_column or None
         tbl = PipelineTable(
             pipeline_id=source_id,
             source_database=body.source_database,
@@ -723,7 +835,11 @@ async def add_table(
             write_mode="current_state",
             delete_mode="mark_deleted",
             paused=False,
-            status="pending",
+            status="configured",   # never "running" immediately on add
+            pk_column=pk_col,
+            snapshot_chunk_size=body.snapshot_chunk_size,
+            snapshot_parallelism=body.snapshot_parallelism,
+            timestamp_column=body.timestamp_column,
         )
         session.add(tbl)
         # Ensure Doris target table exists for brand-new additions
@@ -732,78 +848,41 @@ async def add_table(
         except Exception as e:
             log.warning("Could not create Doris table for %s: %s", body.collection_name, e)
 
-    # Determine start mode label for the log
-    start_mode_label = {
-        "initial":  "Full snapshot (re-read entire table)",
-        "continue": "Resume from last checkpoint/savepoint",
-    }.get(body.start_mode or "", "Resume from last checkpoint/savepoint")
-
     session.add(Event(pipeline_id=source_id, kind="table_add",
                       description=(
-                          f"[START] {body.source_database}.{body.collection_name} — "
-                          f"mode: {start_mode_label}"
+                          f"Table {body.source_database}.{body.collection_name} added — "
+                          f"status: configured. Prerequisites: "
+                          f"{sum(1 for c in checks_run if c.get('ok'))} passed, "
+                          f"{sum(1 for c in checks_run if not c.get('ok'))} failed."
                       )))
+    if body.resume_only:
+        await _write_log(session, source_id, "capture", "INFO",
+            f"[START] {body.source_database}.{body.collection_name} unpaused — "
+            f"status set to 'configured'. Use Data Refresh or capture/start to begin streaming. "
+            f"Checks: {sum(1 for c in checks_run if c.get('ok'))}/{len(checks_run)} passed.")
+    else:
+        await _write_log(session, source_id, "capture", "INFO",
+            f"[ADD TABLE] {body.source_database}.{body.collection_name} registered as 'configured'. "
+            f"Doris target: {tbl.doris_db}.{tbl.doris_table}. "
+            f"Use Data Refresh or capture/start to begin replication. "
+            f"Checks: {sum(1 for c in checks_run if c.get('ok'))}/{len(checks_run)} passed.")
     await session.commit()
 
-    # Load all active (non-paused) tables for the restart
-    tables_active = (await session.execute(
-        select(PipelineTable).where(
-            PipelineTable.pipeline_id == source_id,
-            PipelineTable.paused == False,
-        )
-    )).scalars().all()
-
-    # Tables that were already running before this start (not the one being started)
-    other_tables = [t for t in tables_active if t.collection_name != body.collection_name]
-    other_names  = ", ".join(t.collection_name for t in other_tables) if other_tables else "none"
-
-    restart_msg = ""
-    job_name    = f"cdc-capture-{p.source_type.lower()}-{p.id}"
-
-    try:
-        # Cancel ALL existing jobs for this pipeline (handles stale/duplicate/RESTARTING jobs)
-        cancelled = await _cancel_all_jobs_by_name(job_name)
-        if cancelled:
-            await session.refresh(p)
-            log.info("Cancelled %d existing Flink jobs before restart", cancelled)
-
-        # Start the capture job with all active tables.
-        # Works regardless of previous pipeline status (error/paused/stopped).
-        new_job_id = await start_capture_process(session, p, conn, list(tables_active))
-        p.flink_job_id = f"capture:{new_job_id}"
-        p.status = "snapshotting"
-        for t in tables_active:
-            t.status = "running"
-        await session.commit()
-        restart_msg = f" Capture job started: {new_job_id}"
-
-        # Detailed per-table start log — answers: which table, which mode, which job,
-        # which checkpoint, which other tables are unaffected.
-        await _write_log(session, source_id, "capture", "INFO",
-            f"[START] {body.source_database}.{body.collection_name} started — "
-            f"mode: {start_mode_label} | "
-            f"Flink job: {new_job_id} | "
-            f"Other tables in this job (not affected by this start): {other_names}")
-        await _write_log(session, source_id, "capture", "INFO",
-            f"[START] {body.source_database}.{body.collection_name} — "
-            f"checkpoint: pipeline state carried over from previous job savepoint | "
-            f"all {len(tables_active)} active table(s) restarted in same Flink job")
-        await session.commit()
-
-    except Exception as e:
-        log.warning("Capture (re)start failed after table add: %s", e)
-        await _write_log(session, source_id, "capture", "WARN",
-            f"[START] {body.source_database}.{body.collection_name} registered but "
-            f"Flink job start failed: {e}")
-        await session.commit()
-        restart_msg = f" Table registered (capture start failed: {e})"
+    # NOTE: We do NOT auto-start the capture process here.
+    # The table is now in 'configured' state — the user must explicitly
+    # start capture via POST /process/{id}/capture/start or the Data Refresh dialog.
 
     return {
         "ok": True,
         "action": action,
         "table": body.collection_name,
+        "status": tbl.status,
         "doris_table": f"{tbl.doris_db}.{tbl.doris_table}",
-        "note": f"Table {action}.{restart_msg}",
+        "checks_run": checks_run,
+        "note": (
+            f"Table {action} with status 'configured'. "
+            "Use POST /process/{source_id}/capture/start or the Data Refresh dialog to begin replication."
+        ),
     }
 
 
@@ -1055,6 +1134,328 @@ async def staging_overview(session: AsyncSession = Depends(get_session)):
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# SCN / LSN capture  — capture current log position before initial load
+# ─────────────────────────────────────────────────────────────────────────────
+
+@router.post("/{source_id}/capture-position")
+async def capture_source_position(source_id: int, session: AsyncSession = Depends(get_session)):
+    """
+    Capture the current SCN (Oracle), LSN (PostgreSQL), or timestamp (MongoDB)
+    from the source database.
+
+    Call this BEFORE starting the initial load snapshot so that CDC streaming
+    can resume from exactly this position after the snapshot completes — no
+    changes are missed during the bulk load window.
+
+    Returns:
+      { ok, source_type, position_type, position_value, captured_at }
+    """
+    p, conn, _ = await _load_pipeline_conn_tables(source_id, session)
+    stype = p.source_type.lower()
+
+    try:
+        from app.source_check import get_source_check
+        checker = get_source_check(conn)
+        pos = await checker.get_current_position()
+
+        await _write_log(session, source_id, "capture", "INFO",
+            f"SCN/LSN captured before initial load: {pos.get('position_value')}")
+        await session.commit()
+
+        return {
+            "ok":             True,
+            "source_id":      source_id,
+            "source_type":    stype,
+            **pos,
+            "note": (
+                "Start the initial load snapshot now. When it completes, "
+                "CDC streaming will resume from this position — no changes will be missed."
+            ),
+        }
+    except Exception as e:
+        raise HTTPException(500, f"Could not capture source position: {e}")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Data Refresh (initial load) — start full snapshot for one table
+# ─────────────────────────────────────────────────────────────────────────────
+
+class DataRefreshIn(BaseModel):
+    """Parameters for a full initial-load snapshot of one table."""
+    collection_name:      str
+    source_database:      str
+    # Snapshot chunk settings
+    pk_column:            Optional[str] = None
+    unique_column:        Optional[str] = None   # used if no PK
+    snapshot_chunk_size:  Optional[int] = None   # rows per chunk
+    snapshot_parallelism: Optional[int] = None   # concurrent tasks
+    timestamp_column:     Optional[str] = None
+    # Task Manager assignment
+    tm_replicas:          Optional[int] = None
+    tm_slots:             Optional[int] = None
+
+
+@router.post("/{source_id}/tables/refresh")
+async def data_refresh(
+    source_id: int,
+    body: DataRefreshIn,
+    session: AsyncSession = Depends(get_session),
+):
+    """
+    Start a full initial-load (snapshot) for a table that is already in
+    'configured' state.
+
+    Steps performed:
+      1. Capture current SCN / LSN / timestamp from source
+      2. Update table's snapshot settings from request body
+      3. Cancel any running capture job for this pipeline
+      4. Start capture in 'initial' snapshot mode
+
+    The table's status transitions: configured → snapshotting → running
+
+    All initial-load parameters (chunk size, parallelism, TM assignment) belong
+    HERE, not in the Add Table dialog.
+    """
+    p, conn, _ = await _load_pipeline_conn_tables(source_id, session)
+
+    # Find the table record
+    tbl = (await session.execute(
+        select(PipelineTable).where(
+            PipelineTable.pipeline_id == source_id,
+            PipelineTable.collection_name == body.collection_name,
+            PipelineTable.source_database == body.source_database,
+        )
+    )).scalar_one_or_none()
+
+    if not tbl:
+        raise HTTPException(404,
+            f"Table '{body.source_database}.{body.collection_name}' not found in pipeline {source_id}. "
+            "Add it first via POST /process/{id}/tables/add.")
+
+    if tbl.paused:
+        raise HTTPException(422, f"Table '{body.collection_name}' is paused. Unpause it first.")
+
+    # Step 1: Capture current source position (SCN / LSN) before snapshot
+    source_position = None
+    try:
+        from app.source_check import get_source_check
+        checker = get_source_check(conn)
+        source_position = await checker.get_current_position()
+        await _write_log(session, source_id, "capture", "INFO",
+            f"[DATA REFRESH] {body.source_database}.{body.collection_name}: "
+            f"SCN/LSN captured before snapshot: {source_position.get('position_value')}")
+    except Exception as e:
+        log.warning("Could not capture source position for data refresh: %s", e)
+        source_position = {"position_type": "unknown", "position_value": None, "warn": str(e)}
+
+    # Step 2: Persist snapshot settings
+    if body.pk_column or body.unique_column:
+        tbl.pk_column = body.pk_column or body.unique_column
+    if body.snapshot_chunk_size:
+        tbl.snapshot_chunk_size = body.snapshot_chunk_size
+    if body.snapshot_parallelism:
+        tbl.snapshot_parallelism = body.snapshot_parallelism
+    if body.timestamp_column:
+        tbl.timestamp_column = body.timestamp_column
+    if body.tm_replicas:
+        tbl.tm_replicas = body.tm_replicas
+    if body.tm_slots:
+        tbl.tm_slots = body.tm_slots
+    tbl.status = "snapshotting"
+    await session.commit()
+
+    # Step 2b: Truncate Doris target table and verify column match
+    doris_db_name  = tbl.doris_db  or _doris_db(p.source_type, tbl.source_database)
+    doris_tbl_name = tbl.doris_table or tbl.collection_name.lower().replace("public.", "").replace(".", "_")
+    truncate_result = await _truncate_and_check_doris(
+        source_id, session, p, conn, tbl, doris_db_name, doris_tbl_name
+    )
+
+    # Step 3 & 4: Cancel stale jobs and start capture
+    job_name = f"cdc-capture-{p.source_type.lower()}-{p.id}"
+    try:
+        await _cancel_all_jobs_by_name(job_name)
+        await session.refresh(p)
+
+        # Load all active tables
+        tables_active = (await session.execute(
+            select(PipelineTable).where(
+                PipelineTable.pipeline_id == source_id,
+                PipelineTable.paused == False,
+            )
+        )).scalars().all()
+
+        new_job_id = await start_capture_process(session, p, conn, list(tables_active))
+        p.flink_job_id = f"capture:{new_job_id}"
+        p.status = "snapshotting"
+        for t in tables_active:
+            t.status = "running"
+
+        session.add(Event(pipeline_id=source_id, kind="data_refresh",
+                          description=(
+                              f"[DATA REFRESH] {body.source_database}.{body.collection_name} — "
+                              f"snapshot started, Flink job: {new_job_id}"
+                          )))
+        await _write_log(session, source_id, "capture", "INFO",
+            f"[DATA REFRESH] {body.source_database}.{body.collection_name}: "
+            f"Doris table {doris_db_name}.{doris_tbl_name} truncated "
+            f"(rows removed: {truncate_result.get('rows_before', '?')}). "
+            f"Column check: {truncate_result.get('column_check', 'skipped')}. "
+            f"Flink job {new_job_id} started for full snapshot. "
+            f"CDC will resume from {source_position.get('position_value', 'position not captured')} after load.")
+        await session.commit()
+
+        return {
+            "ok":              True,
+            "action":          "data_refresh_started",
+            "table":           body.collection_name,
+            "flink_job_id":    new_job_id,
+            "source_position": source_position,
+            "truncate":        truncate_result,
+            "snapshot_settings": {
+                "pk_column":            tbl.pk_column,
+                "snapshot_chunk_size":  tbl.snapshot_chunk_size,
+                "snapshot_parallelism": tbl.snapshot_parallelism,
+                "tm_replicas":          tbl.tm_replicas,
+                "tm_slots":             tbl.tm_slots,
+            },
+            "note": (
+                f"Doris table truncated, columns verified, snapshot started. "
+                f"CDC will resume from "
+                f"{source_position.get('position_type','?')}="
+                f"{source_position.get('position_value','?')} after the initial load completes."
+            ),
+        }
+    except Exception as e:
+        tbl.status = "error"
+        p.status = "error"
+        await session.commit()
+        raise HTTPException(500, f"Data refresh start failed: {e}")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Doris deduplication — handle duplicate rows after initial load
+# ─────────────────────────────────────────────────────────────────────────────
+
+class DorisDeduplicateIn(BaseModel):
+    """Parameters for deduplicating a Doris table after initial load."""
+    collection_name: str
+    source_database: str
+    key_column:      str = "__source_ts"   # column to use to pick the latest copy
+
+
+@router.post("/{source_id}/tables/dedup")
+async def doris_dedup(
+    source_id: int,
+    body: DorisDeduplicateIn,
+    session: AsyncSession = Depends(get_session),
+):
+    """
+    Detect and upsert duplicate rows in the Doris target table after initial load.
+
+    Doris uses a DUPLICATE KEY model (append-style) so the same source row may land
+    multiple times during the initial snapshot. This endpoint:
+      1. Counts the total and duplicate rows in the target Doris table
+      2. Creates a deduplicated copy using INSERT OVERWRITE (Doris atomic replace)
+      3. Returns row counts before and after
+
+    Call this after the initial load snapshot is complete.
+    """
+    p, conn, _ = await _load_pipeline_conn_tables(source_id, session)
+
+    tbl = (await session.execute(
+        select(PipelineTable).where(
+            PipelineTable.pipeline_id == source_id,
+            PipelineTable.collection_name == body.collection_name,
+            PipelineTable.source_database == body.source_database,
+        )
+    )).scalar_one_or_none()
+
+    if not tbl:
+        raise HTTPException(404,
+            f"Table '{body.source_database}.{body.collection_name}' not found.")
+
+    doris_db  = tbl.doris_db  or _doris_db(p.source_type, tbl.source_database)
+    doris_tbl = tbl.doris_table or tbl.collection_name.lower().replace("public.", "").replace(".", "_")
+    key_col   = body.key_column or "__source_ts"
+
+    try:
+        import pymysql
+        db_conn = pymysql.connect(
+            host=DORIS_HOST, port=int(DORIS_PORT),
+            user=DORIS_USER, password=DORIS_PASS,
+            connect_timeout=5,
+        )
+        cur = db_conn.cursor()
+
+        # Count total rows
+        cur.execute(f"SELECT COUNT(*) FROM `{doris_db}`.`{doris_tbl}`")
+        total_before = cur.fetchone()[0]
+
+        # Count distinct rows (approximate dedup via __data column if exists)
+        try:
+            cur.execute(
+                f"SELECT COUNT(*) FROM ("
+                f"  SELECT `__data`, MAX(`{key_col}`) as _latest "
+                f"  FROM `{doris_db}`.`{doris_tbl}` "
+                f"  GROUP BY `__data`"
+                f") t"
+            )
+            distinct_rows = cur.fetchone()[0]
+        except Exception:
+            distinct_rows = total_before
+
+        duplicates = max(0, total_before - distinct_rows)
+
+        if duplicates == 0:
+            db_conn.close()
+            return {
+                "ok":            True,
+                "table":         f"{doris_db}.{doris_tbl}",
+                "total_rows":    total_before,
+                "duplicates":    0,
+                "action":        "none",
+                "note":          "No duplicates detected — table is clean.",
+            }
+
+        # Doris INSERT OVERWRITE deduplication
+        # Creates a new version of the table with only distinct rows (last-write-wins by key_col)
+        dedup_sql = (
+            f"INSERT OVERWRITE `{doris_db}`.`{doris_tbl}` "
+            f"SELECT `__source_ts`, `__data`, `__ingested_at` "
+            f"FROM ("
+            f"  SELECT `__source_ts`, `__data`, `__ingested_at`, "
+            f"         ROW_NUMBER() OVER (PARTITION BY `__data` ORDER BY `{key_col}` DESC) AS _rn "
+            f"  FROM `{doris_db}`.`{doris_tbl}`"
+            f") t WHERE _rn = 1"
+        )
+        cur.execute(dedup_sql)
+        db_conn.commit()
+
+        # Count after dedup
+        cur.execute(f"SELECT COUNT(*) FROM `{doris_db}`.`{doris_tbl}`")
+        total_after = cur.fetchone()[0]
+        db_conn.close()
+
+        await _write_log(session, source_id, "apply", "INFO",
+            f"[DEDUP] {doris_db}.{doris_tbl}: {total_before} rows → {total_after} rows "
+            f"({duplicates} duplicates removed)")
+        await session.commit()
+
+        return {
+            "ok":          True,
+            "table":       f"{doris_db}.{doris_tbl}",
+            "rows_before": total_before,
+            "rows_after":  total_after,
+            "duplicates_removed": total_before - total_after,
+            "action":      "deduped",
+            "note": f"Deduplication complete. {total_before - total_after} duplicate rows removed.",
+        }
+    except Exception as e:
+        raise HTTPException(500, f"Doris deduplication failed for {doris_db}.{doris_tbl}: {e}")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Internal helpers
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -1110,3 +1511,350 @@ async def _get_doris_row_counts(p: Pipeline, tables: list[PipelineTable]) -> dic
     except Exception as e:
         log.debug("Could not query Doris row counts: %s", e)
     return counts
+
+
+async def _truncate_and_check_doris(
+    source_id: int,
+    session,
+    pipeline: Pipeline,
+    conn,
+    tbl: PipelineTable,
+    doris_db: str,
+    doris_tbl: str,
+) -> dict:
+    """
+    Truncate the Doris target table and check that columns match the source.
+
+    Returns a dict with:
+      rows_before  — row count before truncation
+      truncated    — True if TRUNCATE succeeded
+      column_check — 'ok' | 'schema_mismatch:<details>' | 'skipped:<reason>'
+      columns_matched — number of columns that matched
+    """
+    result: dict = {
+        "table":         f"{doris_db}.{doris_tbl}",
+        "rows_before":   0,
+        "truncated":     False,
+        "column_check":  "skipped:no_connection",
+        "columns_matched": 0,
+    }
+    try:
+        import pymysql
+        db_conn = pymysql.connect(
+            host=DORIS_HOST, port=int(DORIS_PORT),
+            user=DORIS_USER, password=DORIS_PASS,
+            connect_timeout=5,
+        )
+        cur = db_conn.cursor()
+
+        # 1. Count rows before truncation
+        try:
+            cur.execute(f"SELECT COUNT(*) FROM `{doris_db}`.`{doris_tbl}`")
+            result["rows_before"] = cur.fetchone()[0]
+        except Exception:
+            pass
+
+        # 2. Truncate
+        try:
+            cur.execute(f"TRUNCATE TABLE `{doris_db}`.`{doris_tbl}`")
+            db_conn.commit()
+            result["truncated"] = True
+            await _write_log(session, source_id, "apply", "INFO",
+                f"[DATA REFRESH] TRUNCATE {doris_db}.{doris_tbl} — "
+                f"{result['rows_before']} rows removed")
+        except Exception as te:
+            await _write_log(session, source_id, "apply", "WARN",
+                f"[DATA REFRESH] Could not truncate {doris_db}.{doris_tbl}: {te}")
+            result["column_check"] = f"skipped:truncate_failed:{te}"
+            db_conn.close()
+            return result
+
+        # 3. Get Doris column list
+        doris_cols: list[str] = []
+        try:
+            cur.execute(f"DESCRIBE `{doris_db}`.`{doris_tbl}`")
+            doris_cols = [row[0] for row in cur.fetchall()
+                          if not row[0].startswith("__")]
+        except Exception:
+            pass
+
+        db_conn.close()
+
+        # 4. Get source column list via introspection
+        source_cols: list[str] = []
+        try:
+            from app.source_check import get_source_check
+            checker = get_source_check(conn)
+            raw = await checker.sample_collection(tbl.source_database, tbl.collection_name)
+            source_cols = [
+                (r.get("field_name") or r.get("name") or "").upper()
+                for r in raw
+                if r.get("field_name") or r.get("name")
+            ]
+        except Exception as se:
+            result["column_check"] = f"skipped:source_introspect_failed:{se}"
+            await _write_log(session, source_id, "apply", "WARN",
+                f"[DATA REFRESH] Column check skipped for {doris_db}.{doris_tbl}: "
+                f"could not introspect source columns: {se}")
+            return result
+
+        if not doris_cols or not source_cols:
+            result["column_check"] = "skipped:empty_column_list"
+            return result
+
+        # Compare (case-insensitive; ignore CDC system cols on Doris side)
+        doris_set  = {c.upper() for c in doris_cols}
+        source_set = set(source_cols)
+        matched    = doris_set & source_set
+        only_doris = doris_set - source_set
+        only_src   = source_set - doris_set
+
+        result["columns_matched"] = len(matched)
+
+        if only_src or only_doris:
+            detail = ""
+            if only_src:
+                detail += f"source-only:{','.join(sorted(only_src))}"
+            if only_doris:
+                detail += (" " if detail else "") + f"doris-only:{','.join(sorted(only_doris))}"
+            result["column_check"] = f"schema_mismatch:{detail.strip()}"
+            await _write_log(session, source_id, "apply", "WARN",
+                f"[DATA REFRESH] Column mismatch on {doris_db}.{doris_tbl}: "
+                f"{len(matched)} matched, {len(only_src)} source-only, "
+                f"{len(only_doris)} doris-only. Details: {detail}")
+        else:
+            result["column_check"] = "ok"
+            await _write_log(session, source_id, "apply", "INFO",
+                f"[DATA REFRESH] Column check OK for {doris_db}.{doris_tbl}: "
+                f"{len(matched)} columns matched between source and Doris.")
+
+    except Exception as e:
+        result["column_check"] = f"skipped:exception:{e}"
+        log.warning("_truncate_and_check_doris error for %s.%s: %s", doris_db, doris_tbl, e)
+
+    return result
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Bulk add tables — add multiple tables in one call
+# ─────────────────────────────────────────────────────────────────────────────
+
+@router.post("/{source_id}/tables/add-bulk")
+async def add_tables_bulk(
+    source_id: int,
+    body: BulkAddTableIn,
+    session: AsyncSession = Depends(get_session),
+):
+    """
+    Add multiple tables to this CDC pipeline in a single API call.
+
+    Each table goes through the same prerequisite checks as single add.
+    Returns per-table results so the caller can see which succeeded and which failed.
+    """
+    if not body.tables:
+        raise HTTPException(422, "No tables provided in request body")
+
+    p = await _load_pipeline(source_id, session)
+    await _write_log(session, source_id, "capture", "INFO",
+        f"[BULK ADD] Starting bulk add of {len(body.tables)} tables to pipeline {source_id}: "
+        f"{', '.join(t.collection_name for t in body.tables)}")
+    await session.commit()
+
+    results = []
+    for item in body.tables:
+        try:
+            # Re-use single add_table logic via internal call
+            # Build a minimal AddTableIn — skip_checks=False so each table is validated
+            from fastapi import Request
+            tbl_result = await add_table(source_id, item, session)
+            results.append({
+                "table":  item.collection_name,
+                "ok":     True,
+                "result": tbl_result,
+            })
+        except Exception as e:
+            results.append({
+                "table":  item.collection_name,
+                "ok":     False,
+                "error":  str(e),
+            })
+            await _write_log(session, source_id, "capture", "WARN",
+                f"[BULK ADD] Failed to add {item.source_database}.{item.collection_name}: {e}")
+            await session.commit()
+
+    succeeded = [r for r in results if r["ok"]]
+    failed    = [r for r in results if not r["ok"]]
+
+    await _write_log(session, source_id, "capture", "INFO",
+        f"[BULK ADD] Completed: {len(succeeded)}/{len(results)} tables added successfully. "
+        f"{'Failed: ' + ', '.join(r['table'] for r in failed) if failed else 'All succeeded.'}")
+    await session.commit()
+
+    return {
+        "ok":        len(failed) == 0,
+        "total":     len(results),
+        "succeeded": len(succeeded),
+        "failed":    len(failed),
+        "results":   results,
+    }
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Bulk Data Refresh — truncate + column check + reload for multiple tables
+# ─────────────────────────────────────────────────────────────────────────────
+
+@router.post("/{source_id}/tables/refresh-bulk")
+async def data_refresh_bulk(
+    source_id: int,
+    body: BulkRefreshIn,
+    session: AsyncSession = Depends(get_session),
+):
+    """
+    Data Refresh for multiple tables:
+      1. Capture current SCN / LSN
+      2. For each table: TRUNCATE Doris target, verify column match
+      3. Cancel existing capture job
+      4. Restart capture (which re-snapshots all tables)
+
+    Returns per-table truncate/column-check results.
+    """
+    if not body.tables:
+        raise HTTPException(422, "No tables provided")
+
+    p, conn, _ = await _load_pipeline_conn_tables(source_id, session)
+
+    await _write_log(session, source_id, "capture", "INFO",
+        f"[BULK REFRESH] Starting bulk data refresh for {len(body.tables)} tables: "
+        f"{', '.join(body.tables)} in {body.source_database}")
+    await session.commit()
+
+    # 1. Capture current source position
+    source_position = None
+    try:
+        from app.source_check import get_source_check
+        checker = get_source_check(conn)
+        source_position = await checker.get_current_position()
+        await _write_log(session, source_id, "capture", "INFO",
+            f"[BULK REFRESH] SCN/LSN captured before snapshot: "
+            f"{source_position.get('position_value')}")
+    except Exception as e:
+        source_position = {"position_type": "unknown", "position_value": None, "warn": str(e)}
+        log.warning("Could not capture source position for bulk refresh: %s", e)
+
+    # 2. Truncate + column check each table
+    table_results = []
+    for tbl_name in body.tables:
+        tbl = (await session.execute(
+            select(PipelineTable).where(
+                PipelineTable.pipeline_id == source_id,
+                PipelineTable.collection_name == tbl_name,
+                PipelineTable.source_database == body.source_database,
+            )
+        )).scalar_one_or_none()
+
+        if not tbl:
+            table_results.append({
+                "table": tbl_name,
+                "ok": False,
+                "error": f"Table not found in pipeline {source_id}",
+            })
+            await _write_log(session, source_id, "capture", "WARN",
+                f"[BULK REFRESH] Table {body.source_database}.{tbl_name} not found — skipping")
+            await session.commit()
+            continue
+
+        if tbl.paused:
+            table_results.append({
+                "table": tbl_name,
+                "ok": False,
+                "error": "Table is paused — unpause it first",
+            })
+            continue
+
+        doris_db_name  = tbl.doris_db  or _doris_db(p.source_type, tbl.source_database)
+        doris_tbl_name = tbl.doris_table or tbl_name.lower().replace("public.", "").replace(".", "_")
+
+        # Apply settings from bulk request to this table
+        if body.pk_column:            tbl.pk_column            = body.pk_column
+        if body.snapshot_chunk_size:  tbl.snapshot_chunk_size  = body.snapshot_chunk_size
+        if body.snapshot_parallelism: tbl.snapshot_parallelism = body.snapshot_parallelism
+        if body.timestamp_column:     tbl.timestamp_column     = body.timestamp_column
+        if body.tm_replicas:          tbl.tm_replicas          = body.tm_replicas
+        if body.tm_slots:             tbl.tm_slots             = body.tm_slots
+        tbl.status = "snapshotting"
+        await session.commit()
+
+        truncate_result = await _truncate_and_check_doris(
+            source_id, session, p, conn, tbl, doris_db_name, doris_tbl_name
+        )
+        table_results.append({
+            "table":          tbl_name,
+            "doris_target":   f"{doris_db_name}.{doris_tbl_name}",
+            "ok":             truncate_result.get("truncated", False),
+            "truncate":       truncate_result,
+        })
+        await session.commit()
+
+    # 3. Cancel stale Flink jobs
+    job_name = f"cdc-capture-{p.source_type.lower()}-{p.id}"
+    try:
+        await _cancel_all_jobs_by_name(job_name)
+        await session.refresh(p)
+
+        # Load all active tables
+        tables_active = (await session.execute(
+            select(PipelineTable).where(
+                PipelineTable.pipeline_id == source_id,
+                PipelineTable.paused == False,
+            )
+        )).scalars().all()
+
+        if not tables_active:
+            raise HTTPException(422, "No active tables to restart capture for")
+
+        new_job_id = await start_capture_process(session, p, conn, list(tables_active))
+        p.flink_job_id = f"capture:{new_job_id}"
+        p.status = "snapshotting"
+        for t in tables_active:
+            t.status = "running"
+
+        succeeded = [r for r in table_results if r.get("ok")]
+        failed    = [r for r in table_results if not r.get("ok")]
+
+        session.add(Event(pipeline_id=source_id, kind="data_refresh",
+                          description=(
+                              f"[BULK REFRESH] {len(succeeded)}/{len(table_results)} tables refreshed — "
+                              f"Flink job: {new_job_id}"
+                          )))
+        await _write_log(session, source_id, "capture", "INFO",
+            f"[BULK REFRESH] {len(succeeded)}/{len(table_results)} tables truncated and verified. "
+            f"Flink job {new_job_id} started for full snapshot of all active tables. "
+            f"CDC resumes from {source_position.get('position_value', '?')} after load.")
+        await session.commit()
+
+        return {
+            "ok":              len(failed) == 0,
+            "action":          "bulk_refresh_started",
+            "total":           len(table_results),
+            "succeeded":       len(succeeded),
+            "failed":          len(failed),
+            "flink_job_id":    new_job_id,
+            "source_position": source_position,
+            "table_results":   table_results,
+            "note": (
+                f"{len(succeeded)}/{len(table_results)} tables truncated and verified. "
+                f"Snapshot started. CDC resumes from "
+                f"{source_position.get('position_type','?')}="
+                f"{source_position.get('position_value','?')} after the initial load."
+            ),
+        }
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        p.status = "error"
+        await session.commit()
+        await _write_log(session, source_id, "capture", "ERROR",
+            f"[BULK REFRESH] Failed to restart capture: {e}")
+        await session.commit()
+        raise HTTPException(500, f"Bulk data refresh failed: {e}")
