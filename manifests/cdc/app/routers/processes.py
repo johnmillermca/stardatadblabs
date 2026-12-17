@@ -44,7 +44,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_session
-from app.models import Connection, Event, Pipeline, PipelineLog, PipelineTable, Run
+from app.models import Connection, Event, Pipeline, PipelineTable, Run
 from app.process_engine import (
     _doris_db, _get_settings, _write_log,
     build_oracle_capture_sql, build_postgres_capture_sql, build_mongodb_capture_sql,
@@ -933,13 +933,42 @@ async def process_progress(source_id: int, session: AsyncSession = Depends(get_s
     staging_stats = await _staging_stats(p.source_type, tables)
     doris_counts  = await _get_doris_row_counts(p, tables)
 
-    # Latest log entries
-    recent_logs = (await session.execute(
-        select(PipelineLog)
-        .where(PipelineLog.pipeline_id == source_id)
-        .order_by(PipelineLog.created_at.desc())
-        .limit(20)
-    )).scalars().all()
+    # Latest log entries — read from OS file on PVC (no DB query)
+    recent_logs = []
+    try:
+        import os as _os
+        from pathlib import Path as _Path
+        from collections import deque as _deque
+        log_dir = _Path(_os.getenv("CDC_LOG_DIR",
+                        _os.path.join(_os.getenv("CDC_STAGING_BASE", "/staging"), "logs")))
+        log_path = log_dir / f"pipeline-{source_id}.log"
+        if log_path.exists():
+            with log_path.open("r", encoding="utf-8", errors="replace") as _f:
+                raw = list(_deque(_f, maxlen=80))
+            for line in reversed(raw):
+                line = line.rstrip("\n")
+                if not line:
+                    continue
+                try:
+                    ts   = line[:19]
+                    rest = line[20:].lstrip().split(" ", 1)
+                    lvl  = rest[0].strip()
+                    rest2 = rest[1].lstrip() if len(rest) > 1 else ""
+                    phase = ""
+                    msg   = rest2
+                    if rest2.startswith("["):
+                        end = rest2.find("]")
+                        if end != -1:
+                            phase = rest2[1:end]
+                            msg   = rest2[end+1:].lstrip()
+                    recent_logs.append({"phase": phase, "level": lvl,
+                                        "message": msg, "created_at": ts})
+                    if len(recent_logs) >= 20:
+                        break
+                except Exception:
+                    continue
+    except Exception:
+        pass
 
     return {
         "source_id":   source_id,
@@ -958,11 +987,7 @@ async def process_progress(source_id: int, session: AsyncSession = Depends(get_s
             **apply_info,
         },
         "doris_counts": doris_counts,
-        "recent_logs": [
-            {"phase": r.phase, "level": r.level, "message": r.message,
-             "created_at": r.created_at.isoformat()}
-            for r in recent_logs
-        ],
+        "recent_logs":  recent_logs,
     }
 
 

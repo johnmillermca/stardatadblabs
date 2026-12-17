@@ -429,6 +429,7 @@ table.t tbody tr:hover td{background:#fafbfc;cursor:pointer}
         <b>Capture logs</b>
         <div class="pr" id="log-level-pills" style="gap:5px">
           <span class="pill on" onclick="setLogLevel(this,'','')">All</span>
+          <span class="pill" onclick="setLogLevel(this,'actions','')" style="font-weight:600" title="Shows only START and STOP table actions">Actions</span>
           <span class="pill" onclick="setLogLevel(this,'capture','')">Capture</span>
           <span class="pill" onclick="setLogLevel(this,'apply','')">Apply</span>
           <span class="pill" onclick="setLogLevel(this,'routing','')">Routing</span>
@@ -1679,9 +1680,10 @@ function loadCaptureLogs(srcId){
   var wrap = document.getElementById('src-logs-wrap');
   if(!wrap) return;
   wrap.innerHTML = '<div class="sub" style="font-family:var(--mono)">Loading…</div>';
-  // GET /api/cdc/logs/{id}         → all phases, last 60 min
-  // GET /api/cdc/logs/{id}/capture → capture phase only
-  // GET /api/cdc/logs/{id}/apply   → apply phase only
+  // GET /api/cdc/logs/{id}          → all phases (All tab)
+  // GET /api/cdc/logs/{id}/actions  → [START]/[STOP] entries only
+  // GET /api/cdc/logs/{id}/capture  → capture phase only
+  // GET /api/cdc/logs/{id}/apply    → apply phase only
   var subpath = _logPhaseFilter ? '/'+_logPhaseFilter : '';
   apiGet('/logs/'+srcId+subpath, function(resp){
     _logLines = Array.isArray(resp) ? resp : (resp.logs || []);
@@ -2416,11 +2418,14 @@ function execTableStart(){
       statusEl.innerHTML += '<div style="color:var(--err);margin-top:6px;font-size:12px">⚠ Flink job start failed — table is registered but not yet streaming. Check Flink logs.</div>';
     }
     // Close modal then refresh table list, process status, and capture logs
+    // Switch to Actions tab so the [START] entry is immediately visible
     setTimeout(function(){
       closeModal('tbl-start-modal');
       _loadCollectionsForSource(_curSrcId);
       loadProcStatus(_curSrcId);
-      loadCaptureLogs(_curSrcId);
+      var actionsPill = document.querySelector('#log-level-pills .pill:nth-child(2)');
+      if(actionsPill) setLogLevel(actionsPill, 'actions', '');
+      else loadCaptureLogs(_curSrcId);
     }, 1200);
   }, function(e){
     statusEl.innerHTML = '<span style="color:var(--err)">⚠ '+(e.message||String(e))+'</span>';
@@ -2472,7 +2477,10 @@ function execTableStop(){
     setTimeout(function(){
       closeModal('tbl-stop-modal');
       _loadCollectionsForSource(_curSrcId);
-      loadCaptureLogs(_curSrcId);
+      // Switch to Actions tab so the [STOP] entry is immediately visible
+      var actionsPill = document.querySelector('#log-level-pills .pill:nth-child(2)');
+      if(actionsPill) setLogLevel(actionsPill, 'actions', '');
+      else loadCaptureLogs(_curSrcId);
     }, 1200);
   }, function(e){
     statusEl.innerHTML = '<span style="color:var(--err)">⚠ '+(e.message||String(e))+'</span>';

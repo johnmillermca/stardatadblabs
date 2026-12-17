@@ -12,6 +12,7 @@ Endpoints:
   GET  /api/cdc/logs/{source_id}/capture    — capture phase only
   GET  /api/cdc/logs/{source_id}/routing    — routing phase only
   GET  /api/cdc/logs/{source_id}/apply      — apply phase only
+  GET  /api/cdc/logs/{source_id}/actions    — [START]/[STOP] action entries only
   POST /api/cdc/logs/{source_id}/refresh    — force a log refresh from Flink (no-op, kept for compat)
 """
 from __future__ import annotations
@@ -89,7 +90,12 @@ def _tail_file(source_id: int, limit: int = 1000,
         if not parsed:
             continue
         # Phase filter
-        if phase_filter == "warnings":
+        if phase_filter == "actions":
+            # Only [START] and [STOP] action entries
+            msg = parsed.get("message", "")
+            if not (msg.startswith("[START]") or msg.startswith("[STOP]")):
+                continue
+        elif phase_filter == "warnings":
             if parsed["level"] not in ("WARN", "ERROR"):
                 continue
         elif phase_filter == "errors":
@@ -145,6 +151,13 @@ async def routing_logs(source_id: int, limit: int = Query(1000, le=5000)):
 async def apply_logs(source_id: int, limit: int = Query(1000, le=5000)):
     logs = _tail_file(source_id, limit=limit, phase_filter="apply")
     return {"source_id": source_id, "phase": "apply", "count": len(logs), "logs": logs}
+
+
+@router.get("/{source_id}/actions")
+async def action_logs(source_id: int, limit: int = Query(1000, le=5000)):
+    """Return only [START] and [STOP] action entries for this pipeline."""
+    logs = _tail_file(source_id, limit=limit, phase_filter="actions")
+    return {"source_id": source_id, "phase": "actions", "count": len(logs), "logs": logs}
 
 
 @router.post("/{source_id}/refresh")

@@ -221,6 +221,18 @@ spec:
             - name: cdc-logs-fix
               mountPath: /app/app/routers/logs.py
               subPath: logs.py
+            - name: cdc-jobs-fix
+              mountPath: /app/app/routers/jobs.py
+              subPath: jobs.py
+            - name: cdc-processes-fix
+              mountPath: /app/app/routers/processes.py
+              subPath: processes.py
+            - name: cdc-api-metrics-fix
+              mountPath: /app/app/routers/metrics.py
+              subPath: metrics.py
+            - name: cdc-job-generator-fix
+              mountPath: /app/app/job_generator.py
+              subPath: job_generator.py
             - name: cdc-process-engine-fix
               mountPath: /app/app/process_engine.py
               subPath: process_engine.py
@@ -320,6 +332,18 @@ spec:
         - name: cdc-logs-fix
           configMap:
             name: cdc-logs-fix
+        - name: cdc-jobs-fix
+          configMap:
+            name: cdc-jobs-fix
+        - name: cdc-processes-fix
+          configMap:
+            name: cdc-processes-fix
+        - name: cdc-api-metrics-fix
+          configMap:
+            name: cdc-api-metrics-fix
+        - name: cdc-job-generator-fix
+          configMap:
+            name: cdc-job-generator-fix
         - name: cdc-process-engine-fix
           configMap:
             name: cdc-process-engine-fix

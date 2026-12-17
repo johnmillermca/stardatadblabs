@@ -22,7 +22,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_session
-from app.models import Alert, Metric, Pipeline, PipelineLog
+from app.models import Alert, Metric, Pipeline
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/cdc/metrics", tags=["metrics"])
@@ -73,23 +73,51 @@ async def dashboard_kpis(session: AsyncSession = Depends(get_session)):
         )
     )).scalar_one_or_none() or 0
 
-    # Latest capture log message across all pipelines (for "Source logs" card)
-    latest_log = (await session.execute(
-        select(PipelineLog)
-        .where(PipelineLog.phase == "capture")
-        .order_by(PipelineLog.created_at.desc())
-        .limit(1)
-    )).scalar_one_or_none()
-
+    # Latest capture log — read from OS file for the most recently active pipeline
     source_log_summary = None
-    if latest_log:
-        source_log_summary = {
-            "pipeline_id": latest_log.pipeline_id,
-            "message": latest_log.message[:120],
-            "level": latest_log.level,
-            "phase": latest_log.phase,
-            "created_at": latest_log.created_at.isoformat(),
-        }
+    try:
+        import os as _os
+        from pathlib import Path as _Path
+        from collections import deque as _deque
+        log_dir = _Path(_os.getenv("CDC_LOG_DIR",
+                        _os.path.join(_os.getenv("CDC_STAGING_BASE", "/staging"), "logs")))
+        # Find the most recently modified log file
+        log_files = sorted(log_dir.glob("pipeline-*.log"),
+                           key=lambda p: p.stat().st_mtime, reverse=True)
+        if log_files:
+            latest_file = log_files[0]
+            # Extract pipeline_id from filename
+            pid_str = latest_file.stem.replace("pipeline-", "")
+            with latest_file.open("r", encoding="utf-8", errors="replace") as _f:
+                last_lines = list(_deque(_f, maxlen=5))
+            for line in reversed(last_lines):
+                line = line.rstrip("\n")
+                if not line:
+                    continue
+                try:
+                    ts   = line[:19]
+                    rest = line[20:].lstrip().split(" ", 1)
+                    lvl  = rest[0].strip()
+                    rest2 = rest[1].lstrip() if len(rest) > 1 else ""
+                    phase = ""
+                    msg   = rest2
+                    if rest2.startswith("["):
+                        end = rest2.find("]")
+                        if end != -1:
+                            phase = rest2[1:end]
+                            msg   = rest2[end+1:].lstrip()
+                    source_log_summary = {
+                        "pipeline_id": int(pid_str) if pid_str.isdigit() else 0,
+                        "message":     msg[:120],
+                        "level":       lvl,
+                        "phase":       phase,
+                        "created_at":  ts,
+                    }
+                    break
+                except Exception:
+                    continue
+    except Exception:
+        pass
 
     return {
         "alerts":           int(alert_count),

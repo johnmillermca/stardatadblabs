@@ -37,7 +37,7 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import Connection, Pipeline, PipelineLog, PipelineSetting, PipelineTable, Setting
+from app.models import Connection, Pipeline, PipelineSetting, PipelineTable, Setting
 
 log = logging.getLogger(__name__)
 
@@ -598,13 +598,18 @@ async def _write_log(
     message: str,
     **kwargs,
 ) -> None:
+    """Write a log line to the pipeline OS log file on the PVC."""
+    import os as _os
+    from pathlib import Path as _Path
+    from datetime import datetime as _dt
     try:
-        session.add(PipelineLog(
-            pipeline_id=pipeline_id,
-            phase=phase,
-            level=level,
-            message=message,
-            **kwargs,
-        ))
+        log_dir = _Path(_os.getenv("CDC_LOG_DIR",
+                        _os.path.join(_os.getenv("CDC_STAGING_BASE", "/staging"), "logs")))
+        log_dir.mkdir(parents=True, exist_ok=True)
+        log_path = log_dir / f"pipeline-{pipeline_id}.log"
+        ts = _dt.now().strftime("%Y-%m-%d %H:%M:%S")
+        line = f"{ts} {level.upper():<5} [{phase}] {message}\n"
+        with open(log_path, "a", encoding="utf-8") as _f:
+            _f.write(line)
     except Exception as e:
-        log.warning("Could not write pipeline log: %s", e)
+        log.warning("Could not write pipeline log to file: %s", e)

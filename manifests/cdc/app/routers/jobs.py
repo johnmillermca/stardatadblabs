@@ -36,7 +36,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_session
-from app.models import Connection, Event, Pipeline, PipelineLog, PipelineTable, Run, Savepoint
+from app.models import Connection, Event, Pipeline, PipelineTable, Run, Savepoint
 from app.job_generator import (
     _get_settings,
     _write_log,
