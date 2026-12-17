@@ -427,21 +427,12 @@ table.t tbody tr:hover td{background:#fafbfc;cursor:pointer}
     <div style="display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid var(--line)">
       <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
         <b>Capture logs</b>
-        <div class="pr" id="log-level-pills" style="gap:5px">
-          <span class="pill on" onclick="setLogLevel(this,'','')">All</span>
-          <span class="pill" onclick="setLogLevel(this,'actions','')" style="font-weight:600" title="Shows only START and STOP table actions">Actions</span>
-          <span class="pill" onclick="setLogLevel(this,'capture','')">Capture</span>
-          <span class="pill" onclick="setLogLevel(this,'apply','')">Apply</span>
-          <span class="pill" onclick="setLogLevel(this,'routing','')">Routing</span>
-          <span class="pill" onclick="setLogLevel(this,'warnings','')">Warnings</span>
-          <span class="pill" onclick="setLogLevel(this,'errors','')">Errors</span>
-        </div>
-        <span class="sub" style="font-size:11px" title="Logs are written to /staging/logs/pipeline-{id}.log on the PVC (worker8.local). Last 1000 lines shown. Rotated at 50 MB.">Last 1000 lines · stored on PVC /staging/logs/</span>
+        <span class="sub" style="font-size:11px" title="Raw log file from /staging/logs/pipeline-{id}.log — newest lines at top. Rotated at 50 MB.">Last 500 lines · raw · stored on PVC /staging/logs/</span>
       </div>
       <button class="btn sm" onclick="loadCaptureLogs(_curSrcId)">↻ Refresh</button>
     </div>
-    <div id="src-logs-wrap" style="font-family:var(--mono);font-size:12px;line-height:1.6;max-height:320px;overflow-y:auto;padding:12px 16px;background:#fafbfc">
-      <div class="sub" style="font-family:inherit">Loading…</div>
+    <div id="src-logs-wrap" style="font-family:var(--mono);font-size:12px;line-height:1.5;max-height:360px;overflow-y:auto;padding:0;background:#0f1117">
+      <div class="sub" style="font-family:inherit;padding:12px 16px;color:#8b9ab0">Loading…</div>
     </div>
   </div>
 </div>
@@ -1504,10 +1495,7 @@ function showSourceDetail(srcId){
     renderLagChart(srcId);
     renderCollections();
     _loadCollectionsForSource(srcId);
-    // Reset log filters and load for this source
-    _logPhaseFilter = '';
-    _logLevelFilter = '';
-    document.querySelectorAll('#log-level-pills .pill').forEach(function(p,i){ p.classList.toggle('on', i===0); });
+    // Load raw logs for this source
     loadCaptureLogs(srcId);
     // Load Task Manager status for this source
     loadTMStatus(srcId);
@@ -1669,104 +1657,68 @@ function renderLagChart(srcId){
 }
 
 // ═══════════════════════════════════════════════════════════
-// CAPTURE LOGS
+// CAPTURE LOGS  — raw log file viewer
+// Fetches /api/cdc/logs/{id}/raw (plain text, newest-first)
+// and renders each line with syntax colouring directly in the
+// dark terminal panel.  No filter tabs — the full file is shown
+// so every STOP/START entry is always visible.
 // ═══════════════════════════════════════════════════════════
-var _logPhaseFilter = '';  // 'capture' | 'apply' | '' = all
-var _logLevelFilter = '';  // 'WARN' | 'ERROR' | '' = all
-var _logLines = [];
+
+// shims kept for call-sites inside execTableStop / execTableStart
+var _logPhaseFilter = '';
+var _logLevelFilter = '';
+function setLogLevel(el, phase, level){ loadCaptureLogs(_curSrcId); }
 
 function loadCaptureLogs(srcId){
   if(!srcId) return;
   var wrap = document.getElementById('src-logs-wrap');
   if(!wrap) return;
-  wrap.innerHTML = '<div class="sub" style="font-family:var(--mono)">Loading…</div>';
-  // GET /api/cdc/logs/{id}          → all phases (All tab)
-  // GET /api/cdc/logs/{id}/actions  → [START]/[STOP] entries only
-  // GET /api/cdc/logs/{id}/capture  → capture phase only
-  // GET /api/cdc/logs/{id}/apply    → apply phase only
-  var subpath = _logPhaseFilter ? '/'+_logPhaseFilter : '';
-  apiGet('/logs/'+srcId+subpath, function(resp){
-    _logLines = Array.isArray(resp) ? resp : (resp.logs || []);
-    renderLogs();
-  }, function(){
-    _logLines = [];
-    wrap.innerHTML = '<div class="sub" style="font-family:var(--mono);color:var(--warn)">Could not load logs — check the CDC API is running (cdc-api in the cdc namespace).</div>';
-  });
+  wrap.innerHTML = '<div style="padding:10px 14px;color:#8b9ab0">Loading…</div>';
+  fetch('/api/cdc/logs/'+srcId+'/raw?lines=500')
+    .then(function(r){
+      if(!r.ok) throw new Error('HTTP '+r.status);
+      return r.text();
+    })
+    .then(function(text){
+      _renderRawLog(wrap, text);
+    })
+    .catch(function(err){
+      wrap.innerHTML = '<div style="padding:10px 14px;color:#f08c00">⚠ Could not load log — '+esc(String(err))+'</div>';
+    });
 }
 
-function renderLogs(){
-  var wrap = document.getElementById('src-logs-wrap');
-  if(!wrap) return;
-  var lines = _logLines;
-  // Client-side level filter (WARN/ERROR) applied on top of already-fetched lines
-  if(_logLevelFilter){
-    lines = lines.filter(function(l){ return (l.level||'').toUpperCase() === _logLevelFilter; });
-  }
-  if(!lines.length){
-    var hint = _logPhaseFilter || _logLevelFilter
-      ? ' matching the selected filter'
-      : ' — replication hasn\'t started yet or no activity logged yet';
-    wrap.innerHTML = '<div class="sub" style="font-family:var(--mono)">No log entries'+hint+'.</div>';
+function _renderRawLog(wrap, text){
+  var lines = text.split('\n');
+  if(!lines.length || (lines.length===1 && !lines[0])){
+    wrap.innerHTML = '<div style="padding:10px 14px;color:#8b9ab0">No log entries yet — pipeline has not started.</div>';
     return;
   }
-  wrap.innerHTML = lines.map(function(l){
-    var lvl   = (l.level||'INFO').toUpperCase();
-    var msg   = l.message||l.msg||JSON.stringify(l);
-    var ts    = l.created_at||l.ts||l.timestamp||l.time||'';
-    if(ts && ts.length>19) ts = ts.substring(0,19).replace('T',' ');
-
-    // Detect [START]/[STOP] action entries — highlight distinctively
-    var isStart = msg.indexOf('[START]') === 0;
-    var isStop  = msg.indexOf('[STOP]')  === 0;
-    var isAction = isStart || isStop;
-
-    var rowBg    = isStart ? 'background:#edfbf0;border-left:3px solid var(--ok)' :
-                   isStop  ? 'background:#fff8f0;border-left:3px solid #f08c00' : '';
-    var color    = isAction ? 'var(--ink)' :
-                   lvl==='ERROR'?'var(--err)': lvl==='WARN'?'var(--warn)': lvl==='DEBUG'?'var(--faint)': 'var(--ink)';
-
-    // For [START]/[STOP] entries, split on ' | ' and render each part on its own line
-    var msgHtml;
-    if(isAction){
-      var parts = msg.split(' | ');
-      msgHtml = parts.map(function(p,i){
-        var styled = esc(p);
-        if(i===0){
-          // First part: bold action label
-          styled = '<b>'+styled+'</b>';
-        }
-        return '<div style="padding-left:'+(i===0?'0':'16px')+'">'+styled+'</div>';
-      }).join('');
-    } else {
-      msgHtml = '<span style="white-space:pre-wrap;word-break:break-all">'+esc(msg)+'</span>';
+  var html = lines.map(function(line){
+    if(!line) return '';
+    // colour coding by content
+    var bg = '', color = '#c9d1d9';
+    if(line.indexOf('[START]') !== -1){
+      bg    = 'background:rgba(46,160,67,0.12);border-left:3px solid #3fb950;padding-left:9px;';
+      color = '#3fb950';
+    } else if(line.indexOf('[STOP]') !== -1){
+      bg    = 'background:rgba(240,140,0,0.10);border-left:3px solid #f08c00;padding-left:9px;';
+      color = '#f0a830';
+    } else if(line.indexOf(' ERROR ') !== -1 || line.indexOf('ERROR') === 25){
+      color = '#ff7b72';
+    } else if(line.indexOf(' WARN ') !== -1 || line.indexOf('WARN') === 25){
+      color = '#e3b341';
+    } else if(line.indexOf('[routing]') !== -1){
+      color = '#484f58';
+    } else if(line.indexOf('[capture]') !== -1){
+      color = '#79c0ff';
+    } else if(line.indexOf('[apply]') !== -1){
+      color = '#d2a8ff';
     }
-
-    var phase  = l.phase && !isAction ? '<span style="color:var(--faint);margin-right:8px">['+esc(l.phase)+']</span>' : '';
-    var tsStr  = ts ? '<span style="color:var(--faint);margin-right:10px;flex-shrink:0">'+esc(ts)+'</span>' : '';
-    var lvlStr = '<span style="color:'+color+';font-weight:600;min-width:50px;display:inline-block;margin-right:6px;flex-shrink:0">'+esc(lvl)+'</span>';
-
-    // Extra context (table, rows_applied, flink_job_id)
-    var extra = '';
-    if(l.table_name)     extra += ' <span class="sub">['+esc(l.table_name)+']</span>';
-    if(l.rows_applied!=null) extra += ' <span class="sub">rows:'+l.rows_applied+'</span>';
-    if(l.flink_job_id)   extra += ' <span class="sub">job:'+esc(l.flink_job_id)+'</span>';
-
-    return '<div style="padding:5px 8px;margin:2px 0;border-radius:4px;border-bottom:1px solid var(--line2);'+rowBg+'">'+
-             '<div style="display:flex;align-items:flex-start">'+tsStr+lvlStr+phase+
-             '<div style="flex:1">'+msgHtml+extra+'</div>'+
-           '</div></div>';
+    return '<div style="padding:1px 14px;white-space:pre;'+bg+'"><span style="color:'+color+'">'+esc(line)+'</span></div>';
   }).join('');
-  wrap.scrollTop = wrap.scrollHeight;
-}
-
-function setLogLevel(el, phase, level){
-  // phase is now sent directly to API as ?phase=X (e.g. 'capture', 'routing', 'warnings', 'errors')
-  // level is kept for legacy but no longer needed since warnings/errors are virtual phases
-  _logPhaseFilter = phase || '';
-  _logLevelFilter = level || '';
-  document.querySelectorAll('#log-level-pills .pill').forEach(function(p){ p.classList.remove('on'); });
-  el.classList.add('on');
-  loadCaptureLogs(_curSrcId);
+  wrap.innerHTML = html;
+  // scroll to top — newest lines are first
+  wrap.scrollTop = 0;
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -2418,14 +2370,11 @@ function execTableStart(){
       statusEl.innerHTML += '<div style="color:var(--err);margin-top:6px;font-size:12px">⚠ Flink job start failed — table is registered but not yet streaming. Check Flink logs.</div>';
     }
     // Close modal then refresh table list, process status, and capture logs
-    // Switch to Actions tab so the [START] entry is immediately visible
     setTimeout(function(){
       closeModal('tbl-start-modal');
       _loadCollectionsForSource(_curSrcId);
       loadProcStatus(_curSrcId);
-      var actionsPill = document.querySelector('#log-level-pills .pill:nth-child(2)');
-      if(actionsPill) setLogLevel(actionsPill, 'actions', '');
-      else loadCaptureLogs(_curSrcId);
+      loadCaptureLogs(_curSrcId);
     }, 1200);
   }, function(e){
     statusEl.innerHTML = '<span style="color:var(--err)">⚠ '+(e.message||String(e))+'</span>';
@@ -2477,10 +2426,7 @@ function execTableStop(){
     setTimeout(function(){
       closeModal('tbl-stop-modal');
       _loadCollectionsForSource(_curSrcId);
-      // Switch to Actions tab so the [STOP] entry is immediately visible
-      var actionsPill = document.querySelector('#log-level-pills .pill:nth-child(2)');
-      if(actionsPill) setLogLevel(actionsPill, 'actions', '');
-      else loadCaptureLogs(_curSrcId);
+      loadCaptureLogs(_curSrcId);
     }, 1200);
   }, function(e){
     statusEl.innerHTML = '<span style="color:var(--err)">⚠ '+(e.message||String(e))+'</span>';

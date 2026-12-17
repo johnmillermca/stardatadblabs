@@ -9,6 +9,7 @@ Each line format:
 
 Endpoints:
   GET  /api/cdc/logs/{source_id}            — tail last 1000 lines (all phases)
+  GET  /api/cdc/logs/{source_id}/raw        — raw plain-text tail of the log file (newest-first)
   GET  /api/cdc/logs/{source_id}/capture    — capture phase only
   GET  /api/cdc/logs/{source_id}/routing    — routing phase only
   GET  /api/cdc/logs/{source_id}/apply      — apply phase only
@@ -24,6 +25,7 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, Query
+from fastapi.responses import PlainTextResponse
 
 router = APIRouter(prefix="/api/cdc/logs", tags=["logs"])
 
@@ -158,6 +160,26 @@ async def action_logs(source_id: int, limit: int = Query(1000, le=5000)):
     """Return only [START] and [STOP] action entries for this pipeline."""
     logs = _tail_file(source_id, limit=limit, phase_filter="actions")
     return {"source_id": source_id, "phase": "actions", "source": "file", "count": len(logs), "logs": logs}
+
+
+@router.get("/{source_id}/raw", response_class=PlainTextResponse)
+async def raw_logs(source_id: int, lines: int = Query(500, le=2000)):
+    """
+    Return the last N lines of the pipeline log file as plain text, newest-first.
+    No parsing, no filtering — exactly what is on disk.
+    """
+    path = _log_path(source_id)
+    if not path.exists():
+        return PlainTextResponse(
+            f"No log file found at {path}\n"
+            f"Logs are written here when the pipeline first starts.",
+            media_type="text/plain; charset=utf-8",
+        )
+    with path.open("r", encoding="utf-8", errors="replace") as f:
+        raw = list(deque(f, maxlen=lines))
+    # Reverse so newest lines are at the top
+    raw.reverse()
+    return PlainTextResponse("".join(raw), media_type="text/plain; charset=utf-8")
 
 
 @router.post("/{source_id}/refresh")
