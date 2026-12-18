@@ -73,15 +73,18 @@ DORIS_PASSWORD  = os.getenv("CDC_DORIS_PASSWORD",  "")
 
 # ─── Default settings ────────────────────────────────────────────────────────
 _DEFAULTS: dict[str, str] = {
-    "parallelism":             "2",
+    "parallelism":             "4",    # matches SETTING_REGISTRY default
     "snapshot_chunk_mb":       "64",
     "snapshot_fetch_size":     "1024",
     "poll_max_batch_size":     "2048",
     "heartbeat_s":             "30",
     "checkpoint_interval_s":   "30",
     "sink_flush_interval_ms":  "5000",
+    "sink_flush_max_rows":     "10000",
+    "sink_flush_max_bytes":    "10485760",
     "sink_max_retries":        "3",
     "log_mining_strategy":     "online_catalog",
+    "max_restart_backoff_s":   "600",
 }
 
 
@@ -719,10 +722,58 @@ def _map_to_doris_type(src_type: str, source_type: str) -> str:
 # Process submission — called by the router
 # ─────────────────────────────────────────────────────────────────────────────
 
+async def _flink_free_slots() -> int:
+    """Return total free TM slots from the live Flink cluster."""
+    try:
+        data = await _flink_get("/taskmanagers")
+        return sum(tm.get("freeSlots", 0) for tm in data.get("taskmanagers", []))
+    except Exception:
+        return 0
+
+
 async def start_capture_process(session: AsyncSession, pipeline: Pipeline,
                                  conn: Connection, tables: list[PipelineTable]) -> str:
+    """Build and submit the CDC→Doris Flink SQL job.
+
+    Parallelism is derived from the per-table TM assignment set by the user:
+        requested = sum(t.tm_replicas * t.tm_slots for t in tables)
+    If the user has not set tm_replicas/tm_slots (both default to 1), this
+    falls back to the pipeline-level 'parallelism' setting.
+    The result is clamped to the number of free Flink TM slots so the job
+    never queues waiting for capacity.
+
+    Applies equally to MongoDB, Oracle, and PostgreSQL pipelines.
+    """
     s     = await _get_settings(session, pipeline.id)
     stype = pipeline.source_type.lower()
+
+    # Derive parallelism from per-table TM assignment (user-set via PATCH
+    # /collections/{id}/tm-assignment).  Falls back to pipeline setting when
+    # every table is at the default tm_replicas=1, tm_slots=1.
+    tm_par = sum((t.tm_replicas or 1) * (t.tm_slots or 1) for t in tables)
+    # pipeline-level setting is the floor when tm_par == len(tables) (all defaults)
+    setting_par = int(s.get("parallelism", "4"))
+    requested_par = max(tm_par, setting_par) if tm_par == len(tables) else tm_par
+
+    # Clamp to live free TM slots (applies to all connector types)
+    free_slots = await _flink_free_slots()
+    if free_slots > 0:
+        effective_par = max(1, min(requested_par, free_slots))
+    else:
+        effective_par = requested_par   # Flink unreachable — use as-is
+
+    log_parts = [
+        f"tm_par={tm_par}",
+        f"setting_par={setting_par}",
+        f"free_slots={free_slots}",
+        f"effective={effective_par}",
+    ]
+    if effective_par != requested_par:
+        await _write_log(session, pipeline.id, "capture", "INFO",
+                         f"Parallelism clamped {requested_par}→{effective_par} "
+                         f"(free TM slots: {free_slots})")
+    # Inject effective parallelism so _job_header uses it for all connector types
+    s = {**s, "parallelism": str(effective_par)}
 
     if stype == "oracle":
         sql = build_oracle_capture_sql(pipeline, conn, tables, s)
@@ -733,7 +784,8 @@ async def start_capture_process(session: AsyncSession, pipeline: Pipeline,
 
     await _write_log(session, pipeline.id, "capture", "INFO",
                      f"Submitting CDC→Doris job: {stype} → Doris direct "
-                     f"({len(tables)} tables, checkpoints in Flink)")
+                     f"({len(tables)} tables, parallelism={effective_par} "
+                     f"[{', '.join(log_parts)}], checkpoints in Flink)")
     await session.commit()
 
     job_id = await _submit_sql_via_gateway(sql, f"capture-{stype}-{pipeline.id}")

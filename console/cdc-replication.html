@@ -482,6 +482,35 @@ table.t tbody tr:hover td{background:#fafbfc;cursor:pointer}
       </div>
     </div>
   </div>
+
+  <!-- ── Task Manager assignment ───────────────────────────────────── -->
+  <div class="card" style="margin-bottom:16px;padding:14px 16px" id="tm-assign-card">
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px">
+      <div>
+        <b>Task Manager assignment</b>
+        <span class="sub" style="margin-left:8px;font-size:12px">Controls parallelism for initial load and streaming (MongoDB · Oracle · PostgreSQL)</span>
+      </div>
+      <span class="chip" id="tm-effective-chip" style="background:#f0f4ff;color:#3b5bdb;border:1px solid #c5d0fa">—</span>
+    </div>
+    <div style="display:flex;gap:20px;align-items:flex-end;flex-wrap:wrap">
+      <div>
+        <label class="sub" style="font-size:11px;display:block;margin-bottom:3px">TM replicas <span class="sub">(number of TM pods)</span></label>
+        <input type="number" class="inp" id="tm-replicas-inp" min="1" max="12" style="width:90px" value="1">
+      </div>
+      <div>
+        <label class="sub" style="font-size:11px;display:block;margin-bottom:3px">Slots per TM <span class="sub">(reader threads per pod)</span></label>
+        <input type="number" class="inp" id="tm-slots-inp" min="1" max="12" style="width:90px" value="1">
+      </div>
+      <div style="padding-bottom:1px">
+        <span class="sub" style="font-size:11px;display:block;margin-bottom:3px">= effective parallelism</span>
+        <span style="font-size:22px;font-weight:700;line-height:1" id="tm-par-preview">1</span>
+        <span class="sub" style="font-size:11px;margin-left:4px">(clamped to free TM slots at start)</span>
+      </div>
+      <button class="btn p" onclick="saveTmAssignment()" style="margin-bottom:1px">Save &amp; apply on next restart</button>
+    </div>
+    <div id="tm-assign-note" class="sub" style="margin-top:8px;font-size:11px"></div>
+  </div>
+
   <div style="display:grid;grid-template-columns:1.05fr 1fr;gap:18px">
     <div class="card"><div style="padding:12px 16px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between"><div><b>Fields</b> <span class="sub" id="fields-sub"></span></div><div style="display:flex;gap:6px"><button class="btn sm" onclick="refreshTableMeta()">↻ Refresh metadata</button></div></div><div style="overflow-x:auto"><table class="t"><thead><tr><th>Field / column</th><th>Type · in %</th><th>Landing in Doris</th><th>Action</th></tr></thead><tbody id="fields-tbody"></tbody></table></div></div>
     <div style="display:grid;gap:18px">
@@ -1412,6 +1441,12 @@ function apiPost(path, body, cb, fail){
 }
 function apiPut(path, body, cb, fail){
   fetch('/api/cdc' + path, {method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)})
+    .then(function(r){ return r.ok ? r.json() : r.json().then(function(e){ throw new Error(e.detail||'Error '+r.status); }); })
+    .then(cb)
+    .catch(function(e){ if(fail) fail(e); else toast('⚠ '+e.message); });
+}
+function apiPatch(path, body, cb, fail){
+  fetch('/api/cdc' + path, {method:'PATCH', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)})
     .then(function(r){ return r.ok ? r.json() : r.json().then(function(e){ throw new Error(e.detail||'Error '+r.status); }); })
     .then(cb)
     .catch(function(e){ if(fail) fail(e); else toast('⚠ '+e.message); });
@@ -2381,11 +2416,61 @@ function showCollDetail(colId){
     if(hi) hi.value = c.history_on ? 'true' : 'false';
     var dt = document.getElementById('coll-doris-table');
     if(dt) dt.value = (c.doris_db||'')+'.'+(c.doris_table||c.collection_name||'');
+    // Populate TM assignment card from API data
+    _loadTmAssignment(c);
     // Load fields from /api/cdc/collections/{id}/fields
     apiGet('/collections/'+colId+'/fields', function(fields){
       renderFieldsFromApi(fields, colId);
     }, function(){ renderFieldsFromApi([], colId); });
   }, function(){ toast('Could not load collection details'); });
+}
+
+// ── TM assignment helpers ────────────────────────────────────────
+function _loadTmAssignment(c){
+  var rep = c.tm_replicas || 1;
+  var slt = c.tm_slots    || 1;
+  var ri = document.getElementById('tm-replicas-inp');
+  var si = document.getElementById('tm-slots-inp');
+  var pp = document.getElementById('tm-par-preview');
+  var ch = document.getElementById('tm-effective-chip');
+  var nt = document.getElementById('tm-assign-note');
+  if(ri) ri.value = rep;
+  if(si) si.value = slt;
+  if(pp) pp.textContent = rep * slt;
+  if(ch) ch.textContent = 'parallelism = ' + (rep * slt);
+  if(nt) nt.textContent = '';
+  // Live preview on input
+  ['tm-replicas-inp','tm-slots-inp'].forEach(function(id){
+    var el = document.getElementById(id);
+    if(el) el.oninput = function(){
+      var r = parseInt(document.getElementById('tm-replicas-inp').value)||1;
+      var s = parseInt(document.getElementById('tm-slots-inp').value)||1;
+      if(pp) pp.textContent = r * s;
+      if(ch) ch.textContent = 'parallelism = ' + (r * s);
+    };
+  });
+}
+
+function saveTmAssignment(){
+  if(!_curCollName){ toast('⚠ No collection open'); return; }
+  var rep = parseInt(document.getElementById('tm-replicas-inp').value)||1;
+  var slt = parseInt(document.getElementById('tm-slots-inp').value)||1;
+  if(rep < 1 || slt < 1){ toast('⚠ Values must be ≥ 1'); return; }
+  var nt = document.getElementById('tm-assign-note');
+  if(nt) nt.textContent = 'Saving…';
+  apiPatch('/collections/'+_curCollName+'/tm-assignment',
+    {tm_replicas: rep, tm_slots: slt},
+    function(r){
+      var ep = r.effective_parallelism || (rep * slt);
+      var ch = document.getElementById('tm-effective-chip');
+      var pp = document.getElementById('tm-par-preview');
+      if(ch) ch.textContent = 'parallelism = ' + ep;
+      if(pp) pp.textContent = ep;
+      if(nt) nt.textContent = r.note || ('Saved — effective parallelism = ' + ep + ' on next restart');
+      toast('TM assignment saved — parallelism = ' + ep + ' on next restart ✓');
+    },
+    function(e){ if(nt) nt.textContent = '⚠ '+(e.message||e); toast('⚠ '+(e.message||e)); }
+  );
 }
 
 function renderFieldsFromApi(fields, colId){
@@ -5207,18 +5292,18 @@ var _PT_SUGGESTIONS = {
     {key:'table.create.properties.light_schema_change',val:'true',  note:'Instant ADD/DROP COLUMN'}
   ],
   mongodb: [
-    {key:'connection.options',                         val:'readPreference=secondaryPreferred', note:'Read from secondaries'},
-    {key:'connection.options',                         val:'maxPoolSize=50',       note:'Driver connection pool'},
-    {key:'connection.options',                         val:'connectTimeoutMS=30000',note:'Connect timeout'},
-    {key:'connection.options',                         val:'authSource=admin',     note:'Auth database'},
-    {key:'connection.options',                         val:'replicaSet=rs0',       note:'Replica set name'},
-    {key:'sink.properties.format',                     val:'json',  note:'Stream Load format'},
-    {key:'sink.properties.load_to_single_tablet',      val:'true',  note:'Less compaction'},
-    {key:'table.create.properties.replication_num',    val:'3',     note:'Doris tablet replicas'},
-    {key:'table.create.properties.enable_unique_key_merge_on_write', val:'true', note:'Faster reads'},
-    {key:'table.create.properties.light_schema_change',val:'true',  note:'Instant ADD/DROP COLUMN'},
-    {key:'table.create.auto-partition.properties.default-partition-unit', val:'DAY',  note:'Auto-partition by day'},
-    {key:'table.create.auto-partition.properties.default-partition-key',  val:'updated_at', note:'Partition column'}
+    {key:'connection.options.readPreference',                                        val:'secondaryPreferred',  note:'Read from secondaries'},
+    {key:'connection.options.maxPoolSize',                                           val:'50',                  note:'Driver connection pool'},
+    {key:'connection.options.connectTimeoutMS',                                      val:'30000',               note:'Connect timeout'},
+    {key:'connection.options.authSource',                                            val:'admin',               note:'Auth database'},
+    {key:'connection.options.replicaSet',                                            val:'rs0',                 note:'Replica set name'},
+    {key:'sink.properties.format',                                                   val:'json',                note:'Stream Load format'},
+    {key:'sink.properties.load_to_single_tablet',                                    val:'true',                note:'Less compaction'},
+    {key:'table.create.properties.replication_num',                                  val:'3',                   note:'Doris tablet replicas'},
+    {key:'table.create.properties.enable_unique_key_merge_on_write',                 val:'true',                note:'Faster reads'},
+    {key:'table.create.properties.light_schema_change',                              val:'true',                note:'Instant ADD/DROP COLUMN'},
+    {key:'table.create.auto-partition.properties.default-partition-unit',            val:'DAY',                 note:'Auto-partition by day'},
+    {key:'table.create.auto-partition.properties.default-partition-key',             val:'updated_at',          note:'Partition column'}
   ]
 };
 
@@ -5247,10 +5332,19 @@ function _buildPassthroughPanel(){
 function _renderPassthroughPanel(stype, srcName){
   var suggestions = _PT_SUGGESTIONS[stype] || _PT_SUGGESTIONS['mongodb'];
 
-  // Build suggestion chips
+  // Build suggestion chips — show key suffix after last dot to keep chips readable
   var chips = suggestions.map(function(s, i){
-    return '<span class="pill" style="cursor:pointer;font-size:11.5px" title="'+esc(s.note)+'" '+
-      'onclick="_ptAddSuggestion(\''+esc(s.key)+'\',\''+esc(s.val)+'\')">'+'+ '+esc(s.key.length>35?s.key.slice(-28)+'…':s.key)+' = '+esc(s.val)+'</span>';
+    var label = s.key;
+    var dotIdx = s.key.lastIndexOf('.');
+    if(dotIdx > 0) label = s.key.slice(0, dotIdx+1) + s.key.slice(dotIdx+1);
+    // Shorten very long prefixes: keep up to 20 chars of prefix + last segment
+    var parts = s.key.split('.');
+    var lastPart = parts[parts.length-1];
+    var prefix   = parts.slice(0,-1).join('.');
+    var chipText = prefix.length > 22 ? prefix.slice(0,10)+'…'+prefix.slice(-8) : prefix;
+    chipText = (chipText ? chipText+'.' : '') + lastPart;
+    return '<span class="pill" style="cursor:pointer;font-size:11.5px" title="'+esc(s.key)+' = '+esc(s.val)+'\n'+esc(s.note)+'" '+
+      'onclick="_ptAddSuggestion(\''+esc(s.key)+'\',\''+esc(s.val)+'\')">'+'+ '+esc(chipText)+' = '+esc(s.val)+'</span>';
   }).join('');
 
   // Build existing rows table
@@ -5290,10 +5384,9 @@ function _renderPassthroughPanel(stype, srcName){
         '<button class="btn sm" onclick="_reloadPassthrough()">↻ Refresh</button>'+
       '</div>'+
 
-      '<div style="padding:10px 16px;background:#fff4e5;border-bottom:1px solid var(--line2);font-size:12px;color:#7c3a00">'+
-        '<b>⚠ API limitation:</b> The CDC API currently only accepts the 21 named setting keys shown in the Snapshot / Streaming / Doris / Job sections. '+
-        'Arbitrary pass-through keys (debezium.*, sink.properties.*, table.create.*) are not yet supported — they return "Unknown setting key". '+
-        'Use the structured sections to change all currently supported parameters.'+
+      '<div style="padding:10px 16px;background:#edf7ed;border-bottom:1px solid var(--line2);font-size:12px;color:#1a4731">'+
+        '<b>✓ Pass-through supported:</b> Keys with prefixes <code>debezium.*</code>, <code>connection.options.*</code>, <code>sink.properties.*</code>, and <code>table.create.*</code> '+
+        'are saved permanently and injected into the Flink job SQL on next restart. Each key is stored independently and can be removed individually.'+
       '</div>'+
 
       '<div style="padding:12px 16px;border-bottom:1px solid var(--line2)">'+
@@ -5339,8 +5432,8 @@ function _ptRowHtml(row, idx){
 }
 
 function _ptAddSuggestion(key, val){
-  // Check if already exists
-  var exists = _settPassthrough.some(function(r){ return r.key===key && r.value===val; });
+  // Check if this key already exists (each connection.options.* key is unique)
+  var exists = _settPassthrough.some(function(r){ return r.key===key; });
   if(exists){ toast('Already added: '+key); return; }
   _ptSave(key, val, function(){
     _settPassthrough.push({key:key, value:val});
@@ -5392,7 +5485,8 @@ function _ptDeleteRow(idx){
 
 function _ptSave(key, val, cb){
   if(!_curSrcId){ toast('⚠ Open a source first'); return; }
-  apiPut('/settings/'+_curSrcId+'/'+key, {value: String(val)}, cb,
+  // Use encodeURIComponent so dots and special chars in the key survive the path
+  apiPut('/settings/'+_curSrcId+'/'+encodeURIComponent(key), {value: String(val)}, cb,
     function(e){ toast('⚠ Save failed: '+(e.message||e)); });
 }
 

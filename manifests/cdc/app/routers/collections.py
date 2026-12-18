@@ -80,18 +80,22 @@ async def list_collections(
             .limit(1)
         )).scalar_one_or_none()
         result.append({
-            "id":              r.id,
-            "source_database": r.source_database,
-            "collection_name": r.collection_name,
-            "doris_db":        r.doris_db,
-            "doris_table":     r.doris_table,
-            "write_mode":      r.write_mode,
-            "delete_mode":     r.delete_mode,
-            "history_on":      r.history_on,
-            "paused":          r.paused,
-            "status":          r.status,
-            "lag_ms":          metric.lag_ms if metric else None,
-            "changes_per_sec": metric.changes_per_sec if metric else None,
+            "id":                   r.id,
+            "source_database":      r.source_database,
+            "collection_name":      r.collection_name,
+            "doris_db":             r.doris_db,
+            "doris_table":          r.doris_table,
+            "write_mode":           r.write_mode,
+            "delete_mode":          r.delete_mode,
+            "history_on":           r.history_on,
+            "paused":               r.paused,
+            "status":               r.status,
+            "lag_ms":               metric.lag_ms if metric else None,
+            "changes_per_sec":      metric.changes_per_sec if metric else None,
+            # TM assignment — user-settable per table
+            "tm_replicas":          r.tm_replicas,
+            "tm_slots":             r.tm_slots,
+            "snapshot_parallelism": r.snapshot_parallelism,
         })
     return result
 
@@ -117,18 +121,22 @@ async def get_collection(col_id: int, session: AsyncSession = Depends(get_sessio
     if not tbl:
         raise HTTPException(404, "Collection not found")
     return {
-        "id":              tbl.id,
-        "pipeline_id":     tbl.pipeline_id,
-        "source_database": tbl.source_database,
-        "collection_name": tbl.collection_name,
-        "doris_db":        tbl.doris_db,
-        "doris_table":     tbl.doris_table,
-        "write_mode":      tbl.write_mode,
-        "delete_mode":     tbl.delete_mode,
-        "history_on":      tbl.history_on,
-        "history_days":    tbl.history_days,
-        "paused":          tbl.paused,
-        "status":          tbl.status,
+        "id":                   tbl.id,
+        "pipeline_id":          tbl.pipeline_id,
+        "source_database":      tbl.source_database,
+        "collection_name":      tbl.collection_name,
+        "doris_db":             tbl.doris_db,
+        "doris_table":          tbl.doris_table,
+        "write_mode":           tbl.write_mode,
+        "delete_mode":          tbl.delete_mode,
+        "history_on":           tbl.history_on,
+        "history_days":         tbl.history_days,
+        "paused":               tbl.paused,
+        "status":               tbl.status,
+        # TM assignment — user-settable per table
+        "tm_replicas":          tbl.tm_replicas,
+        "tm_slots":             tbl.tm_slots,
+        "snapshot_parallelism": tbl.snapshot_parallelism,
     }
 
 
@@ -145,6 +153,62 @@ async def update_collection(
         setattr(tbl, k, v)
     await session.commit()
     return {"id": tbl.id}
+
+
+
+class TmAssignmentIn(BaseModel):
+    """User-controlled Task Manager assignment for one table.
+    effective_parallelism = tm_replicas × tm_slots.
+    Both values are clamped to cluster free-slot capacity at job-start time.
+    """
+    tm_replicas:          int = 1   # number of TM pods to use
+    tm_slots:             int = 1   # reader slots per TM pod
+    snapshot_parallelism: Optional[int] = None   # override for snapshot phase only
+
+
+@router.patch("/{col_id}/tm-assignment")
+async def set_tm_assignment(
+    col_id: int,
+    body: TmAssignmentIn,
+    session: AsyncSession = Depends(get_session),
+):
+    """Set Task Manager assignment for a table.
+
+    Persists tm_replicas, tm_slots, and optional snapshot_parallelism.
+    effective_parallelism = tm_replicas × tm_slots (clamped to free TM slots
+    at job-start time by start_capture_process).
+
+    Takes effect on next savepoint restart or capture start.
+    """
+    tbl = await session.get(PipelineTable, col_id)
+    if not tbl:
+        raise HTTPException(404, "Collection not found")
+    if body.tm_replicas < 1:
+        raise HTTPException(422, "tm_replicas must be >= 1")
+    if body.tm_slots < 1:
+        raise HTTPException(422, "tm_slots must be >= 1")
+
+    tbl.tm_replicas          = body.tm_replicas
+    tbl.tm_slots             = body.tm_slots
+    if body.snapshot_parallelism is not None:
+        tbl.snapshot_parallelism = body.snapshot_parallelism
+    await session.commit()
+
+    return {
+        "ok":                   True,
+        "id":                   tbl.id,
+        "collection_name":      tbl.collection_name,
+        "tm_replicas":          tbl.tm_replicas,
+        "tm_slots":             tbl.tm_slots,
+        "snapshot_parallelism": tbl.snapshot_parallelism,
+        "effective_parallelism": tbl.tm_replicas * tbl.tm_slots,
+        "note": (
+            f"effective_parallelism={tbl.tm_replicas * tbl.tm_slots} "
+            f"(clamped to free TM slots at job-start). "
+            f"Takes effect on next capture start or savepoint restart."
+        ),
+    }
+
 
 
 @router.get("/{col_id}/fields")
