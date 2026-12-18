@@ -22,10 +22,11 @@ from __future__ import annotations
 
 import os
 from collections import deque
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
+import httpx
 from fastapi import APIRouter, Query
 from fastapi.responses import PlainTextResponse
 
@@ -207,3 +208,194 @@ async def refresh_logs(source_id: int):
     """Kept for API compatibility — logs now come from OS file, no DB refresh needed."""
     return {"ok": True, "source": "file",
             "message": "Logs are written directly to /staging/logs/pipeline-{id}.log"}
+
+
+# ─── GET /{source_id}/progress — live structured progress from Flink REST ─────
+#
+# Hits Flink REST directly (no DB) and returns a rich JSON snapshot:
+#   - replication phase (initial_load / incremental)
+#   - rows read by source, rows loaded to Doris
+#   - bytes loaded, flush count
+#   - oplog lag, change rate
+#   - last checkpoint id/age/duration
+#   - job uptime, state
+#   - Doris flush error count
+#
+# Used by the UI progress card which auto-refreshes every 10 s.
+# ─────────────────────────────────────────────────────────────────────────────
+
+FLINK_REST = os.getenv("CDC_FLINK_REST_URL", "http://cdc-flink-rest.cdc.svc.cluster.local:8081")
+
+
+def _agg_metrics(raw: list, suffix: str) -> float:
+    """
+    Aggregate metric values whose ID ends with `.{suffix}` or `.{anything}_{suffix}`.
+    The Doris connector prefixes metrics with the table name, e.g.:
+      "ods_mongo_cache_testing_products_totalFlushLoadedRows"
+    so we match both `.totalFlushLoadedRows` and `_totalFlushLoadedRows`.
+    """
+    total = 0.0
+    for m in raw:
+        mid = m.get("id", "")
+        if mid.endswith(f".{suffix}") or mid.endswith(f"_{suffix}") or mid == suffix:
+            try:
+                v = float(m.get("value") or 0)
+                if v > 0:
+                    total += v
+            except Exception:
+                pass
+    return total
+
+
+def _last_str(raw: list, suffix: str) -> str:
+    for m in reversed(raw):
+        if m.get("id", "").endswith(f".{suffix}"):
+            val = m.get("value") or ""
+            if val and val not in ("null", ""):
+                return val
+    return ""
+
+
+@router.get("/{source_id}/progress")
+async def live_progress(source_id: int, flink_job_id: Optional[str] = Query(None)):
+    """
+    Live replication progress for one pipeline — hits Flink REST directly.
+
+    Pass ?flink_job_id=<jid> (the pipeline's current flink_job_id from the
+    source detail API).  Returns rows, bytes, phase, lag, checkpoint, uptime.
+    If no job ID is supplied the endpoint returns an empty skeleton so the UI
+    can still render.
+    """
+    if not flink_job_id or flink_job_id in ("pending", "unreachable", "unknown", "error", ""):
+        return {"source_id": source_id, "available": False, "reason": "no active job"}
+
+    # Strip compound job_id format "capture:JID,apply:JID" — take the capture job
+    jid = flink_job_id.split(",")[0]
+    if ":" in jid:
+        jid = jid.split(":")[1]
+
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+
+            # ── Job overview ────────────────────────────────────────────
+            jr = await client.get(f"{FLINK_REST}/jobs/{jid}")
+            if jr.status_code != 200:
+                return {"source_id": source_id, "available": False, "reason": f"job not found: {jr.status_code}"}
+            job = jr.json()
+            state   = job.get("state", "UNKNOWN")
+            start_ms = job.get("start-time", 0)
+            uptime_s = int((datetime.now(timezone.utc).timestamp() * 1000 - start_ms) / 1000) if start_ms else 0
+            verts = job.get("vertices", [])
+
+            # ── Vertex metrics (all fused into one vertex for CDC jobs) ─
+            src_rows = sink_rows = sink_bytes = sink_flushes = sink_errors = 0.0
+            lag_ms_val = None
+            rate_val = 0.0
+            idle_ms = 0.0
+
+            for v in verts:
+                vid = v["id"]
+
+                # Step 1: list all metric IDs for this vertex (no ?get=)
+                # Flink embeds operator names in metric IDs, e.g.:
+                #   "0.Source__src_mongo[620].numRecordsOut"
+                # Querying with short suffix "0.numRecordsOut" returns value=0.
+                # We must use the exact full IDs.
+                meta_r = await client.get(f"{FLINK_REST}/jobs/{jid}/vertices/{vid}/metrics")
+                all_ids = [m["id"] for m in (meta_r.json() if meta_r.status_code == 200 else [])]
+
+                # Step 2: filter to the suffixes we care about
+                wanted_sfxs = [
+                    "numRecordsOut", "numRecordsOutPerSecond",
+                    "currentEmitEventTimeLag", "sourceIdleTime",
+                    "numRecordsSend", "numBytesSend",
+                    "totalFlushLoadedRows", "totalFlushSucceededNumber",
+                    "totalFlushLoadBytes", "totalFlushFailedNumber",
+                    "numRecordsSendErrors",
+                    "successfulCommittables", "pendingCommittables",
+                ]
+                wanted = [i for i in all_ids if any(
+                    i.endswith(f".{s}") or i.endswith(f"_{s}") for s in wanted_sfxs)]
+                if not wanted:
+                    continue
+
+                # Step 3: fetch values in chunks of 20 IDs to stay within URL limits.
+                # Flink operator names are long; a single query with 60+ IDs exceeds
+                # the 4096-byte URL limit and returns 404.
+                raw: list = []
+                chunk_size = 20
+                for chunk_start in range(0, len(wanted), chunk_size):
+                    chunk = wanted[chunk_start:chunk_start + chunk_size]
+                    mr = await client.get(
+                        f"{FLINK_REST}/jobs/{jid}/vertices/{vid}/metrics?get={','.join(chunk)}"
+                    )
+                    if mr.status_code == 200:
+                        raw.extend(mr.json())
+
+                src_rows      += _agg_metrics(raw, "numRecordsOut")
+                rate_v         = _agg_metrics(raw, "numRecordsOutPerSecond")
+                if rate_v > 0:
+                    rate_val = rate_v
+                idle_ms        = _agg_metrics(raw, "sourceIdleTime")
+                raw_lag        = _agg_metrics(raw, "currentEmitEventTimeLag")
+                if raw_lag > 0:
+                    lag_ms_val = int(raw_lag)
+
+                sink_rows     += _agg_metrics(raw, "totalFlushLoadedRows") or _agg_metrics(raw, "numRecordsSend")
+                sink_bytes    += _agg_metrics(raw, "totalFlushLoadBytes")  or _agg_metrics(raw, "numBytesSend")
+                sink_flushes  += _agg_metrics(raw, "totalFlushSucceededNumber")
+                sink_errors   += _agg_metrics(raw, "totalFlushFailedNumber") + _agg_metrics(raw, "numRecordsSendErrors")
+
+            # ── Determine phase ─────────────────────────────────────────
+            is_streaming = lag_ms_val is not None and lag_ms_val >= 0
+            is_idle      = idle_ms > 10_000
+            phase = "incremental" if (is_streaming or is_idle) else "initial_load"
+
+            # ── Checkpoint info ─────────────────────────────────────────
+            ckpt = {}
+            cr = await client.get(f"{FLINK_REST}/jobs/{jid}/checkpoints")
+            if cr.status_code == 200:
+                cd = cr.json()
+                counts = cd.get("counts", {})
+                latest = cd.get("latest", {}).get("completed", {})
+                ckpt_age_s = None
+                if latest and latest.get("trigger_timestamp"):
+                    ckpt_age_s = int(
+                        (datetime.now(timezone.utc).timestamp() * 1000
+                         - latest["trigger_timestamp"]) / 1000
+                    )
+                ckpt = {
+                    "id":           latest.get("id"),
+                    "age_s":        ckpt_age_s,
+                    "duration_ms":  latest.get("end_to_end_duration"),
+                    "size_bytes":   latest.get("state_size"),
+                    "total":        counts.get("total", 0),
+                    "failed":       counts.get("failed", 0),
+                    "completed":    counts.get("completed", 0),
+                }
+
+        return {
+            "source_id":    source_id,
+            "available":    True,
+            "job_id":       jid,
+            "state":        state,
+            "uptime_s":     uptime_s,
+            "phase":        phase,
+            "source": {
+                "rows_read":    int(src_rows),
+                "rate_per_sec": round(rate_val, 2),
+                "idle_ms":      int(idle_ms),
+            },
+            "sink": {
+                "rows_to_doris": int(sink_rows),
+                "bytes_loaded":  int(sink_bytes),
+                "mb_loaded":     round(sink_bytes / 1024 / 1024, 2),
+                "flush_ok":      int(sink_flushes),
+                "flush_errors":  int(sink_errors),
+            },
+            "lag_ms":       lag_ms_val,
+            "checkpoint":   ckpt,
+        }
+
+    except Exception as e:
+        return {"source_id": source_id, "available": False, "reason": str(e)}

@@ -273,106 +273,204 @@ async def collect_metrics() -> None:
                 redo_log_name = None
                 redo_log_scn_low = None
                 redo_log_scn_high = None
+                # Rich vertex metrics (aggregated across all subtasks)
+                src_rows_out_total   = 0
+                sink_rows_sent_total = 0
+                sink_rows_doris_total = 0
+                sink_flushes_ok      = 0
+                sink_load_bytes      = 0
+                source_idle_ms       = 0
 
                 try:
-                    vertices = await _flink_get(f"/jobs/{monitor_job_id}/vertices")
-                    for v in vertices.get("vertices", []):
-                        vname = v.get("name", "").lower()
-                        if "source" in vname:
-                            metrics = await _flink_get(
-                                f"/jobs/{monitor_job_id}/vertices/{v['id']}/metrics"
-                                "?get=currentEmitEventTimeLag,numRecordsOutPerSecond,"
-                                "numRecordsOut,"
-                                "debezium.current_scn,debezium.min_scn,debezium.redo_log_name,"
-                                "debezium.log_mining_session_count"
+                    # Vertices are embedded in the job overview response — the separate
+                    # /jobs/{jid}/vertices endpoint does not exist on this Flink cluster
+                    # (returns 404). Use the already-fetched overview directly.
+                    for v in overview.get("vertices", []):
+                        vid = v["id"]
+
+                        # ── Helper: aggregate values from a fetched metrics list ──
+                        def _agg(raw: list, suffix: str) -> float:
+                            # Also matches ".{table}_{suffix}" — Doris connector
+                            # prefixes metric names with the target table name, e.g.:
+                            # "ods_mongo_cache_testing_products_totalFlushLoadedRows"
+                            total = 0.0
+                            for m in raw:
+                                mid = m.get("id", "")
+                                if (mid.endswith(f".{suffix}") or
+                                        mid.endswith(f"_{suffix}") or
+                                        mid == suffix):
+                                    try:
+                                        val = float(m.get("value") or 0)
+                                        if val > 0:
+                                            total += val
+                                    except Exception:
+                                        pass
+                            return total
+
+                        def _last(raw: list, suffix: str) -> str:
+                            """Return last non-empty string value matching suffix."""
+                            for m in reversed(raw):
+                                if m.get("id", "").endswith(f".{suffix}"):
+                                    val = m.get("value") or ""
+                                    if val and val not in ("null", ""):
+                                        return val
+                            return ""
+
+                        # ── Step 1: list ALL metric IDs for this vertex ───────────
+                        # Flink embeds operator names in metric IDs, e.g.:
+                        #   "0.Source__src_mongo_cache_testing_products[620].numRecordsOut"
+                        # Sending ?get=0.numRecordsOut returns value=0 (wrong ID).
+                        # We must discover the full IDs first, then request exact values.
+                        try:
+                            meta = await _flink_get(
+                                f"/jobs/{monitor_job_id}/vertices/{vid}/metrics"
                             )
-                            mmap = {m.get("id"): m.get("value") for m in metrics}
+                            all_ids = [m["id"] for m in (meta if isinstance(meta, list) else [])]
+                        except Exception:
+                            all_ids = []
 
-                            if mmap.get("currentEmitEventTimeLag"):
-                                lag_ms = int(float(mmap["currentEmitEventTimeLag"]))
-                            if mmap.get("numRecordsOutPerSecond"):
-                                changes_per_sec = float(mmap["numRecordsOutPerSecond"])
-                            if mmap.get("debezium.current_scn"):
-                                redo_log_scn_high = int(float(mmap["debezium.current_scn"]))
-                            if mmap.get("debezium.min_scn"):
-                                redo_log_scn_low = int(float(mmap["debezium.min_scn"]))
-                            if mmap.get("debezium.redo_log_name"):
-                                redo_log_name = mmap["debezium.redo_log_name"]
+                        # ── Step 2+3: source metrics ──────────────────────────────
+                        src_sfxs = [
+                            "numRecordsOut", "numRecordsOutPerSecond",
+                            "currentEmitEventTimeLag", "sourceIdleTime",
+                            "debezium.current_scn", "debezium.min_scn",
+                            "debezium.redo_log_name",
+                        ]
+                        src_wanted = [i for i in all_ids if any(
+                            i.endswith(f".{s}") or i.endswith(f"_{s}") for s in src_sfxs)]
+                        # Fetch in chunks of 20 — Flink's URL limit is ~4096 bytes,
+                        # operator names are long and 60+ IDs in one query triggers 404.
+                        src_raw: list = []
+                        for _ci in range(0, len(src_wanted), 20):
+                            _chunk = src_wanted[_ci:_ci + 20]
+                            try:
+                                _r = await _flink_get(
+                                    f"/jobs/{monitor_job_id}/vertices/{vid}/metrics"
+                                    f"?get={','.join(_chunk)}"
+                                )
+                                if isinstance(_r, list):
+                                    src_raw.extend(_r)
+                            except Exception:
+                                pass
 
-                            if p.source_type == "oracle" and (redo_log_name or redo_log_scn_high):
-                                write_log_line(p.id, "capture", "INFO",
-                                    f"Oracle LogMiner: "
-                                    f"redo_log={redo_log_name or 'unknown'}, "
-                                    f"scn=[{redo_log_scn_low},{redo_log_scn_high}], "
-                                    f"lag={lag_ms}ms"
-                                    + (f", rate={changes_per_sec:.1f}/s" if changes_per_sec else ""))
-                            elif p.source_type == "postgresql" and lag_ms is not None:
-                                write_log_line(p.id, "capture", "INFO",
-                                    f"PostgreSQL WAL: lag={lag_ms}ms"
-                                    + (f", rate={changes_per_sec:.1f}/s" if changes_per_sec else ""))
-                            elif p.source_type == "mongodb":
-                                if lag_ms is not None:
-                                    # Streaming / CDC mode — oplog is live
-                                    write_log_line(p.id, "capture", "INFO",
-                                        f"MongoDB oplog: lag={lag_ms}ms"
-                                        + (f", rate={changes_per_sec:.1f}/s" if changes_per_sec else ""))
-                                else:
-                                    # Snapshot in progress — lag metric is absent;
-                                    # report rows read by the source vertex instead
-                                    src_rows_out = mmap.get("numRecordsOut")
-                                    rate_str = (f", rate={changes_per_sec:.1f}/s"
-                                                if changes_per_sec else "")
-                                    write_log_line(p.id, "snapshot", "INFO",
-                                        f"MongoDB snapshot in progress: "
-                                        f"source_rows_read={src_rows_out or 'n/a'}{rate_str}")
+                        src_rows_out_total += _agg(src_raw, "numRecordsOut")
+                        src_rate = _agg(src_raw, "numRecordsOutPerSecond")
+                        if src_rate > 0:
+                            changes_per_sec = src_rate
+                        source_idle_ms = _agg(src_raw, "sourceIdleTime")
+
+                        raw_lag = _agg(src_raw, "currentEmitEventTimeLag")
+                        if raw_lag > 0:
+                            lag_ms = int(raw_lag)
+
+                        # Oracle-specific SCN / redo-log
+                        if p.source_type == "oracle":
+                            scn_hi = _agg(src_raw, "debezium.current_scn")
+                            scn_lo = _agg(src_raw, "debezium.min_scn")
+                            rlog   = _last(src_raw, "debezium.redo_log_name")
+                            if scn_hi:
+                                redo_log_scn_high = int(scn_hi)
+                            if scn_lo:
+                                redo_log_scn_low  = int(scn_lo)
+                            if rlog:
+                                redo_log_name = rlog
+
+                        # ── Step 2+3: sink metrics ────────────────────────────────
+                        sink_sfxs = [
+                            "numRecordsSend", "numRecordsSendErrors",
+                            "numBytesSend",
+                            "totalFlushLoadedRows", "totalFlushSucceededNumber",
+                            "totalFlushLoadBytes", "totalFlushFailedNumber",
+                            "successfulCommittables", "pendingCommittables",
+                        ]
+                        sink_wanted = [i for i in all_ids if any(
+                            i.endswith(f".{s}") or i.endswith(f"_{s}") for s in sink_sfxs)]
+                        sink_raw: list = []
+                        for _ci in range(0, len(sink_wanted), 20):
+                            _chunk = sink_wanted[_ci:_ci + 20]
+                            try:
+                                _r = await _flink_get(
+                                    f"/jobs/{monitor_job_id}/vertices/{vid}/metrics"
+                                    f"?get={','.join(_chunk)}"
+                                )
+                                if isinstance(_r, list):
+                                    sink_raw.extend(_r)
+                            except Exception:
+                                pass
+
+                        sink_rows_sent_total  += _agg(sink_raw, "numRecordsSend")
+                        sink_rows_doris_total += _agg(sink_raw, "totalFlushLoadedRows")
+                        sink_flushes_ok       += _agg(sink_raw, "totalFlushSucceededNumber")
+                        sink_load_bytes       += _agg(sink_raw, "totalFlushLoadBytes")
+
+                    # ── Determine replication phase ──────────────────────────────
+                    # MongoDB: lag_ms > 0 → incremental (CDC streaming mode)
+                    #          lag_ms is None or ≤ 0 AND source_idle_ms is high →
+                    #          initial snapshot just completed, now in CDC idle
+                    #          source_idle_ms is low → still snapshotting
+                    if p.source_type == "mongodb":
+                        is_streaming = lag_ms is not None and lag_ms >= 0
+                        is_idle      = source_idle_ms > 10_000  # ms idle = listening oplog
+                        load_phase   = "incremental" if is_streaming or is_idle else "initial_load"
+                    elif p.source_type == "oracle":
+                        load_phase = "incremental"
+                    else:
+                        load_phase = "incremental" if lag_ms is not None else "initial_load"
+
+                    rows_total_fmt = f"{int(sink_rows_doris_total or sink_rows_sent_total):,}"
+                    bytes_fmt      = (f"{sink_load_bytes/1024/1024:.1f} MB"
+                                      if sink_load_bytes > 0 else "—")
+                    rate_fmt       = (f"{changes_per_sec:.1f}/s" if changes_per_sec and changes_per_sec > 0.001 else "0.0/s")
+                    lag_fmt        = (f"{lag_ms:,}ms" if lag_ms is not None and lag_ms >= 0 else "—")
+
+                    if p.source_type == "oracle" and (redo_log_name or redo_log_scn_high):
+                        write_log_line(p.id, "capture", "INFO",
+                            f"Oracle LogMiner [{load_phase}]: "
+                            f"redo_log={redo_log_name or 'unknown'}, "
+                            f"scn=[{redo_log_scn_low},{redo_log_scn_high}], "
+                            f"lag={lag_fmt}, rate={rate_fmt}, "
+                            f"rows_to_doris={rows_total_fmt}, bytes={bytes_fmt}")
+                    elif p.source_type == "postgresql":
+                        write_log_line(p.id, "capture", "INFO",
+                            f"PostgreSQL WAL [{load_phase}]: "
+                            f"lag={lag_fmt}, rate={rate_fmt}, "
+                            f"rows_to_doris={rows_total_fmt}, bytes={bytes_fmt}")
+                    elif p.source_type == "mongodb":
+                        phase_tag = "snapshot" if load_phase == "initial_load" else "capture"
+                        write_log_line(p.id, phase_tag, "INFO",
+                            f"MongoDB [{load_phase}]: "
+                            f"rows_read={int(src_rows_out_total):,}, "
+                            f"rows_to_doris={rows_total_fmt}, "
+                            f"bytes={bytes_fmt}, "
+                            f"lag={lag_fmt}, rate={rate_fmt}, "
+                            f"flushes_ok={int(sink_flushes_ok)}")
+
                 except Exception as e:
                     log.debug("Could not collect source metrics for pipeline %d: %s", p.id, e)
 
                 checkpoint_age_s = None
                 checkpoint_id    = None
+                chk_counts       = {}
                 try:
                     chk = await _flink_get(f"/jobs/{monitor_job_id}/checkpoints")
                     latest = chk.get("latest", {}).get("completed", {})
+                    chk_counts = chk.get("counts", {})
                     if latest and latest.get("trigger_timestamp"):
                         age = (datetime.utcnow().timestamp() * 1000 - latest["trigger_timestamp"]) / 1000
                         checkpoint_age_s = int(age)
                         checkpoint_id    = latest.get("id")
                         dur_ms = latest.get("end_to_end_duration")
                         sz     = latest.get("state_size")
+                        total_chk  = chk_counts.get("total", 0)
+                        failed_chk = chk_counts.get("failed", 0)
                         write_log_line(p.id, "routing", "INFO",
                             f"Checkpoint #{checkpoint_id} OK — "
-                            f"duration={dur_ms}ms, size={sz}B, age={checkpoint_age_s}s")
+                            f"duration={dur_ms}ms, size={sz}B, age={checkpoint_age_s}s, "
+                            f"total={total_chk}, failed={failed_chk}")
                 except Exception:
                     pass
 
-                rows_applied_total = 0
-                try:
-                    apply_jid = next(iter(apply_job_ids.values()), None) or monitor_job_id
-                    vertices2 = await _flink_get(f"/jobs/{apply_jid}/vertices")
-                    for v in vertices2.get("vertices", []):
-                        vname = v.get("name", "").lower()
-                        if "sink" in vname or "doris" in vname:
-                            try:
-                                sm = await _flink_get(
-                                    f"/jobs/{apply_jid}/vertices/{v['id']}/metrics"
-                                    "?get=numRecordsIn,numRecordsInPerSecond,numBytesIn"
-                                )
-                                smmap = {m.get("id"): m.get("value") for m in sm}
-                                rows_in = smmap.get("numRecordsIn")
-                                rps_in  = smmap.get("numRecordsInPerSecond")
-                                rows_applied_total = int(float(rows_in)) if rows_in else 0
-                                # During MongoDB snapshot the monitor_job_id IS the
-                                # snapshot job, so log under [snapshot] not [apply]
-                                phase = ("snapshot"
-                                         if p.source_type == "mongodb" and lag_ms is None
-                                         else "apply")
-                                write_log_line(p.id, phase, "INFO",
-                                    f"Doris sink '{v.get('name')}': "
-                                    f"rows_written={rows_in}, rate={rps_in} rows/s")
-                            except Exception:
-                                pass
-                except Exception:
-                    pass
+                rows_applied_total = int(sink_rows_doris_total or sink_rows_sent_total)
 
                 oplog_hours: float | None = None
                 try:
