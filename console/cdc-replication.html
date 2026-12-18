@@ -126,7 +126,7 @@ table.t tbody tr:hover td{background:#fafbfc;cursor:pointer}
 /* ── SETTINGS ── */
 .sn{padding:9px 14px;border-radius:7px;font-weight:600;font-size:13.5px;color:var(--mute);cursor:pointer}
 .sn.on{background:var(--acc-bg);color:var(--acc)}
-.prm{display:grid;grid-template-columns:1.6fr 160px 1fr;gap:12px;align-items:center;padding:10px 16px;border-bottom:1px solid var(--line2)}
+.prm{display:grid;grid-template-columns:1.6fr 1fr auto;gap:12px;align-items:start;padding:12px 16px;border-bottom:1px solid var(--line2)}
 .prm:last-child{border-bottom:0}
 .prm.chg{background:#fffaf0}
 .ky{display:grid;grid-template-columns:72px 1fr;gap:0 6px;margin-top:3px;font-size:11px}
@@ -402,15 +402,7 @@ table.t tbody tr:hover td{background:#fafbfc;cursor:pointer}
     </div>
   </div>
 
-  <div style="display:grid;grid-template-columns:280px 1fr;gap:18px">
-    <div class="card">
-      <div style="padding:12px 16px;border-bottom:1px solid var(--line)"><b>Databases / schemas</b></div>
-      <div id="src-db-list"></div>
-      <div style="padding:12px 16px;border-top:1px solid var(--line)">
-        <b style="font-size:13px">Lag, last 24 h</b>
-        <div id="src-lag-chart" style="display:flex;align-items:end;gap:2px;height:44px;margin-top:6px"></div>
-      </div>
-    </div>
+  <div style="display:grid;grid-template-columns:1fr;gap:18px">
     <div class="card">
     <div style="display:flex;gap:10px;align-items:center;padding:12px 16px;border-bottom:1px solid var(--line)">
       <b id="src-coll-label" style="white-space:nowrap">—</b>
@@ -439,6 +431,9 @@ table.t tbody tr:hover td{background:#fafbfc;cursor:pointer}
       <div class="sub" style="font-family:inherit;padding:12px 16px;color:#8b9ab0">Loading…</div>
     </div>
   </div>
+  <!-- hidden elements kept for JS compatibility -->
+  <div id="src-db-list" style="display:none"></div>
+  <div id="src-lag-chart" style="display:none"></div>
 </div>
 </div>
 
@@ -830,18 +825,19 @@ table.t tbody tr:hover td{background:#fafbfc;cursor:pointer}
 <div class="wrap">
   <div class="sub" style="margin-bottom:10px"><a href="#" onclick="goBackToSource()" style="color:var(--acc)" id="settings-bc">‹ source</a></div>
   <div style="display:flex;align-items:start;gap:12px;margin-bottom:16px">
-    <div style="flex:1"><h2 style="font-size:28px" id="settings-title">Settings</h2><div class="sub">Changes go into a draft and are applied after approval, from a savepoint.</div></div>
-    <button class="btn">Reset to workspace defaults</button>
-    <button class="btn p" onclick="gotoStep(4)">Review changes</button>
+    <div style="flex:1"><h2 style="font-size:28px" id="settings-title">Settings</h2><div class="sub" id="settings-src-sub">Changes are applied from a savepoint unless a TM restart is required.</div></div>
+    <button class="btn" onclick="resetAllSettings()">Reset to workspace defaults</button>
+    <button class="btn p" onclick="goBackToSource()">‹ Back to source</button>
   </div>
   <div style="display:grid;grid-template-columns:220px 1fr;gap:18px">
     <div class="card" style="padding:8px">
-      <div class="sn on" onclick="showSettSection('reading')">Reading from the source</div>
-      <div class="sn" onclick="showSettSection('flink')">Flink job</div>
-      <div class="sn" onclick="showSettSection('doris')">Writing to Doris</div>
-      <div class="sn" onclick="showSettSection('alerts')">Alerts and schedule</div>
-      <div class="sn" onclick="showSettSection('advanced')">Advanced options</div>
-      <div style="border-top:1px solid var(--line2);margin-top:8px;padding:10px 8px 4px" class="sub">Same settings for every source type. The console turns each one into the right option for MongoDB, PostgreSQL or Oracle.</div>
+      <div class="sn on"  id="sn-snapshot"    onclick="showSettSection('snapshot')">📸 Snapshot</div>
+      <div class="sn"     id="sn-streaming"   onclick="showSettSection('streaming')">⚡ Streaming (CDC)</div>
+      <div class="sn"     id="sn-doris"       onclick="showSettSection('doris')">🏭 Doris sink</div>
+      <div class="sn"     id="sn-job"         onclick="showSettSection('job')">⚙ Job &amp; cluster</div>
+      <div class="sn"     id="sn-passthrough" onclick="showSettSection('passthrough')">🔧 Pass-through</div>
+      <div class="sn"     id="sn-alerts"      onclick="showSettSection('alerts')">🔔 Alerts</div>
+      <div style="border-top:1px solid var(--line2);margin-top:8px;padding:10px 8px 4px" class="sub" id="sett-src-type-hint">Parameters shown are filtered for the connected source type.</div>
     </div>
     <div id="sett-panels"></div>
   </div>
@@ -4793,121 +4789,702 @@ function execFieldRule(){
 }
 
 // ═══════════════════════════════════════════════════════════
-// SETTINGS PAGE  — real API-backed, per-source
+// SETTINGS PAGE  — client-side parameter registry
+// All parameters defined here; API overrides merged on top.
+// PUT /api/cdc/settings/{srcId}/{key}  saves permanently.
 // ═══════════════════════════════════════════════════════════
-var _settData    = [];   // array from GET /api/cdc/settings/{srcId}
-var _settSection = 'reading';
 
+var _settSection   = 'snapshot';
+var _settOverrides = {};   // {key: value} — loaded from GET /api/cdc/settings/{srcId}
+var _settSrcType   = '';   // 'oracle' | 'postgresql' | 'mongodb'
+var _settPassthrough = []; // [{key,value}] — user-managed pass-through rows
+
+// ── Restart badge HTML helpers ────────────────────────────
+function _rstBadge(type){
+  if(type==='tm')  return '<span style="display:inline-flex;align-items:center;gap:3px;font-size:11px;font-weight:600;color:var(--warn);background:var(--warn-bg);border-radius:8px;padding:2px 7px" title="TaskManager pod must restart (~2–5 min). Savepoint is taken first — no data loss.">🔄 TM Restart</span>';
+  return '<span style="display:inline-flex;align-items:center;gap:3px;font-size:11px;font-weight:600;color:var(--acc);background:var(--acc-bg);border-radius:8px;padding:2px 7px" title="Job restarts from savepoint (~10–60 s lag spike). Position saved — no data loss, no re-snapshot.">💾 Savepoint</span>';
+}
+function _scopeBadge(scope){
+  if(scope==='table') return '<span style="font-size:10.5px;background:#f0faf4;color:var(--ok);border-radius:7px;padding:1px 6px;border:1px solid #a3d9b8" title="Only the affected table restarts">per-table</span>';
+  return '<span style="font-size:10.5px;background:#eff1f4;color:var(--mute);border-radius:7px;padding:1px 6px;border:1px solid var(--line2)" title="All tables in this source restart">all tables</span>';
+}
+
+// ── Full parameter registry ───────────────────────────────
+// applies: ['oracle','postgresql','mongodb'] or ['all']
+// restart: 'savepoint' | 'tm'
+// scope:   'table' | 'job'
+// goal:    recommended enterprise value (string) or null
+var _PARAM_REGISTRY = [
+
+  // ── SNAPSHOT ──────────────────────────────────────────
+  {section:'snapshot', key:'scan.incremental.snapshot.chunk.size.mb',
+   label:'Chunk size', unit:'MB',
+   desc:'MB per split during initial snapshot. Larger = fewer round-trips, more memory per task.',
+   applies:['oracle','postgresql','mongodb'], restart:'savepoint', scope:'table',
+   default:'64', goal:'128', inputType:'number'},
+
+  {section:'snapshot', key:'scan.incremental.snapshot.chunk.samples',
+   label:'Chunk samples',
+   desc:'Samples used to place split boundaries across the PK range.',
+   applies:['oracle','postgresql'], restart:'savepoint', scope:'table',
+   default:'20', goal:null, inputType:'number'},
+
+  {section:'snapshot', key:'scan.incremental.snapshot.backfill.skip',
+   label:'Skip backfill',
+   desc:'Skip merging log changes into each chunk. Faster snapshot; at-least-once delivery. Safe only for Unique Key tables in Doris.',
+   applies:['oracle','postgresql'], restart:'savepoint', scope:'table',
+   default:'false', goal:'true', inputType:'bool'},
+
+  {section:'snapshot', key:'scan.incremental.snapshot.unbounded-chunk-first.enabled',
+   label:'Unbounded chunk first',
+   desc:'Read the open-ended last chunk first to avoid a straggler at the end of the snapshot.',
+   applies:['oracle','postgresql'], restart:'savepoint', scope:'table',
+   default:'false', goal:'true', inputType:'bool'},
+
+  {section:'snapshot', key:'scan.rate-limit.records-per-second',
+   label:'Rate limit', unit:'records/s',
+   desc:'Cap read rate to protect the source DB during snapshot. -1 = no cap.',
+   applies:['oracle','postgresql','mongodb'], restart:'savepoint', scope:'table',
+   default:'-1', goal:null, inputType:'number'},
+
+  {section:'snapshot', key:'scan.incremental.close-idle-reader.enabled',
+   label:'Close idle readers',
+   desc:'Free extra reader tasks once the snapshot ends. Saves cluster slots for streaming.',
+   applies:['oracle','postgresql','mongodb'], restart:'savepoint', scope:'job',
+   default:'false', goal:'true', inputType:'bool'},
+
+  {section:'snapshot', key:'scan.newly-added-table.enabled',
+   label:'Auto-pick new tables',
+   desc:'When resuming from savepoint, automatically snapshot tables newly matched by the table list or regex.',
+   applies:['oracle','postgresql','mongodb'], restart:'savepoint', scope:'job',
+   default:'false', goal:null, inputType:'bool'},
+
+  {section:'snapshot', key:'pipeline.schema.change.behavior',
+   label:'Schema change behavior',
+   desc:'How new tables and DDL changes reach Doris when new tables are added dynamically.',
+   applies:['oracle','postgresql','mongodb'], restart:'savepoint', scope:'job',
+   default:'lenient', goal:null,
+   inputType:'select', options:['lenient','strict','evolve','exception']},
+
+  // ── STREAMING ─────────────────────────────────────────
+  {section:'streaming', key:'poll.max.batch.size',
+   label:'Max poll batch', unit:'events',
+   desc:'Maximum change events returned per poll cycle.',
+   applies:['oracle','postgresql','mongodb'], restart:'savepoint', scope:'job',
+   default:'1024', goal:null, inputType:'number'},
+
+  {section:'streaming', key:'poll.await.time.ms',
+   label:'Poll wait', unit:'ms',
+   desc:'How long to wait when no events are available. Lower = less latency; higher = less DB CPU.',
+   applies:['oracle','postgresql','mongodb'], restart:'savepoint', scope:'job',
+   default:'1000', goal:null, inputType:'number'},
+
+  {section:'streaming', key:'heartbeat.interval.ms',
+   label:'Heartbeat interval', unit:'ms',
+   desc:'Keeps the WAL/oplog resume token fresh on quiet collections. 0 = off. Recommended: 30000.',
+   applies:['postgresql','mongodb'], restart:'savepoint', scope:'job',
+   default:'0', goal:'30000', inputType:'number'},
+
+  {section:'streaming', key:'batch.size',
+   label:'Cursor batch size', unit:'docs',
+   desc:'MongoDB change stream cursor batch size.',
+   applies:['mongodb'], restart:'savepoint', scope:'job',
+   default:'1024', goal:null, inputType:'number'},
+
+  {section:'streaming', key:'debezium.log.mining.batch.size.min',
+   label:'LogMiner min batch', unit:'rows',
+   desc:'Oracle: minimum rows fetched per LogMiner iteration.',
+   applies:['oracle'], restart:'savepoint', scope:'job',
+   default:'1000', goal:null, inputType:'number'},
+
+  {section:'streaming', key:'debezium.log.mining.batch.size.max',
+   label:'LogMiner max batch', unit:'rows',
+   desc:'Oracle: maximum rows fetched per LogMiner iteration.',
+   applies:['oracle'], restart:'savepoint', scope:'job',
+   default:'100000', goal:null, inputType:'number'},
+
+  {section:'streaming', key:'debezium.log.mining.sleep.time.default.ms',
+   label:'LogMiner sleep', unit:'ms',
+   desc:'Oracle: idle sleep between LogMiner polls when no changes found.',
+   applies:['oracle'], restart:'savepoint', scope:'job',
+   default:'1000', goal:null, inputType:'number'},
+
+  {section:'streaming', key:'debezium.lob.enabled',
+   label:'Capture LOB columns',
+   desc:'Oracle: capture CLOB / BLOB / NCLOB column data. Increases LogMiner overhead significantly.',
+   applies:['oracle'], restart:'savepoint', scope:'job',
+   default:'false', goal:null, inputType:'bool'},
+
+  {section:'streaming', key:'debezium.log.mining.strategy',
+   label:'LogMiner strategy',
+   desc:'Oracle: online_catalog is faster; redo_log_catalog is more reliable for schema changes.',
+   applies:['oracle'], restart:'savepoint', scope:'job',
+   default:'online_catalog', goal:null,
+   inputType:'select', options:['online_catalog','redo_log_catalog']},
+
+  {section:'streaming', key:'debezium.log.mining.buffer.type',
+   label:'LogMiner buffer',
+   desc:'Oracle: MEMORY is default; use INFINISPAN for very large transactions that overflow heap.',
+   applies:['oracle'], restart:'savepoint', scope:'job',
+   default:'MEMORY', goal:null,
+   inputType:'select', options:['MEMORY','INFINISPAN_EMBEDDED','INFINISPAN_REMOTE']},
+
+  {section:'streaming', key:'debezium.slot.name',
+   label:'Replication slot name',
+   desc:'PostgreSQL: name of the logical replication slot. Must be unique per consumer.',
+   applies:['postgresql'], restart:'savepoint', scope:'job',
+   default:'debezium', goal:null, inputType:'text'},
+
+  {section:'streaming', key:'debezium.publication.name',
+   label:'Publication name',
+   desc:'PostgreSQL: name of the publication used for logical decoding.',
+   applies:['postgresql'], restart:'savepoint', scope:'job',
+   default:'dbz_publication', goal:null, inputType:'text'},
+
+  // ── DORIS SINK ────────────────────────────────────────
+  {section:'doris', key:'sink.enable.batch-mode',
+   label:'Async batch mode',
+   desc:'Async micro-batches instead of flushing only on checkpoints. Recommended: true.',
+   applies:['all'], restart:'savepoint', scope:'job',
+   default:'true', goal:'true', inputType:'bool'},
+
+  {section:'doris', key:'sink.buffer-flush.max-rows',
+   label:'Flush max rows', unit:'rows',
+   desc:'Rows buffered before a Stream Load is triggered.',
+   applies:['all'], restart:'savepoint', scope:'job',
+   default:'50000', goal:'500000', inputType:'number'},
+
+  {section:'doris', key:'sink.buffer-flush.max-bytes',
+   label:'Flush max bytes', unit:'bytes',
+   desc:'Bytes buffered before a Stream Load is triggered. Default 10 MB; goal 100 MB.',
+   applies:['all'], restart:'savepoint', scope:'job',
+   default:'10485760', goal:'104857600', inputType:'number'},
+
+  {section:'doris', key:'sink.buffer-flush.interval',
+   label:'Flush interval', unit:'s',
+   desc:'Longest wait before a partial flush. Controls freshness of data visible in Doris.',
+   applies:['all'], restart:'savepoint', scope:'job',
+   default:'10', goal:null, inputType:'number'},
+
+  {section:'doris', key:'sink.flush.queue-size',
+   label:'Flush queue size', unit:'loads',
+   desc:'Number of concurrent Stream Loads in-flight per writer task.',
+   applies:['all'], restart:'savepoint', scope:'job',
+   default:'2', goal:'4', inputType:'number'},
+
+  {section:'doris', key:'sink.enable-2pc',
+   label:'Exactly-once (2PC)',
+   desc:'Two-phase commit tied to Flink checkpoints. Off + Unique Key = lower latency.',
+   applies:['all'], restart:'savepoint', scope:'job',
+   default:'false', goal:null, inputType:'bool'},
+
+  {section:'doris', key:'auto-redirect',
+   label:'Auto redirect',
+   desc:'false = writes go directly to Doris BE nodes, skipping the FE hop. Improves throughput.',
+   applies:['all'], restart:'savepoint', scope:'job',
+   default:'false', goal:null, inputType:'bool'},
+
+  {section:'doris', key:'sink.ignore.update-before',
+   label:'Ignore update-before',
+   desc:'Drop update-before rows from the stream; halves write volume for Unique Key tables.',
+   applies:['all'], restart:'savepoint', scope:'job',
+   default:'true', goal:'true', inputType:'bool'},
+
+  // ── JOB & CLUSTER ─────────────────────────────────────
+  {section:'job', key:'pipeline.parallelism',
+   label:'Parallelism', unit:'threads',
+   desc:'Number of parallel reader and writer tasks. Must have that many free TM slots.',
+   applies:['all'], restart:'savepoint', scope:'job',
+   default:'4', goal:'8', inputType:'number'},
+
+  {section:'job', key:'execution.checkpointing.interval',
+   label:'Checkpoint interval', unit:'s',
+   desc:'With 2PC enabled, this is your end-to-end commit latency.',
+   applies:['all'], restart:'savepoint', scope:'job',
+   default:'60', goal:'120', inputType:'number'},
+
+  {section:'job', key:'taskmanager.numberOfTaskSlots',
+   label:'Slots per TaskManager', unit:'slots',
+   desc:'Task slots each TM pod provides. Changing this restarts the TM pod.',
+   applies:['all'], restart:'tm', scope:'job',
+   default:'4', goal:null, inputType:'number'},
+
+  {section:'job', key:'taskmanager.memory.process.size',
+   label:'TM memory', unit:'MB',
+   desc:'Total process memory per TaskManager pod. Raise for large chunk sizes or large Doris buffers.',
+   applies:['all'], restart:'tm', scope:'job',
+   default:'8192', goal:'12288', inputType:'number'}
+];
+
+// ── Show settings section ─────────────────────────────────
 function showSettSection(sec){
   _settSection = sec;
-  document.querySelectorAll('.sn').forEach(function(el){
-    el.classList.toggle('on', el.textContent.toLowerCase().includes(
-      sec==='reading'?'reading': sec==='flink'?'flink': sec==='doris'?'doris': sec==='alerts'?'alerts': sec
-    ));
+  // Highlight correct sidebar nav
+  ['snapshot','streaming','doris','job','passthrough','alerts'].forEach(function(s){
+    var el = document.getElementById('sn-'+s);
+    if(el) el.classList.toggle('on', s === sec);
   });
-  if(!_curSrcId){ _renderSettPanel([]); return; }
-  if(_settData.length){
-    _renderSettPanel(_settData.filter(function(e){ return e.section===sec && e.applies!==false; }));
+
+  var src = (_sources||[]).find(function(s){ return s.id == _curSrcId; }) || {};
+  _settSrcType = (src.source_type||'').toLowerCase();
+
+  // Update sidebar hint
+  var hint = document.getElementById('sett-src-type-hint');
+  if(hint) hint.textContent = _settSrcType
+    ? 'Showing parameters for: ' + _settSrcType.toUpperCase() + ' → Doris'
+    : 'Open a source to see filtered parameters.';
+
+  if(sec === 'passthrough'){ _buildPassthroughPanel(); return; }
+  if(sec === 'alerts'){      _buildAlertsPanel();      return; }
+
+  if(!_curSrcId){
+    document.getElementById('sett-panels').innerHTML =
+      '<div class="card" style="padding:20px"><div class="empty">Open a source first (Sources tab → click a source → ⚙ Settings).</div></div>';
     return;
   }
-  // Load from API
+
+  // Load API overrides then render
+  _loadSettOverrides(function(){
+    _buildParamPanel(sec);
+  });
+}
+
+function _loadSettOverrides(cb){
+  if(Object.keys(_settOverrides).length){ cb(); return; }
   apiGet('/settings/'+_curSrcId, function(list){
-    _settData = list;
-    _renderSettPanel(list.filter(function(e){ return e.section===sec && e.applies!==false; }));
-  }, function(){
-    document.getElementById('sett-panels').innerHTML = '<div class="card" style="padding:14px 16px"><div class="sub" style="color:var(--warn)">Could not load settings — check CDC API.</div></div>';
-  });
+    _settOverrides = {};
+    if(Array.isArray(list)){
+      list.forEach(function(e){ if(e.key && e.value != null) _settOverrides[e.key] = String(e.value); });
+    } else if(list && typeof list === 'object'){
+      Object.keys(list).forEach(function(k){ _settOverrides[k] = String(list[k]); });
+    }
+    cb();
+  }, function(){ cb(); /* render with defaults if API unavailable */ });
 }
 
-function _renderSettPanel(entries){
-  if(!entries.length){
-    document.getElementById('sett-panels').innerHTML = '<div class="card" style="padding:14px 16px"><div class="empty">No settings for this section / source type.</div></div>';
+// ── Build structured parameter panel ─────────────────────
+function _buildParamPanel(sec){
+  var src     = (_sources||[]).find(function(s){ return s.id == _curSrcId; }) || {};
+  var srcName = src.name || ('source ' + _curSrcId);
+  var stype   = _settSrcType;
+
+  var params = _PARAM_REGISTRY.filter(function(p){
+    if(p.section !== sec) return false;
+    if(p.applies[0] === 'all') return true;
+    return p.applies.indexOf(stype) >= 0;
+  });
+
+  var secTitles = {
+    snapshot:  '📸 Snapshot — initial table copy parameters',
+    streaming: '⚡ Streaming — continuous CDC parameters',
+    doris:     '🏭 Doris sink — Stream Load batching parameters',
+    job:       '⚙ Job & cluster — parallelism and memory'
+  };
+
+  if(!params.length){
+    document.getElementById('sett-panels').innerHTML =
+      '<div class="card" style="padding:14px 16px"><div class="empty">No parameters for this section apply to <b>'+esc(stype||'this source type')+'</b>.</div></div>';
     return;
   }
-  var secLabels = {reading:'Reading from the source',flink:'Flink job',doris:'Writing to Doris',alerts:'Alerts and schedule',advanced:'Advanced options'};
-  document.getElementById('sett-panels').innerHTML = '<div class="card">'+
-    '<div style="display:flex;justify-content:space-between;align-items:center;padding:12px 16px;border-bottom:1px solid var(--line)">'+
-      '<b>'+esc(secLabels[_settSection]||_settSection)+'</b>'+
-      '<span class="sub" style="font-size:11.5px">Source: '+esc((_sources.find(function(s){return s.id==_curSrcId;})||{}).name||_curSrcId||'—')+'</span>'+
-    '</div>'+
-    entries.map(function(e){
-      var isOverridden = e.is_overridden;
-      var val = e.value || e.default || '';
-      var inputId = 'sett-'+e.key;
-      var inputHtml = '';
-      // Choose input type
-      if(e.key === 'log_mining_strategy'){
-        inputHtml = '<select class="sel" id="'+inputId+'" style="width:220px;font-size:12.5px" onchange="saveSetting(\''+e.key+'\',this.value)">'+
-          '<option value="online_catalog"'+(val==='online_catalog'?' selected':'')+'>online_catalog (default)</option>'+
-          '<option value="redo_log_catalog"'+(val==='redo_log_catalog'?' selected':'')+'>redo_log_catalog (reliable)</option>'+
-          '</select>';
-      } else if(e.key === 'log_mining_buffer_type'){
-        inputHtml = '<select class="sel" id="'+inputId+'" style="width:220px;font-size:12.5px" onchange="saveSetting(\''+e.key+'\',this.value)">'+
-          '<option value="MEMORY"'+(val==='MEMORY'?' selected':'')+'>MEMORY (default)</option>'+
-          '<option value="INFINISPAN"'+(val==='INFINISPAN'?' selected':'')+'>INFINISPAN (large txns)</option>'+
-          '</select>';
-      } else if(e.key === 'read_from'){
-        inputHtml = '<select class="sel" id="'+inputId+'" style="width:220px;font-size:12.5px" onchange="saveSetting(\''+e.key+'\',this.value)">'+
-          '<option value="secondary_preferred"'+(val==='secondary_preferred'?' selected':'')+'>Replica if possible</option>'+
-          '<option value="primary"'+(val==='primary'?' selected':'')+'>Primary only</option>'+
-          '</select>';
-      } else if(e.key === 'full_changelog' || e.key === 'daily_savepoint'){
-        inputHtml = '<input class="inp" id="'+inputId+'" value="'+esc(val)+'" style="width:220px;font-size:12.5px" onblur="saveSetting(\''+e.key+'\',this.value)">';
-      } else {
-        var inputType = (e.key.endsWith('_s') || e.key.endsWith('_ms') || e.key.includes('_mb') || e.key.includes('size') || e.key.includes('interval')) ? 'number' : 'text';
-        inputHtml = '<input class="'+( isOverridden?'inp':'inp')+'" id="'+inputId+'" type="'+inputType+'" value="'+esc(val)+'" style="width:160px;font-size:12.5px;border-color:'+(isOverridden?'var(--acc)':'var(--line)')+'" onblur="saveSetting(\''+e.key+'\',this.value)">'+(e.unit?' <span class="sub" style="font-size:11px">'+esc(e.unit)+'</span>':'');
-      }
-      var resetBtn = isOverridden
-        ? ' <button class="btn sm" onclick="resetSetting(\''+e.key+'\')" title="Reset to workspace default" style="margin-left:4px;font-size:11px">↺</button>'
-        : '';
-      return '<div class="prm'+(isOverridden?' chg':'')+'">'+
-        '<div>'+
-          '<b style="font-size:13px">'+esc(e.label)+'</b>'+
-          '<div class="ky"><span>'+(e.source_types==='all'?'All':''+e.source_types)+'</span><code>'+esc(e.flink_param||e.key)+'</code></div>'+
+
+  var rows = params.map(function(p){
+    var override = _settOverrides[p.key];
+    var current  = override != null ? override : p.default;
+    var isSet    = override != null;
+    var inputId  = 'sp-' + p.key.replace(/[^a-z0-9]/gi,'_');
+
+    // Build input control
+    var ctrl = '';
+    if(p.inputType === 'bool'){
+      ctrl = '<select id="'+inputId+'" class="sel" style="width:110px;font-size:12.5px" onchange="_saveSettParam(\''+esc(p.key)+'\',this.value)">'+
+        '<option value="true"'+(current==='true'?' selected':'')+'>true</option>'+
+        '<option value="false"'+(current==='false'?' selected':'')+'>false</option>'+
+      '</select>';
+    } else if(p.inputType === 'select'){
+      ctrl = '<select id="'+inputId+'" class="sel" style="width:200px;font-size:12.5px" onchange="_saveSettParam(\''+esc(p.key)+'\',this.value)">'+
+        p.options.map(function(o){ return '<option value="'+esc(o)+'"'+(current===o?' selected':'')+'>'+esc(o)+'</option>'; }).join('')+
+      '</select>';
+    } else {
+      ctrl = '<input id="'+inputId+'" class="inp" type="'+(p.inputType==='number'?'number':'text')+'" value="'+esc(current)+'"'+
+        ' style="width:150px;font-size:12.5px;border-color:'+(isSet?'var(--acc)':'var(--line)')+'"'+
+        ' onblur="_saveSettParam(\''+esc(p.key)+'\',this.value)"'+
+        ' onkeydown="if(event.key===\'Enter\')this.blur()"'+
+        '>';
+    }
+
+    // Goal chip
+    var goalHtml = '';
+    if(p.goal != null && p.goal !== current){
+      goalHtml = ' <span style="display:inline-flex;align-items:center;gap:4px;font-size:11.5px;font-weight:600;color:var(--ok);background:var(--ok-bg);border-radius:8px;padding:2px 8px;cursor:pointer" '+
+        'onclick="_applyGoal(\''+esc(p.key)+'\',\''+esc(p.goal)+'\',\''+inputId+'\')" '+
+        'title="Click to apply recommended enterprise value">Goal: '+esc(p.goal)+' ↑</span>';
+    } else if(p.goal != null && p.goal === current){
+      goalHtml = ' <span style="font-size:11px;color:var(--ok)">✓ at goal</span>';
+    }
+
+    // Reset button
+    var resetHtml = isSet
+      ? ' <button class="btn sm" onclick="_resetSettParam(\''+esc(p.key)+'\')" title="Reset to default">↺</button>'
+      : '';
+
+    // Unit label
+    var unitHtml = p.unit ? ' <span class="sub" style="font-size:11px">'+esc(p.unit)+'</span>' : '';
+
+    return '<div class="prm'+(isSet?' chg':'')+'" id="prow-'+inputId+'" style="grid-template-columns:1fr 1fr auto">'+
+      '<div>'+
+        '<b style="font-size:13px">'+esc(p.label)+'</b>'+
+        '<div style="font-size:11.5px;color:var(--mute);margin-top:2px">'+esc(p.desc)+'</div>'+
+        '<div style="display:flex;gap:5px;margin-top:4px;flex-wrap:wrap">'+
+          '<code style="font-size:10.5px;background:#f0f1f4;padding:1px 6px;border-radius:4px;color:var(--faint)">'+esc(p.key)+'</code>'+
+          '<span style="font-size:10.5px;color:var(--mute)">default: '+esc(p.default)+'</span>'+
         '</div>'+
-        '<div>'+inputHtml+resetBtn+'</div>'+
-        '<div class="rs'+(e.needs_restart?' rst':'')+'">'+esc(e.needs_restart?'Needs restart · ':'')+esc(e.help||'')+'</div>'+
-      '</div>';
-    }).join('')+
-  '</div>';
+      '</div>'+
+      '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">'+
+        ctrl + unitHtml + goalHtml + resetHtml +
+      '</div>'+
+      '<div style="display:flex;flex-direction:column;gap:4px;align-items:flex-end;justify-content:center">'+
+        _rstBadge(p.restart)+
+        _scopeBadge(p.scope)+
+      '</div>'+
+    '</div>';
+  }).join('');
+
+  document.getElementById('sett-panels').innerHTML =
+    '<div class="card">'+
+      '<div style="display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid var(--line);flex-wrap:wrap;gap:8px">'+
+        '<div>'+
+          '<b style="font-size:14px">'+esc(secTitles[sec]||sec)+'</b>'+
+          '<div class="sub" style="font-size:12px;margin-top:2px">Source: <b>'+esc(srcName)+'</b> ('+esc(stype||'unknown')+')</div>'+
+        '</div>'+
+        '<div style="display:flex;gap:6px">'+
+          '<button class="btn sm" onclick="_reloadSettOverrides()">↻ Refresh</button>'+
+        '</div>'+
+      '</div>'+
+      '<div style="padding:8px 16px;background:#f9fafb;border-bottom:1px solid var(--line2);font-size:12px;color:var(--mute)">'+
+        'Each change is saved permanently via the API and takes effect on the next '+
+        '<b>💾 savepoint restart</b> or <b>🔄 TM restart</b> as indicated. '+
+        'Click the <b>Goal ↑</b> chip to auto-apply the recommended enterprise value.'+
+      '</div>'+
+      rows+
+    '</div>';
 }
 
-function saveSetting(key, value){
+// ── Save / reset helpers ──────────────────────────────────
+function _saveSettParam(key, value){
   if(!_curSrcId){ toast('⚠ Open a source first'); return; }
-  apiPut('/settings/'+_curSrcId+'/'+key, {value: String(value)}, function(){
-    toast('Setting "'+key+'" saved ✓');
-    // Update local cache
-    var e = _settData.find(function(x){ return x.key===key; });
-    if(e){ e.value=value; e.is_overridden=true; }
-    var el = document.getElementById('sett-'+key);
+  var strVal = String(value).trim();
+  if(strVal === '') return;
+  apiPut('/settings/'+_curSrcId+'/'+key, {value: strVal}, function(){
+    toast('✓ Saved: ' + key + ' = ' + strVal);
+    _settOverrides[key] = strVal;
+    // Highlight the row as overridden
+    var inputId = 'sp-' + key.replace(/[^a-z0-9]/gi,'_');
+    var el = document.getElementById(inputId);
     if(el && el.style) el.style.borderColor = 'var(--acc)';
-  }, function(e){ toast('⚠ Save failed: '+(e.message||e)); });
+    var row = document.getElementById('prow-' + inputId);
+    if(row) row.classList.add('chg');
+  }, function(e){ toast('⚠ Save failed: ' + (e.message||e)); });
 }
 
-function resetSetting(key){
-  if(!_curSrcId){ return; }
+function _resetSettParam(key){
+  if(!_curSrcId) return;
   fetch('/api/cdc/settings/'+_curSrcId+'/'+key, {method:'DELETE'})
     .then(function(r){
-      if(r.status===204||r.ok){
-        toast('Setting "'+key+'" reset to workspace default ✓');
-        // Clear local override
-        var e = _settData.find(function(x){ return x.key===key; });
-        if(e){ e.value=e.default; e.is_overridden=false; }
-        // Re-render panel
-        _renderSettPanel(_settData.filter(function(e){ return e.section===_settSection && e.applies!==false; }));
+      if(r.ok || r.status===204){
+        delete _settOverrides[key];
+        toast('↺ Reset: ' + key + ' → default');
+        _buildParamPanel(_settSection);
+      } else {
+        return r.json().catch(function(){ return {}; }).then(function(e){ throw new Error(e.detail||r.status); });
       }
     })
     .catch(function(e){ toast('⚠ Reset failed: '+(e.message||e)); });
 }
 
+function _applyGoal(key, goalVal, inputId){
+  var el = document.getElementById(inputId);
+  if(el){ el.value = goalVal; }
+  _saveSettParam(key, goalVal);
+}
+
+function _reloadSettOverrides(){
+  _settOverrides = {};
+  _loadSettOverrides(function(){ _buildParamPanel(_settSection); });
+}
+
+function resetAllSettings(){
+  if(!_curSrcId){ toast('⚠ Open a source first'); return; }
+  if(!confirm('Reset ALL settings for this source to workspace defaults? This cannot be undone.')) return;
+  fetch('/api/cdc/settings/'+_curSrcId, {method:'DELETE'})
+    .then(function(r){
+      if(r.ok||r.status===204){
+        _settOverrides = {};
+        toast('All settings reset to workspace defaults ✓');
+        _buildParamPanel(_settSection);
+      } else { toast('⚠ Reset failed: HTTP '+r.status); }
+    })
+    .catch(function(e){ toast('⚠ Reset failed: '+(e.message||e)); });
+}
+
+// ── Pass-through builder ──────────────────────────────────
+var _PT_SUGGESTIONS = {
+  oracle: [
+    {key:'debezium.lob.enabled',                       val:'true',  note:'Capture CLOB/BLOB columns'},
+    {key:'debezium.log.mining.strategy',               val:'redo_log_catalog', note:'Reliable for schema changes'},
+    {key:'debezium.log.mining.buffer.type',            val:'MEMORY',note:'Default buffer type'},
+    {key:'sink.properties.format',                     val:'json',  note:'Stream Load format'},
+    {key:'sink.properties.load_to_single_tablet',      val:'true',  note:'Less compaction'},
+    {key:'table.create.properties.replication_num',    val:'3',     note:'Doris tablet replicas'},
+    {key:'table.create.properties.enable_unique_key_merge_on_write', val:'true', note:'Faster reads'},
+    {key:'table.create.properties.light_schema_change',val:'true',  note:'Instant ADD/DROP COLUMN'}
+  ],
+  postgresql: [
+    {key:'debezium.slot.name',                         val:'debezium', note:'Replication slot name'},
+    {key:'debezium.publication.name',                  val:'dbz_publication', note:'Publication name'},
+    {key:'debezium.binary.handling.mode',              val:'hex',   note:'Binary column encoding'},
+    {key:'sink.properties.format',                     val:'json',  note:'Stream Load format'},
+    {key:'sink.properties.load_to_single_tablet',      val:'true',  note:'Less compaction'},
+    {key:'table.create.properties.replication_num',    val:'3',     note:'Doris tablet replicas'},
+    {key:'table.create.properties.enable_unique_key_merge_on_write', val:'true', note:'Faster reads'},
+    {key:'table.create.properties.light_schema_change',val:'true',  note:'Instant ADD/DROP COLUMN'}
+  ],
+  mongodb: [
+    {key:'connection.options',                         val:'readPreference=secondaryPreferred', note:'Read from secondaries'},
+    {key:'connection.options',                         val:'maxPoolSize=50',       note:'Driver connection pool'},
+    {key:'connection.options',                         val:'connectTimeoutMS=30000',note:'Connect timeout'},
+    {key:'connection.options',                         val:'authSource=admin',     note:'Auth database'},
+    {key:'connection.options',                         val:'replicaSet=rs0',       note:'Replica set name'},
+    {key:'sink.properties.format',                     val:'json',  note:'Stream Load format'},
+    {key:'sink.properties.load_to_single_tablet',      val:'true',  note:'Less compaction'},
+    {key:'table.create.properties.replication_num',    val:'3',     note:'Doris tablet replicas'},
+    {key:'table.create.properties.enable_unique_key_merge_on_write', val:'true', note:'Faster reads'},
+    {key:'table.create.properties.light_schema_change',val:'true',  note:'Instant ADD/DROP COLUMN'},
+    {key:'table.create.auto-partition.properties.default-partition-unit', val:'DAY',  note:'Auto-partition by day'},
+    {key:'table.create.auto-partition.properties.default-partition-key',  val:'updated_at', note:'Partition column'}
+  ]
+};
+
+function _buildPassthroughPanel(){
+  if(!_curSrcId){
+    document.getElementById('sett-panels').innerHTML =
+      '<div class="card" style="padding:20px"><div class="empty">Open a source first.</div></div>';
+    return;
+  }
+  var src     = (_sources||[]).find(function(s){ return s.id == _curSrcId; }) || {};
+  var stype   = _settSrcType || (src.source_type||'').toLowerCase();
+  var srcName = src.name || ('source '+_curSrcId);
+
+  _loadSettOverrides(function(){
+    // Collect existing pass-through rows from overrides
+    _settPassthrough = [];
+    Object.keys(_settOverrides).forEach(function(k){
+      var isPassthrough = k.startsWith('debezium.') || k.startsWith('connection.options') ||
+                          k.startsWith('sink.properties.') || k.startsWith('table.create.');
+      if(isPassthrough) _settPassthrough.push({key:k, value:_settOverrides[k]});
+    });
+    _renderPassthroughPanel(stype, srcName);
+  });
+}
+
+function _renderPassthroughPanel(stype, srcName){
+  var suggestions = _PT_SUGGESTIONS[stype] || _PT_SUGGESTIONS['mongodb'];
+
+  // Build suggestion chips
+  var chips = suggestions.map(function(s, i){
+    return '<span class="pill" style="cursor:pointer;font-size:11.5px" title="'+esc(s.note)+'" '+
+      'onclick="_ptAddSuggestion(\''+esc(s.key)+'\',\''+esc(s.val)+'\')">'+'+ '+esc(s.key.length>35?s.key.slice(-28)+'…':s.key)+' = '+esc(s.val)+'</span>';
+  }).join('');
+
+  // Build existing rows table
+  var rowsHtml = '';
+  if(_settPassthrough.length){
+    rowsHtml = '<table class="t" style="font-size:12.5px"><thead><tr>'+
+      '<th style="width:38%">Full key</th>'+
+      '<th style="width:28%">Value</th>'+
+      '<th style="width:20%">Goes to</th>'+
+      '<th style="width:7%">Restart</th>'+
+      '<th style="width:7%"></th>'+
+    '</tr></thead><tbody id="pt-tbody">'+
+    _settPassthrough.map(function(row, idx){
+      return _ptRowHtml(row, idx);
+    }).join('')+
+    '</tbody></table>';
+  } else {
+    rowsHtml = '<div id="pt-tbody"><div class="empty" style="padding:18px">No pass-through parameters set yet. Use the suggestions below or add one manually.</div></div>';
+  }
+
+  // Destination label helper
+  function _ptDest(k){
+    if(k.startsWith('debezium.'))          return 'Debezium engine';
+    if(k.startsWith('connection.options')) return 'MongoDB driver URI';
+    if(k.startsWith('sink.properties.'))   return 'Doris Stream Load header';
+    if(k.startsWith('table.create.'))      return 'Doris table DDL';
+    return 'Flink job config';
+  }
+
+  document.getElementById('sett-panels').innerHTML =
+    '<div class="card">'+
+      '<div style="display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid var(--line);flex-wrap:wrap;gap:8px">'+
+        '<div>'+
+          '<b style="font-size:14px">🔧 Pass-through key/value builder</b>'+
+          '<div class="sub" style="font-size:12px;margin-top:2px">Source: <b>'+esc(srcName)+'</b> ('+esc(stype||'unknown')+')</div>'+
+        '</div>'+
+        '<button class="btn sm" onclick="_reloadPassthrough()">↻ Refresh</button>'+
+      '</div>'+
+
+      '<div style="padding:10px 16px;background:#fffdf0;border-bottom:1px solid var(--line2);font-size:12px;color:var(--mute)">'+
+        '⚠ These keys are passed <b>verbatim</b> to Debezium, the JDBC/MongoDB driver, or Doris Stream Load. '+
+        'Flink does <b>not</b> validate them — a typo is silently ignored. All require a '+_rstBadge('savepoint')+' to take effect.'+
+      '</div>'+
+
+      '<div style="padding:12px 16px;border-bottom:1px solid var(--line2)">'+
+        '<b style="font-size:12.5px;display:block;margin-bottom:8px">Common keys for '+esc(stype.toUpperCase()||'this source')+' (tap to add)</b>'+
+        '<div class="pr" id="pt-chips">'+chips+'</div>'+
+      '</div>'+
+
+      '<div style="padding:12px 16px;border-bottom:1px solid var(--line2)">'+
+        '<b style="font-size:12.5px;display:block;margin-bottom:8px">Current pass-through parameters</b>'+
+        rowsHtml+
+      '</div>'+
+
+      '<div style="padding:12px 16px">'+
+        '<b style="font-size:12.5px;display:block;margin-bottom:8px">Add a new key manually</b>'+
+        '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">'+
+          '<input id="pt-new-key" class="inp" placeholder="e.g. debezium.lob.enabled" style="flex:2;min-width:200px;font-family:var(--mono);font-size:12.5px">'+
+          '<input id="pt-new-val" class="inp" placeholder="value" style="flex:1;min-width:120px;font-size:12.5px">'+
+          '<button class="btn p" onclick="_ptAddManual()" style="white-space:nowrap">Add</button>'+
+        '</div>'+
+        '<div class="sub" style="margin-top:5px;font-size:11.5px">Prefixes: <code>debezium.*</code> → Debezium engine &nbsp;|&nbsp; <code>connection.options.*</code> → MongoDB driver &nbsp;|&nbsp; <code>sink.properties.*</code> → Doris Stream Load &nbsp;|&nbsp; <code>table.create.*</code> → Doris DDL</div>'+
+      '</div>'+
+    '</div>';
+}
+
+function _ptRowHtml(row, idx){
+  function _ptDest(k){
+    if(k.startsWith('debezium.'))          return 'Debezium engine';
+    if(k.startsWith('connection.options')) return 'MongoDB driver URI';
+    if(k.startsWith('sink.properties.'))   return 'Doris Stream Load';
+    if(k.startsWith('table.create.'))      return 'Doris table DDL';
+    return 'Flink config';
+  }
+  return '<tr id="ptr-'+idx+'">'+
+    '<td style="font-family:var(--mono);font-size:11.5px;word-break:break-all">'+esc(row.key)+'</td>'+
+    '<td><input class="inp" value="'+esc(row.value)+'" style="width:100%;font-size:12px;font-family:var(--mono)" '+
+      'onblur="_ptUpdateRow('+idx+',this.value)" '+
+      'onkeydown="if(event.key===\'Enter\')this.blur()"'+
+    '></td>'+
+    '<td class="sub" style="font-size:11px">'+esc(_ptDest(row.key))+'</td>'+
+    '<td>'+_rstBadge('savepoint')+'</td>'+
+    '<td><button class="btn sm d" onclick="_ptDeleteRow('+idx+')" style="padding:2px 7px">×</button></td>'+
+  '</tr>';
+}
+
+function _ptAddSuggestion(key, val){
+  // Check if already exists
+  var exists = _settPassthrough.some(function(r){ return r.key===key && r.value===val; });
+  if(exists){ toast('Already added: '+key); return; }
+  _ptSave(key, val, function(){
+    _settPassthrough.push({key:key, value:val});
+    _settOverrides[key] = val;
+    toast('✓ Added: '+key+' = '+val);
+    _renderPassthroughTable();
+  });
+}
+
+function _ptAddManual(){
+  var k = (document.getElementById('pt-new-key').value||'').trim();
+  var v = (document.getElementById('pt-new-val').value||'').trim();
+  if(!k){ toast('⚠ Enter a key'); return; }
+  if(!v){ toast('⚠ Enter a value'); return; }
+  _ptSave(k, v, function(){
+    _settPassthrough.push({key:k, value:v});
+    _settOverrides[k] = v;
+    document.getElementById('pt-new-key').value = '';
+    document.getElementById('pt-new-val').value = '';
+    toast('✓ Added: '+k+' = '+v);
+    _renderPassthroughTable();
+  });
+}
+
+function _ptUpdateRow(idx, newVal){
+  var row = _settPassthrough[idx]; if(!row) return;
+  if(newVal === row.value) return;
+  _ptSave(row.key, newVal, function(){
+    _settPassthrough[idx].value = newVal;
+    _settOverrides[row.key] = newVal;
+    toast('✓ Updated: '+row.key+' = '+newVal);
+  });
+}
+
+function _ptDeleteRow(idx){
+  var row = _settPassthrough[idx]; if(!row) return;
+  if(!confirm('Remove pass-through key "'+row.key+'"?')) return;
+  fetch('/api/cdc/settings/'+_curSrcId+'/'+encodeURIComponent(row.key), {method:'DELETE'})
+    .then(function(r){
+      if(r.ok||r.status===204){
+        delete _settOverrides[row.key];
+        _settPassthrough.splice(idx, 1);
+        toast('↺ Removed: '+row.key);
+        _renderPassthroughTable();
+      } else { toast('⚠ Delete failed: HTTP '+r.status); }
+    })
+    .catch(function(e){ toast('⚠ Delete failed: '+(e.message||e)); });
+}
+
+function _ptSave(key, val, cb){
+  if(!_curSrcId){ toast('⚠ Open a source first'); return; }
+  apiPut('/settings/'+_curSrcId+'/'+key, {value: String(val)}, cb,
+    function(e){ toast('⚠ Save failed: '+(e.message||e)); });
+}
+
+function _renderPassthroughTable(){
+  // Re-render just the tbody / empty state without full panel rebuild
+  var container = document.getElementById('pt-tbody');
+  if(!container) return;
+  if(!_settPassthrough.length){
+    if(container.tagName === 'TBODY'){
+      container.innerHTML = '<tr><td colspan="5" class="empty">No pass-through parameters.</td></tr>';
+    } else {
+      container.innerHTML = '<div class="empty" style="padding:18px">No pass-through parameters set yet.</div>';
+    }
+    return;
+  }
+  // If container is a plain div (was empty), rebuild full panel
+  if(container.tagName !== 'TBODY'){
+    var stype = _settSrcType;
+    var src   = (_sources||[]).find(function(s){ return s.id==_curSrcId; }) || {};
+    _renderPassthroughPanel(stype, src.name||('source '+_curSrcId));
+    return;
+  }
+  container.innerHTML = _settPassthrough.map(function(row, idx){
+    return _ptRowHtml(row, idx);
+  }).join('');
+}
+
+function _reloadPassthrough(){
+  _settOverrides = {};
+  _buildPassthroughPanel();
+}
+
+// ── Alerts section placeholder ────────────────────────────
+function _buildAlertsPanel(){
+  document.getElementById('sett-panels').innerHTML =
+    '<div class="card" style="padding:14px 16px">'+
+      '<b>🔔 Alerts &amp; schedule</b>'+
+      '<p class="sub" style="margin-top:8px">Alert configuration is managed on the Alerts tab. Lag thresholds and notification channels are set per workspace.</p>'+
+    '</div>';
+}
+
+// ── Legacy shim — keep saveSetting / resetSetting callable from old code ──────
+function saveSetting(key, value){ _saveSettParam(key, value); }
+function resetSetting(key){ _resetSettParam(key); }
+
 // Reload settings when switching to a new source
-var _origShowSourceDetail = showSourceDetail;
-// Hook into showSourceDetail to also load settings + process status
 var _origShowSrcDetail2 = showSourceDetail;
 showSourceDetail = function(srcId){
-  _settData = [];  // clear cached settings for previous source
+  _settOverrides = {};  // clear cached settings for previous source
+  _settPassthrough = [];
   _origShowSrcDetail2(srcId);
-  // Load live process status after source detail loads
   setTimeout(function(){ loadProcStatus(srcId); }, 400);
 };
 
