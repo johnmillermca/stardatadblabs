@@ -263,14 +263,10 @@ class Metric(Base):
     recorded_at:     Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
 
-class Event(Base):
-    __tablename__ = "event"
-    id:          Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    pipeline_id: Mapped[int] = mapped_column(ForeignKey("pipeline.id"), nullable=False)
-    kind:        Mapped[str] = mapped_column(String(30), nullable=False)
-    actor:       Mapped[Optional[str]] = mapped_column(String(120))
-    description: Mapped[Optional[str]] = mapped_column(Text)
-    created_at:  Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+# Event table removed — all CDC action logs are stored exclusively on the OS PVC.
+# Location: /staging/logs/pipeline-{id}.log  (cdc-staging PVC, worker8.local)
+# The /api/cdc/logs/{id} endpoint tails the last N lines from that file.
+# GET /api/cdc/sources/{id}/activity reads the same file via _tail_file(phase_filter="actions").
 
 
 class Setting(Base):

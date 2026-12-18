@@ -261,29 +261,25 @@ data:
     viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\"><circle
     cx=\"11\" cy=\"11\" r=\"8\"/><path d=\"M21 21l-4.35-4.35\"/></svg><input id=\"coll-q\"
     placeholder=\"Find a collection, table, or Doris target…\" oninput=\"renderCollections()\"></div>\n
-    \     <button class=\"btn sm p\" onclick=\"openAddTableModal()\">+ Add table</button>\n
-    \   </div>\n    <div class=\"pr\" style=\"padding:10px 16px;border-bottom:1px
+    \     <div id=\"bulk-actions-wrap\" style=\"display:none;align-items:center;gap:6px\">\n
+    \       <span class=\"sub\" style=\"font-size:12px\" id=\"bulk-sel-count\"></span>\n
+    \       <button class=\"btn sm\" onclick=\"openBulkDataRefreshModal()\">↺ Bulk
+    Data Refresh</button>\n      </div>\n      <button class=\"btn sm p\" onclick=\"openAddTableModal()\">+
+    Add table</button>\n    </div>\n    <div class=\"pr\" style=\"padding:10px 16px;border-bottom:1px
     solid var(--line2)\" id=\"coll-pills\"></div>\n    <div style=\"overflow-x:auto\"><table
-    class=\"t\"><thead><tr><th>Collection / table</th><th>Lands in Doris</th><th>State</th><th>Lag</th><th>Changes
-    / s</th><th>Deletes</th><th>History</th><th style=\"min-width:160px\"></th></tr></thead><tbody
-    id=\"coll-tbody\"></tbody></table></div>\n  </div>\n  </div>\n\n  <!-- ── Capture
-    logs ── -->\n  <div class=\"card\" style=\"margin-top:18px\">\n    <div style=\"display:flex;align-items:center;justify-content:space-between;padding:12px
+    class=\"t\"><thead><tr><th style=\"width:28px\"><input type=\"checkbox\" id=\"coll-select-all\"
+    onclick=\"toggleAllCollCheckboxes(this)\" title=\"Select all\" style=\"cursor:pointer\"></th><th>Collection
+    / table</th><th>Lands in Doris</th><th>State</th><th>Lag</th><th>Changes / s</th><th>Deletes</th><th>History</th><th
+    style=\"min-width:160px\"></th></tr></thead><tbody id=\"coll-tbody\"></tbody></table></div>\n
+    \ </div>\n  </div>\n\n  <!-- ── Capture logs ── -->\n  <div class=\"card\" style=\"margin-top:18px\">\n
+    \   <div style=\"display:flex;align-items:center;justify-content:space-between;padding:12px
     16px;border-bottom:1px solid var(--line)\">\n      <div style=\"display:flex;align-items:center;gap:10px;flex-wrap:wrap\">\n
-    \       <b>Capture logs</b>\n        <div class=\"pr\" id=\"log-level-pills\"
-    style=\"gap:5px\">\n          <span class=\"pill on\" onclick=\"setLogLevel(this,'','')\">All</span>\n
-    \         <span class=\"pill\" onclick=\"setLogLevel(this,'actions','')\" style=\"font-weight:600\"
-    title=\"Shows only START and STOP table actions\">Actions</span>\n          <span
-    class=\"pill\" onclick=\"setLogLevel(this,'capture','')\">Capture</span>\n          <span
-    class=\"pill\" onclick=\"setLogLevel(this,'apply','')\">Apply</span>\n          <span
-    class=\"pill\" onclick=\"setLogLevel(this,'routing','')\">Routing</span>\n          <span
-    class=\"pill\" onclick=\"setLogLevel(this,'warnings','')\">Warnings</span>\n          <span
-    class=\"pill\" onclick=\"setLogLevel(this,'errors','')\">Errors</span>\n        </div>\n
-    \       <span class=\"sub\" style=\"font-size:11px\" title=\"Logs are written
-    to /staging/logs/pipeline-{id}.log on the PVC (worker8.local). Last 1000 lines
-    shown. Rotated at 50 MB.\">Last 1000 lines · stored on PVC /staging/logs/</span>\n
+    \       <b>Capture logs</b>\n        <span class=\"sub\" style=\"font-size:11px\"
+    title=\"Raw log file from /staging/logs/pipeline-{id}.log — newest lines at top.
+    Rotated at 50 MB.\">Last 500 lines · raw · stored on PVC /staging/logs/</span>\n
     \     </div>\n      <button class=\"btn sm\" onclick=\"loadCaptureLogs(_curSrcId)\">↻
-    Refresh</button>\n    </div>\n    <div id=\"src-logs-wrap\" style=\"font-family:var(--mono);font-size:12px;line-height:1.6;max-height:320px;overflow-y:auto;padding:12px
-    16px;background:#fafbfc\">\n      <div class=\"sub\" style=\"font-family:inherit\">Loading…</div>\n
+    Refresh</button>\n    </div>\n    <div id=\"src-logs-wrap\" style=\"font-family:var(--mono);font-size:12px;line-height:1.5;max-height:360px;overflow-y:auto;padding:0;background:#0f1117\">\n
+    \     <div class=\"sub\" style=\"font-family:inherit;padding:12px 16px;color:#8b9ab0\">Loading…</div>\n
     \   </div>\n  </div>\n</div>\n</div>\n\n<!-- ══════════════════════════════════════════════════════════\n
     \    PAGE: COLLECTION DETAIL\n══════════════════════════════════════════════════════════
     -->\n<div id=\"pg-coll\" class=\"pg\">\n<div class=\"wrap\">\n  <div class=\"sub\"
@@ -718,32 +714,146 @@ data:
     permanently</button>\n    </div>\n  </div>\n</div>\n\n<!-- ══════════════════════════════════════════════════════════\n
     \    ADD TABLE MODAL\n══════════════════════════════════════════════════════════
     -->\n<div class=\"modal-bg\" id=\"add-table-modal\" onclick=\"if(event.target===this)closeModal('add-table-modal')\">\n
-    \ <div class=\"modal\">\n    <h3>Add table to replication</h3>\n    <p class=\"sub\"
-    style=\"margin-bottom:14px\">The table must have a primary key. For Oracle, supplemental
-    logging must be enabled for all columns (<code>ALTER TABLE ... ADD SUPPLEMENTAL
-    LOG DATA (ALL) COLUMNS</code>).</p>\n    <div class=\"f\">\n      <label>Schema
-    / Database</label>\n      <input class=\"inp\" id=\"at-schema\" placeholder=\"e.g.
-    CACHE_TESTING or public\">\n    </div>\n    <div class=\"f\">\n      <label>Table
-    name</label>\n      <input class=\"inp\" id=\"at-table\" placeholder=\"e.g. INVOICES
-    or orders\">\n    </div>\n    <div class=\"f\">\n      <label>Doris target database
-    <span class=\"sub\">(auto-filled if blank)</span></label>\n      <input class=\"inp\"
-    id=\"at-doris-db\" placeholder=\"e.g. ods_oracle_cache_testing\">\n    </div>\n
-    \   <div class=\"f\">\n      <label>Doris target table <span class=\"sub\">(auto-filled
-    if blank)</span></label>\n      <input class=\"inp\" id=\"at-doris-tbl\" placeholder=\"e.g.
-    invoices\">\n    </div>\n    <details style=\"margin-bottom:12px\">\n      <summary
-    style=\"cursor:pointer;color:var(--acc);font-weight:600;font-size:13px\">▶ Initial
-    load settings</summary>\n      <div style=\"margin-top:10px\">\n        <div class=\"f\">\n
-    \         <label>Snapshot chunk size (rows)</label>\n          <input class=\"inp\"
-    id=\"at-chunk\" type=\"number\" value=\"64000\" min=\"1000\" max=\"1000000\">\n
-    \         <div class=\"fh\">PK-based snapshot: table split into this many rows
-    per chunk. Each chunk is an independent Flink task. Larger = faster but more memory.</div>\n
-    \       </div>\n        <div class=\"f\">\n          <label>Snapshot parallelism
-    (threads)</label>\n          <input class=\"inp\" id=\"at-parallel\" type=\"number\"
-    value=\"2\" min=\"1\" max=\"16\">\n        </div>\n      </div>\n    </details>\n
-    \   <div id=\"at-status\" style=\"font-size:12.5px;margin-bottom:8px\"></div>\n
-    \   <div class=\"modal-foot\">\n      <button class=\"btn\" onclick=\"closeModal('add-table-modal')\">Cancel</button>\n
-    \     <button class=\"btn p\" onclick=\"execAddTable()\">Add table</button>\n
-    \   </div>\n  </div>\n</div>\n\n<!-- ══════════════════════════════════════════════════════════\n
+    \ <div class=\"modal wide\">\n    <h3>Add table to replication</h3>\n\n    <!--
+    Step indicators -->\n    <div class=\"steps\" id=\"at-steps\">\n      <div class=\"step
+    cu\" data-step=\"1\">1 · Select tables</div>\n      <div class=\"step\" data-step=\"2\">2
+    · Source checks</div>\n      <div class=\"step\" data-step=\"3\">3 · Confirm &amp;
+    add</div>\n    </div>\n\n    <!-- ── STEP 1: Select schema + multiple tables ──
+    -->\n    <div id=\"at-step1\">\n      <p class=\"sub\" style=\"margin-bottom:14px\"
+    id=\"at-hint\"></p>\n\n      <!-- Schema / Database -->\n      <div class=\"f\">\n
+    \       <label id=\"at-schema-label\">Schema / Database</label>\n        <div
+    style=\"display:flex;gap:6px;align-items:center\">\n          <select class=\"sel\"
+    id=\"at-schema-sel\" style=\"flex:1\" onchange=\"onAtSchemaChange()\">\n            <option
+    value=\"\">— loading… —</option>\n          </select>\n          <button class=\"btn
+    sm\" onclick=\"atLoadSchemas()\" title=\"Reload from DB\">↻</button>\n        </div>\n
+    \       <div id=\"at-schema-manual-wrap\" style=\"display:none;margin-top:6px\">\n
+    \         <input class=\"inp\" id=\"at-schema-manual\" placeholder=\"Type schema
+    name manually (e.g. CACHE_TESTING)\"\n                 oninput=\"onAtSchemaManualInput()\"
+    style=\"font-family:var(--mono)\">\n        </div>\n        <div class=\"fh\"
+    id=\"at-schema-hint\"></div>\n      </div>\n\n      <!-- Multi-select table list
+    with checkboxes -->\n      <div class=\"f\">\n        <div style=\"display:flex;align-items:center;justify-content:space-between;margin-bottom:6px\">\n
+    \         <label>Tables <span class=\"sub\" id=\"at-table-count-lbl\">(select
+    one or more)</span></label>\n          <div style=\"display:flex;gap:6px;align-items:center\">\n
+    \           <button class=\"btn sm\" onclick=\"atSelectAllTables()\" id=\"at-sel-all-btn\"
+    style=\"display:none\">Select all</button>\n            <button class=\"btn sm\"
+    onclick=\"atClearAllTables()\" id=\"at-clr-all-btn\" style=\"display:none\">Clear</button>\n
+    \           <button class=\"btn sm\" onclick=\"atLoadTables()\" title=\"Reload\">↻</button>\n
+    \         </div>\n        </div>\n        <div class=\"fh\" id=\"at-table-hint\">Pick
+    a schema above first.</div>\n        <!-- Searchable table list with checkboxes
+    -->\n        <div id=\"at-table-search-wrap\" style=\"display:none;margin-top:6px;margin-bottom:4px\">\n
+    \         <input class=\"inp\" id=\"at-table-search-inp\" placeholder=\"Search
+    tables…\" oninput=\"atFilterTableList()\" style=\"font-size:12.5px;padding:5px
+    10px\">\n        </div>\n        <div id=\"at-table-list\" style=\"max-height:200px;overflow-y:auto;border:1px
+    solid var(--line);border-radius:7px;background:#fff;display:none\">\n          <!--
+    rows rendered by JS -->\n        </div>\n        <!-- Single-table legacy fallback
+    (hidden when multi-select is active) -->\n        <div id=\"at-table-single-wrap\">\n
+    \         <select class=\"sel\" id=\"at-table-sel\" style=\"display:none\" onchange=\"onAtTableChange()\">\n
+    \           <option value=\"\">— select schema/database first —</option>\n          </select>\n
+    \       </div>\n      </div>\n\n      <!-- Doris target database -->\n      <div
+    class=\"f\">\n        <label>Doris target database <span class=\"sub\">(auto-filled
+    if blank)</span></label>\n        <select class=\"sel\" id=\"at-doris-db-sel\"
+    onchange=\"onAtDorisDbChange()\">\n          <option value=\"\">— auto (backend
+    will choose) —</option>\n        </select>\n        <div class=\"fh\">Leave blank
+    → backend picks <code>ods_&lt;source_name&gt;</code>.</div>\n      </div>\n\n
+    \     <!-- Doris target table (single-table only) -->\n      <div class=\"f\"
+    id=\"at-doris-tbl-wrap\">\n        <label>Doris target table <span class=\"sub\">(auto-create
+    if blank, single table only)</span></label>\n        <select class=\"sel\" id=\"at-doris-tbl-sel\"
+    onchange=\"onAtDorisTblChange()\">\n          <option value=\"\">— auto-create
+    from source columns —</option>\n        </select>\n        <div class=\"fh\" id=\"at-doris-tbl-hint\">Leave
+    blank → auto-created with compatible column types.</div>\n      </div>\n\n      <!--
+    Column mapping preview (single table only) -->\n      <div id=\"at-col-preview\"
+    style=\"display:none;margin-bottom:12px\">\n        <div style=\"display:flex;align-items:center;justify-content:space-between;margin-bottom:6px\">\n
+    \         <b style=\"font-size:13px\">Column mapping preview</b>\n          <span
+    class=\"sub\" style=\"font-size:11px\" id=\"at-col-preview-sub\"></span>\n        </div>\n
+    \       <div style=\"max-height:160px;overflow-y:auto;border:1px solid var(--line);border-radius:7px\">\n
+    \         <table class=\"t\" style=\"font-size:12px\">\n            <thead><tr><th>Source
+    column</th><th>Source type</th><th>Doris type</th><th>PK</th></tr></thead>\n            <tbody
+    id=\"at-col-tbody\"></tbody>\n          </table>\n        </div>\n      </div>\n\n
+    \     <div class=\"modal-foot\">\n        <button class=\"btn\" onclick=\"closeModal('add-table-modal')\">Cancel</button>\n
+    \       <button class=\"btn p\" id=\"at-next-btn\" onclick=\"atGoStep2()\">Next:
+    Run checks →</button>\n      </div>\n    </div>\n\n    <!-- ── STEP 2: Prerequisite
+    checks (source prereqs + supplemental logging + duplicate) ── -->\n    <div id=\"at-step2\"
+    style=\"display:none\">\n      <p class=\"sub\" style=\"margin-bottom:12px\">Running
+    prerequisite checks before adding <b id=\"at-step2-title\">the table(s)</b>…</p>\n\n
+    \     <!-- Check list -->\n      <div id=\"at-checks-list\" style=\"border:1px
+    solid var(--line);border-radius:8px;overflow:hidden;margin-bottom:14px\">\n        <div
+    style=\"padding:14px;text-align:center;color:var(--mute)\">Running checks…</div>\n
+    \     </div>\n\n      <!-- Error / blocking message -->\n      <div id=\"at-checks-err\"
+    style=\"display:none;padding:10px 14px;border-radius:8px;background:var(--err-bg);border:1px
+    solid var(--err);font-size:12.5px;margin-bottom:12px\"></div>\n\n      <div class=\"modal-foot\">\n
+    \       <button class=\"btn\" onclick=\"atGoStep1()\">← Back</button>\n        <button
+    class=\"btn p\" id=\"at-checks-next-btn\" disabled onclick=\"atGoStep3()\">Next:
+    Confirm →</button>\n      </div>\n    </div>\n\n    <!-- ── STEP 3: PK / unique
+    column + confirm ── -->\n    <div id=\"at-step3\" style=\"display:none\">\n      <!--
+    PK status banner -->\n      <div id=\"at-pk-banner\" style=\"padding:10px 14px;border-radius:8px;font-size:12.5px;margin-bottom:12px\"></div>\n\n
+    \     <!-- No-PK: prompt for unique column (required to proceed) -->\n      <div
+    id=\"at-unique-col-wrap\" style=\"display:none;margin-bottom:14px\">\n        <div
+    class=\"f\">\n          <label>Unique column <span style=\"color:var(--err)\">*</span></label>\n
+    \         <input class=\"inp\" id=\"at-unique-col\" placeholder=\"e.g. CUSTOMER_ID,
+    order_id, ROWID\"\n                 style=\"font-family:var(--mono)\">\n          <div
+    class=\"fh\">\n            This column must have unique, non-null values in every
+    row (acts as the replication key).\n            It will be used instead of a primary
+    key for CDC change tracking and chunked snapshot.\n          </div>\n        </div>\n
+    \     </div>\n\n      <!-- Summary of what will be added -->\n      <div id=\"at-step3-summary\"
+    style=\"background:#f7f8fa;border:1px solid var(--line);border-radius:8px;padding:12px
+    14px;font-size:13px;margin-bottom:14px\"></div>\n\n      <div id=\"at-status\"
+    style=\"font-size:12.5px;margin-bottom:8px\"></div>\n      <div class=\"modal-foot\">\n
+    \       <button class=\"btn\" onclick=\"atGoStep2()\">← Back</button>\n        <button
+    class=\"btn p\" id=\"at-add-btn\" onclick=\"execAddTable()\">Add table</button>\n
+    \     </div>\n    </div>\n  </div>\n</div>\n\n<!-- ══════════════════════════════════════════════════════════\n
+    \    DATA REFRESH MODAL — initial load settings\n     All snapshot/TM/parallelism
+    config lives HERE, not in Add Table.\n══════════════════════════════════════════════════════════
+    -->\n<div class=\"modal-bg\" id=\"data-refresh-modal\" onclick=\"if(event.target===this)closeModal('data-refresh-modal')\">\n
+    \ <div class=\"modal wide\">\n    <h3 id=\"dr-title\">Data Refresh — Initial Load</h3>\n
+    \   <p class=\"sub\" style=\"margin-bottom:14px\" id=\"dr-sub\">Configure and
+    start a full snapshot for this table.</p>\n\n    <!-- Multi-table info banner
+    -->\n    <div id=\"dr-multi-info\" style=\"display:none;padding:9px 12px;border-radius:7px;background:var(--acc-bg);border:1px
+    solid var(--acc);font-size:12.5px;margin-bottom:10px\">\n      <b style=\"color:var(--acc)\"
+    id=\"dr-multi-label\"></b>\n      <div id=\"dr-multi-list\" style=\"margin-top:4px;font-family:var(--mono);font-size:11px;color:var(--acc)\"></div>\n
+    \   </div>\n\n    <!-- SCN / LSN info -->\n    <div style=\"padding:9px 12px;border-radius:7px;background:#f0faf4;border:1px
+    solid #a3d9b8;font-size:12.5px;margin-bottom:10px\">\n      <b style=\"color:var(--ok)\">✓
+    Doris table(s) will be TRUNCATED before snapshot</b> — all existing data removed,
+    then fresh load.\n      Current SCN / LSN is captured before truncation so no
+    CDC changes are missed.\n      <span id=\"dr-scn-val\" style=\"display:none;margin-left:8px;font-family:var(--mono);font-size:12px;color:var(--ok)\"></span>\n
+    \   </div>\n\n    <!-- Snapshot chunk size -->\n    <div class=\"f\">\n      <label>Snapshot
+    chunk size (rows)</label>\n      <input class=\"inp\" id=\"dr-chunk\" type=\"number\"
+    placeholder=\"e.g. 50000 (blank = server default)\" min=\"100\" max=\"10000000\">\n
+    \     <div class=\"fh\">Table is split into sub-ranges of this many rows by PK.
+    Each range = one independent Flink task. Leave blank to use the connector default.</div>\n
+    \   </div>\n\n    <!-- PK / unique column -->\n    <div class=\"f\">\n      <label>PK
+    / Unique column for chunking <span class=\"sub\">(auto-detected if blank)</span></label>\n
+    \     <input class=\"inp\" id=\"dr-pk-col\" type=\"text\" placeholder=\"e.g. CUSTOMER_ID\"
+    style=\"font-family:var(--mono)\">\n      <div class=\"fh\">Used to split the
+    snapshot range. Leave blank to use the detected primary key.</div>\n    </div>\n\n
+    \   <!-- Parallelism + TM replicas -->\n    <div style=\"display:grid;grid-template-columns:1fr
+    1fr;gap:12px\">\n      <div class=\"f\">\n        <label>Snapshot parallelism
+    (threads)</label>\n        <input class=\"inp\" id=\"dr-parallel\" type=\"number\"
+    placeholder=\"e.g. 4\" min=\"1\" max=\"64\" oninput=\"drRecomputeParallel()\">\n
+    \       <div class=\"fh\" id=\"dr-parallel-hint\">Concurrent chunk tasks. Each
+    thread consumes one Flink task slot.</div>\n      </div>\n      <div class=\"f\">\n
+    \       <label>TM replicas for this table</label>\n        <input class=\"inp\"
+    id=\"dr-tm-replicas\" type=\"number\" placeholder=\"1\" min=\"1\" max=\"16\" oninput=\"drRecomputeParallel()\">\n
+    \       <div class=\"fh\">Number of Task Manager pods to dedicate. Leave blank
+    to use the shared cluster pool.</div>\n      </div>\n    </div>\n\n    <!-- TM
+    slots -->\n    <div class=\"f\" style=\"margin-top:4px\">\n      <label>Slots
+    per TM</label>\n      <input class=\"inp\" id=\"dr-tm-slots\" type=\"number\"
+    placeholder=\"1\" min=\"1\" max=\"32\" oninput=\"drRecomputeParallel()\">\n      <div
+    class=\"fh\" id=\"dr-tm-slots-hint\">Task slots per TM pod for this table.</div>\n
+    \   </div>\n\n    <!-- Parallelism summary -->\n    <div id=\"dr-parallel-summary\"
+    style=\"font-size:12px;color:var(--mute);background:#f7f8fa;border-radius:6px;padding:7px
+    12px;margin-bottom:12px\"></div>\n\n    <!-- Timestamp column (optional advanced)
+    -->\n    <details style=\"margin-bottom:12px;border:1px solid var(--line);border-radius:8px;padding:0\">\n
+    \     <summary style=\"cursor:pointer;font-size:13px;padding:9px 14px;color:var(--mute)\">▶
+    Advanced: timestamp column</summary>\n      <div style=\"padding:10px 14px\">\n
+    \       <div class=\"f\">\n          <label>Timestamp column</label>\n          <input
+    class=\"inp\" id=\"dr-ts-col\" type=\"text\" placeholder=\"e.g. CREATED_AT, updated_at\">\n
+    \         <div class=\"fh\">Optional. When set the snapshot is also chunked by
+    time ranges in addition to PK ranges — useful for large historical tables where
+    rows are mostly append-only.</div>\n        </div>\n      </div>\n    </details>\n\n
+    \   <div id=\"dr-status\" style=\"font-size:12.5px;margin-bottom:8px\"></div>\n
+    \   <div class=\"modal-foot\">\n      <button class=\"btn\" onclick=\"closeModal('data-refresh-modal')\">Cancel</button>\n
+    \     <button class=\"btn p\" id=\"dr-start-btn\" onclick=\"execDataRefresh()\">Start
+    data refresh</button>\n    </div>\n  </div>\n</div>\n\n<!-- ══════════════════════════════════════════════════════════\n
     \    FIELD RULE MODAL\n══════════════════════════════════════════════════════════
     -->\n<div class=\"modal-bg\" id=\"field-rule-modal\" onclick=\"if(event.target===this)closeModal('field-rule-modal')\">\n
     \ <div class=\"modal\">\n    <h3 id=\"frm-title\">Set field rule</h3>\n    <p
@@ -855,16 +965,18 @@ data:
     body:JSON.stringify(body)})\n    .then(function(r){ return r.ok ? r.json() : r.json().then(function(e){
     throw new Error(e.detail||'Error '+r.status); }); })\n    .then(cb)\n    .catch(function(e){
     if(fail) fail(e); else toast('⚠ '+e.message); });\n}\nfunction apiDel(path, cb,
-    fail){\n  fetch('/api/cdc' + path, {method:'DELETE'})\n    .then(function(r){
-    return r.ok ? r.json() : Promise.reject('HTTP '+r.status); })\n    .then(cb)\n
-    \   .catch(function(e){ if(fail) fail(e); else toast('⚠ '+e); });\n}\n\n// ═══════════════════════════════════════════════════════════\n//
+    fail){\n  fetch('/api/cdc' + path, {method:'DELETE'})\n    .then(function(r){\n
+    \     if(r.ok){ cb(); return; }\n      return r.json()\n        .catch(function(){
+    return {}; })\n        .then(function(e){ return Promise.reject(new Error(e.detail
+    || 'HTTP '+r.status)); });\n    })\n    .catch(function(e){ if(fail) fail(e);
+    else toast('⚠ '+(e.message||e)); });\n}\n\n// ═══════════════════════════════════════════════════════════\n//
     TOAST\n// ═══════════════════════════════════════════════════════════\nfunction
     toast(msg){ var t=document.getElementById('toast'); t.textContent=msg; t.classList.add('show');
     setTimeout(function(){t.classList.remove('show');},2800); }\n\n// ═══════════════════════════════════════════════════════════\n//
     NAVIGATION\n// ═══════════════════════════════════════════════════════════\nvar
     _pages = ['sources','source','coll','alerts','connections','setup','settings'];\nfunction
     showPg(id){\n  _pages.forEach(function(p){ document.getElementById('pg-'+p).classList.toggle('on',
-    p===id); });\n}\nfunction showTab(tab){\n  document.querySelectorAll('.hd-tab').forEach(function(t){
+    p===id); });\n}\nfunction showTab(tab){\n  _stopLogAutoRefresh();\n  document.querySelectorAll('.hd-tab').forEach(function(t){
     t.classList.toggle('on', t.dataset.tab===tab); });\n  if(tab==='sources'){    showPg('sources');
     \    loadSources(); }\n  else if(tab==='alerts'){showPg('alerts');      loadAlerts();
     }\n  else if(tab==='connections'){ showPg('connections'); loadConnectionsPage();
@@ -875,10 +987,11 @@ data:
     SOURCES LIST\n// ═══════════════════════════════════════════════════════════\nfunction
     stateChip(s){\n  var sl = (s||'').toLowerCase();\n  var display = {\n    'running':
     \     'Running',\n    'snapshotting': 'Snapshotting',\n    'pending':      'Pending',\n
-    \   'stopped':      'Stopped',\n    'paused':       'Stopped',\n    'error':        'Failed',\n
-    \   'failed':       'Failed',\n  }[sl] || (s ? (s.charAt(0).toUpperCase()+s.slice(1))
-    : 'Pending');\n  var cls = {\n    'Running':      'ok',\n    'Snapshotting': 'a',\n
-    \   'Pending':      'p',\n    'Stopped':      'w',\n    'Failed':       'e',\n
+    \   'configured':   'Configured',\n    'stopped':      'Stopped',\n    'paused':
+    \      'Stopped',\n    'error':        'Failed',\n    'failed':       'Failed',\n
+    \ }[sl] || (s ? (s.charAt(0).toUpperCase()+s.slice(1)) : 'Pending');\n  var cls
+    = {\n    'Running':      'ok',\n    'Snapshotting': 'a',\n    'Configured':   'a',\n
+    \   'Pending':      '',\n    'Stopped':      'w',\n    'Failed':       'e',\n
     \ }[display] || '';\n  return '<span class=\"chip '+cls+'\">'+esc(display)+'</span>';\n}\nfunction
     esc(s){ return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\"/g,'&quot;');
     }\n\nfunction loadSources(){\n  apiGet('/sources', function(list){\n    _sources
@@ -1006,21 +1119,20 @@ data:
     \   document.getElementById('btn-pause').className   = 'btn '+(src.status==='paused'?'p':'d');\n
     \   document.getElementById('src-coll-label').textContent = (conn.database||'source')+'
     → Doris';\n    renderDbList(src, conn);\n    renderLagChart(srcId);\n    renderCollections();\n
-    \   _loadCollectionsForSource(srcId);\n    // Reset log filters and load for this
-    source\n    _logPhaseFilter = '';\n    _logLevelFilter = '';\n    document.querySelectorAll('#log-level-pills
-    .pill').forEach(function(p,i){ p.classList.toggle('on', i===0); });\n    loadCaptureLogs(srcId);\n
-    \   // Load Task Manager status for this source\n    loadTMStatus(srcId);\n  },
-    function(){ toast('Could not load source details'); });\n}\n\nvar _srcColls      =
-    [];\nvar _srcDetailSrcType = '';   // source_type of the currently open source
-    detail\nvar _srcRateUnit   = 's';     // per-source detail rate unit: 's' | 'min'
-    | 'hr' | 'day'\n\nfunction setSrcRateUnit(unit, el){\n  _srcRateUnit = unit;\n
-    \ document.querySelectorAll('#src-rate-pills .pill').forEach(function(p){ p.classList.remove('on');
-    });\n  el.classList.add('on');\n  var label = {'s':'Changes / s','min':'Changes
-    / min','hr':'Changes / hr','day':'Changes / day'}[unit];\n  var lbl = document.getElementById('src-cps-label');\n
-    \ if(lbl) lbl.textContent = label;\n  _renderSrcDetailKPIs();\n}\n\nfunction _renderSrcDetailKPIs(){\n
-    \ // Recompute min-lag and sum-cps from the already-loaded _srcColls array.\n
-    \ var lags    = _srcColls.map(function(c){ return c.lag_ms; }).filter(function(v){
-    return v!=null; });\n  var cpsVals = _srcColls.map(function(c){ return c.changes_per_sec||0;
+    \   _loadCollectionsForSource(srcId);\n    // Load raw logs for this source\n
+    \   loadCaptureLogs(srcId);\n    // Load Task Manager status for this source\n
+    \   loadTMStatus(srcId);\n  }, function(){ toast('Could not load source details');
+    });\n}\n\nvar _srcColls      = [];\nvar _srcDetailSrcType = '';   // source_type
+    of the currently open source detail\nvar _srcRateUnit   = 's';     // per-source
+    detail rate unit: 's' | 'min' | 'hr' | 'day'\n\nfunction setSrcRateUnit(unit,
+    el){\n  _srcRateUnit = unit;\n  document.querySelectorAll('#src-rate-pills .pill').forEach(function(p){
+    p.classList.remove('on'); });\n  el.classList.add('on');\n  var label = {'s':'Changes
+    / s','min':'Changes / min','hr':'Changes / hr','day':'Changes / day'}[unit];\n
+    \ var lbl = document.getElementById('src-cps-label');\n  if(lbl) lbl.textContent
+    = label;\n  _renderSrcDetailKPIs();\n}\n\nfunction _renderSrcDetailKPIs(){\n  //
+    Recompute min-lag and sum-cps from the already-loaded _srcColls array.\n  var
+    lags    = _srcColls.map(function(c){ return c.lag_ms; }).filter(function(v){ return
+    v!=null; });\n  var cpsVals = _srcColls.map(function(c){ return c.changes_per_sec||0;
     });\n  var minLag  = lags.length ? Math.min.apply(null, lags) : null;\n  var sumCps
     \ = _srcColls.length ? cpsVals.reduce(function(a,b){return a+b;},0) : null;\n
     \ var isMongo = _srcDetailSrcType.toLowerCase() === 'mongodb';\n\n  // Min lag\n
@@ -1050,23 +1162,39 @@ data:
     \   }).join('');\n  }, function(){\n    var n = (conn&&conn.database)||'—';\n
     \   document.getElementById('src-db-list').innerHTML = '<div style=\"padding:11px
     16px\"><b>'+esc(n)+'</b></div>';\n  });\n}\n\nfunction renderCollections(){\n
-    \ var q = (document.getElementById('coll-q').value||'').toLowerCase();\n  var
-    activePill = (document.querySelector('#coll-pills .pill.on')||{}).textContent||'';\n
-    \ var pillFilter = activePill.replace(/All \\d+/,'').trim();\n  var rows = _srcColls.filter(function(c){\n
-    \   var nameMatch = !q || (c.collection_name||'').toLowerCase().includes(q)\n
-    \                      || (c.source_database||'').toLowerCase().includes(q)\n
-    \                      || (c.doris_db||'').toLowerCase().includes(q)\n                       ||
-    (c.doris_table||'').toLowerCase().includes(q);\n    var pillMatch = !pillFilter
-    || (c.status||'').toLowerCase() === pillFilter.toLowerCase();\n    return nameMatch
-    && pillMatch;\n  });\n  var pills = ['All '+_srcColls.length,'Pending','Running'];\n
-    \ document.getElementById('coll-pills').innerHTML = pills.map(function(p,i){\n
-    \   return '<span class=\"pill'+(i===0?' on':'')+'\" onclick=\"filterCollPill(this)\">'+esc(p)+'</span>';\n
-    \ }).join('');\n  var tb = document.getElementById('coll-tbody');\n  if(!rows.length){
-    tb.innerHTML = '<tr><td colspan=\"8\" class=\"empty\">No collections/tables yet.
-    <a href=\"#\" onclick=\"openAddTableModal()\" style=\"color:var(--acc)\">Add one
-    →</a></td></tr>'; return; }\n  // Determine which process type is running (from
-    live status) for per-table state\n  var captureUp = _procStatus.capture_running;\n
-    \ tb.innerHTML = rows.map(function(c){\n    var rawSt = (c.status || 'pending').toLowerCase();\n
+    \ var q = (document.getElementById('coll-q').value||'').toLowerCase();\n  // Preserve
+    active pill key across re-renders so stop/start don't reset the selection.\n  //
+    Use data-key attribute (not textContent) — textContent includes the badge count
+    which breaks the filter.\n  var _activePillEl = document.querySelector('#coll-pills
+    .pill.on');\n  var pillFilter    = _activePillEl ? (_activePillEl.dataset.key
+    || '') : '';\n  var rows = _srcColls.filter(function(c){\n    var nameMatch =
+    !q || (c.collection_name||'').toLowerCase().includes(q)\n                       ||
+    (c.source_database||'').toLowerCase().includes(q)\n                       || (c.doris_db||'').toLowerCase().includes(q)\n
+    \                      || (c.doris_table||'').toLowerCase().includes(q);\n    var
+    pillMatch = !pillFilter || (c.status||'').toLowerCase() === pillFilter;\n    return
+    nameMatch && pillMatch;\n  });\n  // Count per-status for pill badges\n  var nAll
+    \     = _srcColls.length;\n  var nPending  = _srcColls.filter(function(c){ return
+    (c.status||'').toLowerCase()==='pending' || (c.status||'').toLowerCase()==='configured';
+    }).length;\n  var nRunning  = _srcColls.filter(function(c){ return (c.status||'').toLowerCase()==='running'
+    || (c.status||'').toLowerCase()==='snapshotting'; }).length;\n  var nStopped  =
+    _srcColls.filter(function(c){ return (c.status||'').toLowerCase()==='paused';
+    }).length;\n  var pillDefs  = [\n    {label:'All '+nAll,       key:''},\n    {label:'Pending',
+    \        key:'pending'},\n    {label:'Running',         key:'running'},\n    {label:'Stopped',
+    \        key:'paused'},\n  ];\n  document.getElementById('coll-pills').innerHTML
+    = pillDefs.map(function(pd){\n    // Re-activate whichever pill was active before
+    (by matching its key to current pillFilter).\n    var isActive = (pd.key === pillFilter)
+    || (pd.key === '' && pillFilter === '');\n    var cnt = pd.key===''?nAll: pd.key==='pending'?nPending:
+    pd.key==='running'?nRunning: nStopped;\n    var badge = cnt>0 ? ' <span style=\"background:#e0e3ea;border-radius:8px;padding:0
+    5px;font-size:11px\">'+cnt+'</span>' : '';\n    // data-key stores the filter
+    key so we don't have to parse textContent (which includes the badge number)\n
+    \   return '<span class=\"pill'+(isActive?' on':'')+'\" data-key=\"'+pd.key+'\"
+    onclick=\"filterCollPill(this)\">'+esc(pd.label)+badge+'</span>';\n  }).join('');\n
+    \ var tb = document.getElementById('coll-tbody');\n  if(!rows.length){ tb.innerHTML
+    = '<tr><td colspan=\"9\" class=\"empty\">No collections/tables yet. <a href=\"#\"
+    onclick=\"openAddTableModal()\" style=\"color:var(--acc)\">Add one →</a></td></tr>';
+    return; }\n  // Determine which process type is running (from live status) for
+    per-table state\n  var captureUp = _procStatus.capture_running;\n  tb.innerHTML
+    = rows.map(function(c){\n    var rawSt = (c.status || 'pending').toLowerCase();\n
     \   // Show the actual DB status directly.\n    // 'paused' maps to Stopped for
     user-facing display.\n    var displaySt = rawSt === 'paused' ? 'stopped' : rawSt;\n
     \   var stDisplay = displaySt.charAt(0).toUpperCase() + displaySt.slice(1);\n
@@ -1084,81 +1212,83 @@ data:
     onclick=\"closeActMenus();showCollDetail('+c.id+')\">Open</button>'+\n          '<button
     class=\"ok\" onclick=\"closeActMenus();openTableStopModal('+c.id+',\\''+esc(c.collection_name)+'\\')\">■
     Stop</button>'+\n          '<button class=\"ok\" onclick=\"closeActMenus();openTableStartModal('+c.id+',\\''+esc(c.collection_name)+'\\')\">▶
-    Start</button>'+\n          '<hr class=\"act-sep\">'+\n          '<button class=\"d\"
-    onclick=\"closeActMenus();openTableDeleteModal('+c.id+',\\''+esc(c.collection_name)+'\\')\">✕
-    Delete</button>'+\n        '</div>'+\n      '</div>';\n    return '<tr onclick=\"showCollDetail('+c.id+')\">'+\n
-    \     '<td><b>'+esc(c.collection_name||'—')+'</b><div class=\"sub\">'+esc(c.source_database||'')+'</div></td>'+\n
-    \     '<td>'+dorisLand+'</td>'+\n      '<td>'+stateChip(stDisplay)+'</td>'+\n
-    \     '<td>'+esc(lagTxt)+'</td>'+\n      '<td>'+esc(cpsTxt)+'</td>'+\n      '<td>'+esc(c.delete_mode||c.del_mode||'—')+'</td>'+\n
-    \     '<td>'+(c.history_on?'<span class=\"chip a\">on</span>':'<span class=\"sub\">off</span>')+'</td>'+\n
-    \     '<td style=\"white-space:nowrap;text-align:right\">'+actMenu+'</td></tr>';\n
-    \ }).join('');\n}\nfunction filterCollPill(el){ document.querySelectorAll('#coll-pills
-    .pill').forEach(function(p){p.classList.remove('on');}); el.classList.add('on');
-    }\n\nfunction renderLagChart(srcId){\n  var el = document.getElementById('src-lag-chart');\n
-    \ el.innerHTML = '<div class=\"sub\" style=\"font-size:11px;line-height:100%\">Loading…</div>';\n
-    \ apiGet('/metrics/'+srcId+'/lag-history', function(pts){\n    if(!pts.length){
-    el.innerHTML='<div class=\"sub\" style=\"font-size:11px\">No data</div>'; return;
-    }\n    var maxLag = pts.reduce(function(m,p){ return Math.max(m,p.max_lag_ms||0);
+    Start</button>'+\n          '<button onclick=\"closeActMenus();openDataRefreshModal(['+c.id+'],\\''+esc(c.source_database||'')+'\\')\">↺
+    Data Refresh</button>'+\n          '<hr class=\"act-sep\">'+\n          '<button
+    class=\"d\" onclick=\"closeActMenus();openTableDeleteModal('+c.id+',\\''+esc(c.collection_name)+'\\')\">✕
+    Delete</button>'+\n        '</div>'+\n      '</div>';\n    return '<tr>'+\n      '<td
+    style=\"width:28px\" onclick=\"event.stopPropagation()\">'+\n        '<input type=\"checkbox\"
+    class=\"coll-ck\" data-id=\"'+c.id+'\" data-name=\"'+esc(c.collection_name)+'\"
+    data-src=\"'+esc(c.source_database||'')+'\" onchange=\"updateBulkActionsBar()\"
+    style=\"cursor:pointer\">'+\n      '</td>'+\n      '<td onclick=\"showCollDetail('+c.id+')\"
+    style=\"cursor:pointer\"><b>'+esc(c.collection_name||'—')+'</b><div class=\"sub\">'+esc(c.source_database||'')+'</div></td>'+\n
+    \     '<td onclick=\"showCollDetail('+c.id+')\" style=\"cursor:pointer\">'+dorisLand+'</td>'+\n
+    \     '<td onclick=\"showCollDetail('+c.id+')\" style=\"cursor:pointer\">'+stateChip(stDisplay)+'</td>'+\n
+    \     '<td onclick=\"showCollDetail('+c.id+')\" style=\"cursor:pointer\">'+esc(lagTxt)+'</td>'+\n
+    \     '<td onclick=\"showCollDetail('+c.id+')\" style=\"cursor:pointer\">'+esc(cpsTxt)+'</td>'+\n
+    \     '<td onclick=\"showCollDetail('+c.id+')\" style=\"cursor:pointer\">'+esc(c.delete_mode||c.del_mode||'—')+'</td>'+\n
+    \     '<td onclick=\"showCollDetail('+c.id+')\" style=\"cursor:pointer\">'+(c.history_on?'<span
+    class=\"chip a\">on</span>':'<span class=\"sub\">off</span>')+'</td>'+\n      '<td
+    style=\"white-space:nowrap;text-align:right\">'+actMenu+'</td></tr>';\n  }).join('');\n
+    \ // Update bulk-actions bar based on current checkbox state\n  updateBulkActionsBar();\n}\nfunction
+    filterCollPill(el){\n  document.querySelectorAll('#coll-pills .pill').forEach(function(p){p.classList.remove('on');});\n
+    \ el.classList.add('on');\n  renderCollections();  // re-render immediately so
+    the table updates when a pill is clicked\n}\n\nfunction renderLagChart(srcId){\n
+    \ var el = document.getElementById('src-lag-chart');\n  el.innerHTML = '<div class=\"sub\"
+    style=\"font-size:11px;line-height:100%\">Loading…</div>';\n  apiGet('/metrics/'+srcId+'/lag-history',
+    function(pts){\n    if(!pts.length){ el.innerHTML='<div class=\"sub\" style=\"font-size:11px\">No
+    data</div>'; return; }\n    var maxLag = pts.reduce(function(m,p){ return Math.max(m,p.max_lag_ms||0);
     },1);\n    el.innerHTML = pts.map(function(p){\n      var v = (p.max_lag_ms||0)/1000;\n
     \     var h = Math.max(6, (p.max_lag_ms/maxLag)*100);\n      return '<div title=\"'+v.toFixed(1)+'
     s\" style=\"flex:1;height:'+h+'%;background:'+(v>5?'#f08c00':'var(--acc)')+';border-radius:2px
     2px 0 0;opacity:.85\"></div>';\n    }).join('');\n  }, function(){\n    var lag=[3,2,3,2,2,8,4,3,2,3,2,2,3,4,3,2,2,2,2,3,2,2,2,1];\n
     \   el.innerHTML=lag.map(function(v){\n      return '<div title=\"'+v+' s\" style=\"flex:1;height:'+Math.max(6,v/8*100)+'%;background:var(--acc);border-radius:2px
     2px 0 0;opacity:.85\"></div>';\n    }).join('');\n  });\n}\n\n// ═══════════════════════════════════════════════════════════\n//
-    CAPTURE LOGS\n// ═══════════════════════════════════════════════════════════\nvar
-    _logPhaseFilter = '';  // 'capture' | 'apply' | '' = all\nvar _logLevelFilter
-    = '';  // 'WARN' | 'ERROR' | '' = all\nvar _logLines = [];\n\nfunction loadCaptureLogs(srcId){\n
-    \ if(!srcId) return;\n  var wrap = document.getElementById('src-logs-wrap');\n
-    \ if(!wrap) return;\n  wrap.innerHTML = '<div class=\"sub\" style=\"font-family:var(--mono)\">Loading…</div>';\n
-    \ // GET /api/cdc/logs/{id}          → all phases (All tab)\n  // GET /api/cdc/logs/{id}/actions
-    \ → [START]/[STOP] entries only\n  // GET /api/cdc/logs/{id}/capture  → capture
-    phase only\n  // GET /api/cdc/logs/{id}/apply    → apply phase only\n  var subpath
-    = _logPhaseFilter ? '/'+_logPhaseFilter : '';\n  apiGet('/logs/'+srcId+subpath,
-    function(resp){\n    _logLines = Array.isArray(resp) ? resp : (resp.logs || []);\n
-    \   renderLogs();\n  }, function(){\n    _logLines = [];\n    wrap.innerHTML =
-    '<div class=\"sub\" style=\"font-family:var(--mono);color:var(--warn)\">Could
-    not load logs — check the CDC API is running (cdc-api in the cdc namespace).</div>';\n
-    \ });\n}\n\nfunction renderLogs(){\n  var wrap = document.getElementById('src-logs-wrap');\n
-    \ if(!wrap) return;\n  var lines = _logLines;\n  // Client-side level filter (WARN/ERROR)
-    applied on top of already-fetched lines\n  if(_logLevelFilter){\n    lines = lines.filter(function(l){
-    return (l.level||'').toUpperCase() === _logLevelFilter; });\n  }\n  if(!lines.length){\n
-    \   var hint = _logPhaseFilter || _logLevelFilter\n      ? ' matching the selected
-    filter'\n      : ' — replication hasn\\'t started yet or no activity logged yet';\n
-    \   wrap.innerHTML = '<div class=\"sub\" style=\"font-family:var(--mono)\">No
-    log entries'+hint+'.</div>';\n    return;\n  }\n  wrap.innerHTML = lines.map(function(l){\n
-    \   var lvl   = (l.level||'INFO').toUpperCase();\n    var msg   = l.message||l.msg||JSON.stringify(l);\n
-    \   var ts    = l.created_at||l.ts||l.timestamp||l.time||'';\n    if(ts && ts.length>19)
-    ts = ts.substring(0,19).replace('T',' ');\n\n    // Detect [START]/[STOP] action
-    entries — highlight distinctively\n    var isStart = msg.indexOf('[START]') ===
-    0;\n    var isStop  = msg.indexOf('[STOP]')  === 0;\n    var isAction = isStart
-    || isStop;\n\n    var rowBg    = isStart ? 'background:#edfbf0;border-left:3px
-    solid var(--ok)' :\n                   isStop  ? 'background:#fff8f0;border-left:3px
-    solid #f08c00' : '';\n    var color    = isAction ? 'var(--ink)' :\n                   lvl==='ERROR'?'var(--err)':
-    lvl==='WARN'?'var(--warn)': lvl==='DEBUG'?'var(--faint)': 'var(--ink)';\n\n    //
-    For [START]/[STOP] entries, split on ' | ' and render each part on its own line\n
-    \   var msgHtml;\n    if(isAction){\n      var parts = msg.split(' | ');\n      msgHtml
-    = parts.map(function(p,i){\n        var styled = esc(p);\n        if(i===0){\n
-    \         // First part: bold action label\n          styled = '<b>'+styled+'</b>';\n
-    \       }\n        return '<div style=\"padding-left:'+(i===0?'0':'16px')+'\">'+styled+'</div>';\n
-    \     }).join('');\n    } else {\n      msgHtml = '<span style=\"white-space:pre-wrap;word-break:break-all\">'+esc(msg)+'</span>';\n
-    \   }\n\n    var phase  = l.phase && !isAction ? '<span style=\"color:var(--faint);margin-right:8px\">['+esc(l.phase)+']</span>'
-    : '';\n    var tsStr  = ts ? '<span style=\"color:var(--faint);margin-right:10px;flex-shrink:0\">'+esc(ts)+'</span>'
-    : '';\n    var lvlStr = '<span style=\"color:'+color+';font-weight:600;min-width:50px;display:inline-block;margin-right:6px;flex-shrink:0\">'+esc(lvl)+'</span>';\n\n
-    \   // Extra context (table, rows_applied, flink_job_id)\n    var extra = '';\n
-    \   if(l.table_name)     extra += ' <span class=\"sub\">['+esc(l.table_name)+']</span>';\n
-    \   if(l.rows_applied!=null) extra += ' <span class=\"sub\">rows:'+l.rows_applied+'</span>';\n
-    \   if(l.flink_job_id)   extra += ' <span class=\"sub\">job:'+esc(l.flink_job_id)+'</span>';\n\n
-    \   return '<div style=\"padding:5px 8px;margin:2px 0;border-radius:4px;border-bottom:1px
-    solid var(--line2);'+rowBg+'\">'+\n             '<div style=\"display:flex;align-items:flex-start\">'+tsStr+lvlStr+phase+\n
-    \            '<div style=\"flex:1\">'+msgHtml+extra+'</div>'+\n           '</div></div>';\n
-    \ }).join('');\n  wrap.scrollTop = wrap.scrollHeight;\n}\n\nfunction setLogLevel(el,
-    phase, level){\n  // phase is now sent directly to API as ?phase=X (e.g. 'capture',
-    'routing', 'warnings', 'errors')\n  // level is kept for legacy but no longer
-    needed since warnings/errors are virtual phases\n  _logPhaseFilter = phase ||
-    '';\n  _logLevelFilter = level || '';\n  document.querySelectorAll('#log-level-pills
-    .pill').forEach(function(p){ p.classList.remove('on'); });\n  el.classList.add('on');\n
-    \ loadCaptureLogs(_curSrcId);\n}\n\n// ═══════════════════════════════════════════════════════════\n//
-    TASK MANAGER  — live status + dynamic scale + per-table assignment\n// ═══════════════════════════════════════════════════════════\nvar
+    CAPTURE LOGS  — raw log file viewer\n// Fetches /api/cdc/logs/{id}/raw (plain
+    text, newest-first)\n// and renders each line with syntax colouring directly in
+    the\n// dark terminal panel.  No filter tabs — the full file is shown\n// so every
+    STOP/START entry is always visible.\n// Auto-refreshes every 10 s while the source
+    detail page is open.\n// ═══════════════════════════════════════════════════════════\n\n//
+    shims kept for call-sites inside execTableStop / execTableStart\nvar _logPhaseFilter
+    = '';\nvar _logLevelFilter = '';\nfunction setLogLevel(el, phase, level){ loadCaptureLogs(_curSrcId);
+    }\n\nvar _logAutoRefreshTimer = null;\n\nfunction _startLogAutoRefresh(srcId){\n
+    \ _stopLogAutoRefresh();\n  _logAutoRefreshTimer = setInterval(function(){\n    _fetchRawLog(srcId,
+    false);  // silent: don't show \"Loading…\" on auto-refresh\n  }, 10000);\n}\n\nfunction
+    _stopLogAutoRefresh(){\n  if(_logAutoRefreshTimer){ clearInterval(_logAutoRefreshTimer);
+    _logAutoRefreshTimer = null; }\n}\n\nfunction loadCaptureLogs(srcId){\n  if(!srcId)
+    return;\n  var wrap = document.getElementById('src-logs-wrap');\n  if(!wrap) return;\n
+    \ wrap.innerHTML = '<div style=\"padding:10px 14px;color:#8b9ab0\">Loading…</div>';\n
+    \ _fetchRawLog(srcId, false);\n  _startLogAutoRefresh(srcId);\n}\n\nfunction _fetchRawLog(srcId,
+    showLoading){\n  var wrap = document.getElementById('src-logs-wrap');\n  if(!wrap)
+    return;\n  if(showLoading) wrap.innerHTML = '<div style=\"padding:10px 14px;color:#8b9ab0\">Loading…</div>';\n
+    \ fetch('/api/cdc/logs/'+srcId+'/raw?lines=500')\n    .then(function(r){\n      if(!r.ok)
+    throw new Error('HTTP '+r.status);\n      return r.text();\n    })\n    .then(function(text){\n
+    \     _renderRawLog(wrap, text);\n    })\n    .catch(function(err){\n      wrap.innerHTML
+    = '<div style=\"padding:10px 14px;color:#f08c00\">⚠ Could not load log — '+esc(String(err))+'</div>';\n
+    \   });\n}\n\nfunction _renderRawLog(wrap, text){\n  var lines = text.split('\\n');\n
+    \ if(!lines.length || (lines.length===1 && !lines[0])){\n    wrap.innerHTML =
+    '<div style=\"padding:10px 14px;color:#8b9ab0\">No log entries yet — pipeline
+    has not started.</div>';\n    return;\n  }\n  var html = lines.map(function(line){\n
+    \   if(!line) return '';\n    // colour coding by content\n    var bg = '', color
+    = '#c9d1d9';\n    if(line.indexOf('[START]') !== -1){\n      bg    = 'background:rgba(46,160,67,0.12);border-left:3px
+    solid #3fb950;padding-left:9px;';\n      color = '#3fb950';\n    } else if(line.indexOf('[STOP]')
+    !== -1){\n      bg    = 'background:rgba(240,140,0,0.10);border-left:3px solid
+    #f08c00;padding-left:9px;';\n      color = '#f0a830';\n    } else if(line.indexOf('[DELETE]')
+    !== -1){\n      bg    = 'background:rgba(220,38,38,0.08);border-left:3px solid
+    #f85149;padding-left:9px;';\n      color = '#f85149';\n    } else if(line.indexOf('[ADD
+    TABLE]') !== -1 || line.indexOf('[BULK ADD]') !== -1){\n      bg    = 'background:rgba(52,67,200,0.10);border-left:3px
+    solid #5b6fe6;padding-left:9px;';\n      color = '#7c8fff';\n    } else if(line.indexOf('[DATA
+    REFRESH]') !== -1 || line.indexOf('[BULK REFRESH]') !== -1){\n      bg    = 'background:rgba(0,160,160,0.10);border-left:3px
+    solid #00b4b4;padding-left:9px;';\n      color = '#56d6d6';\n    } else if(line.indexOf('
+    ERROR ') !== -1 || line.indexOf('ERROR') === 25){\n      color = '#ff7b72';\n
+    \   } else if(line.indexOf(' WARN ') !== -1 || line.indexOf('WARN') === 25){\n
+    \     color = '#e3b341';\n    } else if(line.indexOf('[routing]') !== -1){\n      color
+    = '#484f58';\n    } else if(line.indexOf('[capture]') !== -1){\n      color =
+    '#79c0ff';\n    } else if(line.indexOf('[apply]') !== -1){\n      color = '#d2a8ff';\n
+    \   }\n    return '<div style=\"padding:1px 14px;white-space:pre;'+bg+'\"><span
+    style=\"color:'+color+'\">'+esc(line)+'</span></div>';\n  }).join('');\n  wrap.innerHTML
+    = html;\n  // scroll to top — newest lines are first\n  wrap.scrollTop = 0;\n}\n\n//
+    ═══════════════════════════════════════════════════════════\n// TASK MANAGER  —
+    live status + dynamic scale + per-table assignment\n// ═══════════════════════════════════════════════════════════\nvar
     _tmState       = {};   // cached TM cluster info for the current source\nvar _tmAssignments
     = [];   // per-table draft assignment edits (pending save)\n\nfunction loadTMStatus(srcId){\n
     \ if(!srcId) return;\n  // Reset KPI display while loading\n  ['tm-replicas','tm-slots','tm-memory','tm-jobs'].forEach(function(id){\n
@@ -1506,13 +1636,11 @@ data:
     || note.indexOf('failed') !== -1){\n      statusEl.innerHTML += '<div style=\"color:var(--err);margin-top:6px;font-size:12px\">⚠
     Flink job start failed — table is registered but not yet streaming. Check Flink
     logs.</div>';\n    }\n    // Close modal then refresh table list, process status,
-    and capture logs\n    // Switch to Actions tab so the [START] entry is immediately
-    visible\n    setTimeout(function(){\n      closeModal('tbl-start-modal');\n      _loadCollectionsForSource(_curSrcId);\n
-    \     loadProcStatus(_curSrcId);\n      var actionsPill = document.querySelector('#log-level-pills
-    .pill:nth-child(2)');\n      if(actionsPill) setLogLevel(actionsPill, 'actions',
-    '');\n      else loadCaptureLogs(_curSrcId);\n    }, 1200);\n  }, function(e){\n
-    \   statusEl.innerHTML = '<span style=\"color:var(--err)\">⚠ '+(e.message||String(e))+'</span>';\n
-    \   if(btn){ btn.disabled=false; btn.textContent='Start'; }\n  });\n}\n\n// ═══════════════════════════════════════════════════════════\n//
+    and capture logs\n    setTimeout(function(){\n      closeModal('tbl-start-modal');\n
+    \     _loadCollectionsForSource(_curSrcId);\n      loadProcStatus(_curSrcId);\n
+    \     loadCaptureLogs(_curSrcId);\n    }, 1200);\n  }, function(e){\n    statusEl.innerHTML
+    = '<span style=\"color:var(--err)\">⚠ '+(e.message||String(e))+'</span>';\n    if(btn){
+    btn.disabled=false; btn.textContent='Start'; }\n  });\n}\n\n// ═══════════════════════════════════════════════════════════\n//
     TABLE STOP MODAL\n// ═══════════════════════════════════════════════════════════\n\nfunction
     openTableStopModal(colId, colName){\n  var coll = _srcColls.find(function(c){
     return c.id==colId; }) || {};\n  _tblActId   = colId;\n  _tblActName = colName;\n
@@ -1538,12 +1666,10 @@ data:
     '✓ Graceful stop — in-transit transactions drained, checkpoint saved';\n    statusEl.innerHTML
     = '<span style=\"color:var(--ok)\">'+msg+'</span>';\n    toast(mode==='force'
     ? 'Force stopped ✓' : 'Stopped gracefully ✓');\n    setTimeout(function(){\n      closeModal('tbl-stop-modal');\n
-    \     _loadCollectionsForSource(_curSrcId);\n      // Switch to Actions tab so
-    the [STOP] entry is immediately visible\n      var actionsPill = document.querySelector('#log-level-pills
-    .pill:nth-child(2)');\n      if(actionsPill) setLogLevel(actionsPill, 'actions',
-    '');\n      else loadCaptureLogs(_curSrcId);\n    }, 1200);\n  }, function(e){\n
-    \   statusEl.innerHTML = '<span style=\"color:var(--err)\">⚠ '+(e.message||String(e))+'</span>';\n
-    \   if(btn){ btn.disabled=false; btn.textContent='Stop'; }\n  });\n}\n\n// ═══════════════════════════════════════════════════════════\n//
+    \     _loadCollectionsForSource(_curSrcId);\n      loadCaptureLogs(_curSrcId);\n
+    \   }, 1200);\n  }, function(e){\n    statusEl.innerHTML = '<span style=\"color:var(--err)\">⚠
+    '+(e.message||String(e))+'</span>';\n    if(btn){ btn.disabled=false; btn.textContent='Stop';
+    }\n  });\n}\n\n// ═══════════════════════════════════════════════════════════\n//
     TABLE DELETE MODAL\n// ═══════════════════════════════════════════════════════════\n\nfunction
     openTableDeleteModal(colId, colName){\n  var coll = _srcColls.find(function(c){
     return c.id==colId; }) || {};\n  _tblActId   = colId;\n  _tblActName = colName;\n
@@ -1695,12 +1821,15 @@ data:
     successful' : '✗ '+d.error;\n      })\n      .catch(function(e){ resEl.style.display='block';
     resEl.style.background='#ffeded'; resEl.style.color='#c92a2a'; resEl.textContent='✗
     '+e.message; })\n      .finally(function(){ btn.disabled=false; btn.textContent='Test
-    connection'; });\n  };\n  if(_editConnId){ fetch('/api/cdc/connections/'+_editConnId,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}).then(function(){doTest(_editConnId);}).catch(function(e){toast('⚠
-    '+e.message);btn.disabled=false;btn.textContent='Test connection';}); }\n  else
-    { fetch('/api/cdc/connections',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}).then(function(r){return
-    r.json();}).then(function(d){ _editConnId=d.id; doTest(d.id); loadConnections();
-    }).catch(function(e){toast('⚠ '+e.message);btn.disabled=false;btn.textContent='Test
-    connection';}); }\n}\nvar var_ok_bg='#e5f6ec',var_err_bg='#ffeded',var_ok='#1f8a4c',var_err='#c92a2a';\n\nfunction
+    connection'; });\n  };\n  if(_editConnId){\n    fetch('/api/cdc/connections/'+_editConnId,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})\n
+    \     .then(function(r){ return r.ok ? r.json() : r.json().then(function(e){ throw
+    new Error(e.detail||'Save failed'); }); })\n      .then(function(){ doTest(_editConnId);
+    })\n      .catch(function(e){ toast('⚠ '+e.message); btn.disabled=false; btn.textContent='Test
+    connection'; });\n  } else {\n    fetch('/api/cdc/connections',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})\n
+    \     .then(function(r){ return r.ok ? r.json() : r.json().then(function(e){ throw
+    new Error(e.detail||'Save failed'); }); })\n      .then(function(d){ _editConnId=d.id;
+    doTest(d.id); loadConnections(); })\n      .catch(function(e){ toast('⚠ '+e.message);
+    btn.disabled=false; btn.textContent='Test connection'; });\n  }\n}\nvar var_ok_bg='#e5f6ec',var_err_bg='#ffeded',var_ok='#1f8a4c',var_err='#c92a2a';\n\nfunction
     testConnById(id, btn){\n  var orig=btn.textContent; btn.disabled=true; btn.textContent='Testing…';\n
     \ fetch('/api/cdc/connections/'+id+'/test',{method:'POST'})\n    .then(function(r){return
     r.ok?r.json():r.json().then(function(e){throw new Error(e.detail||'failed');});})\n
@@ -2182,36 +2311,512 @@ data:
     loadProcStatus(_curSrcId); _loadCollectionsForSource(_curSrcId); }, 2000);\n        }\n
     \     })\n      .catch(function(e){\n        statusEl.innerHTML = '<span style=\"color:var(--err)\">⚠
     '+esc(e.message||String(e))+'</span>';\n        if(btn){ btn.disabled=false; btn.textContent='Stop';
-    }\n      });\n  });\n}\n\n// ── Add table modal ──────────────────────────────────────────────────────────\n\nfunction
-    openAddTableModal(){\n  if(!_curSrcId){ toast('⚠ Open a source first'); return;
-    }\n  var src = _sources.find(function(s){ return s.id==_curSrcId; }) || {};\n
-    \ // Pre-fill schema from source connection\n  var conn = _allConns.find(function(c){
-    return c.id===src.connection_id; }) || {};\n  var defaultSchema = '';\n  try {
-    var eo = JSON.parse(conn.extra_opts||'{}'); defaultSchema = eo.schema || eo.pdb
-    || conn.database || ''; } catch(e){}\n  var schemaEl = document.getElementById('at-schema');\n
-    \ if(schemaEl) schemaEl.value = defaultSchema;\n  var tableEl = document.getElementById('at-table');
-    \ if(tableEl) tableEl.value='';\n  var ddbEl   = document.getElementById('at-doris-db');
-    if(ddbEl) ddbEl.value='';\n  var dtEl    = document.getElementById('at-doris-tbl');
-    if(dtEl) dtEl.value='';\n  document.getElementById('at-status').innerHTML = '';\n
-    \ document.getElementById('add-table-modal').classList.add('open');\n}\n\nfunction
-    execAddTable(){\n  var schema  = (document.getElementById('at-schema').value||'').trim();\n
-    \ var tblName = (document.getElementById('at-table').value||'').trim();\n  var
-    dorisDb = (document.getElementById('at-doris-db').value||'').trim();\n  var dorisTbl=
-    (document.getElementById('at-doris-tbl').value||'').trim();\n  var chunk   = parseInt(document.getElementById('at-chunk').value||'64000',10);\n
-    \ var parallel= parseInt(document.getElementById('at-parallel').value||'2',10);\n
-    \ if(!tblName){ toast('⚠ Table name is required'); return; }\n  var statusEl =
-    document.getElementById('at-status');\n  statusEl.innerHTML = '<span class=\"sub\">Adding
-    table…</span>';\n\n  // Optionally save chunk size to settings\n  if(chunk &&
-    chunk !== 64000){\n    apiPut('/settings/'+_curSrcId+'/snapshot_chunk_mb', {value:
-    String(Math.round(chunk/1000))}, function(){}, function(){});\n    apiPut('/settings/'+_curSrcId+'/parallelism',
-    {value: String(parallel)}, function(){}, function(){});\n  }\n\n  apiPost('/process/'+_curSrcId+'/tables/add',
-    {\n    source_database: schema,\n    collection_name: tblName,\n    doris_db:
-    \       dorisDb || undefined,\n    doris_table:     dorisTbl || undefined,\n  },
-    function(r){\n    statusEl.innerHTML = '<span style=\"color:var(--ok)\">✓ '+esc(r.note||'Table
-    added')+'</span>';\n    toast('Table added ✓');\n    setTimeout(function(){\n
-    \     closeModal('add-table-modal');\n      _loadCollectionsForSource(_curSrcId);\n
-    \   }, 1200);\n  }, function(e){\n    statusEl.innerHTML = '<span style=\"color:var(--err)\">⚠
-    '+esc(e.message||String(e))+'</span>';\n  });\n}\n\n// ── Field rule modal ─────────────────────────────────────────────────────────\n\nfunction
+    }\n      });\n  });\n}\n\n// ── Add table modal ──────────────────────────────────────────────────────────\n//
+    Ground-truth state: all values come from real API calls only.\n\nvar _atSrcType
+    \     = '';    // 'oracle' | 'postgresql' | 'mongodb'\nvar _atConnId       = null;\nvar
+    _atColCache     = [];    // columns from /connections/{id}/columns\nvar _atHasPK
+    \       = true;\nvar _atTMData       = null;  // full /flink/cluster response\nvar
+    _atChecksResult = null;  // cached checks from step 2\nvar _atPKColumns    = [];
+    \   // PK columns detected\n\nfunction openAddTableModal(){\n  if(!_curSrcId){
+    toast('⚠ Open a source first'); return; }\n  var src  = _sources.find(function(s){
+    return s.id==_curSrcId; }) || {};\n  var conn = _allConns.find(function(c){ return
+    c.id===src.connection_id; }) || {};\n  _atSrcType = (src.source_type||conn.source_type||'oracle').toLowerCase();\n
+    \ _atConnId  = src.connection_id || null;\n  _atColCache = [];\n  _atHasPK    =
+    true;\n  _atTMData   = null;\n  _atChecksResult = null;\n  _atPKColumns    = [];\n\n
+    \ // Label schema/db field per source type\n  var label = _atSrcType === 'oracle'
+    ? 'Schema'\n            : _atSrcType === 'postgresql' ? 'Database'\n            :
+    'Database';\n  var hint  = _atSrcType === 'oracle'\n    ? 'Oracle schema to read
+    from (e.g. CACHE_TESTING). Loaded from ALL_TABLES.'\n    : _atSrcType === 'postgresql'\n
+    \   ? 'PostgreSQL database (tables include schema prefix, e.g. public.orders).'\n
+    \   : 'MongoDB database name.';\n  var schLabel = document.getElementById('at-schema-label');\n
+    \ var schHint  = document.getElementById('at-schema-hint');\n  if(schLabel) schLabel.textContent
+    = label;\n  if(schHint)  schHint.textContent  = hint;\n\n  // Source-type hint
+    text\n  var hintEl = document.getElementById('at-hint');\n  if(hintEl) hintEl.textContent
+    = _atSrcType === 'oracle'\n    ? 'Oracle: supplemental logging must be enabled
+    for ALL columns on each table.'\n    : _atSrcType === 'postgresql'\n    ? 'PostgreSQL:
+    the replication user needs REPLICATION privilege and wal_level = logical.'\n    :
+    'MongoDB: change streams require a replica set or sharded cluster.';\n\n  // Reset
+    step 1 inputs\n  _atAllSourceTables = [];\n  _atSetSel('at-schema-sel', [{value:'',
+    label:'— loading… —'}]);\n  _atSetSel('at-table-sel',  [{value:'', label:'— select
+    schema/database first —'}]);\n  _atSetSel('at-doris-db-sel', [{value:'', label:'—
+    loading Doris databases… —'}]);\n  _atSetSel('at-doris-tbl-sel',[{value:'', label:'—
+    auto-create from source columns —'}]);\n  document.getElementById('at-col-preview').style.display
+    = 'none';\n  document.getElementById('at-col-tbody').innerHTML       = '';\n  var
+    atList = document.getElementById('at-table-list'); if(atList){ atList.innerHTML='';
+    atList.style.display='none'; }\n  var atSrch = document.getElementById('at-table-search-wrap');
+    if(atSrch) atSrch.style.display='none';\n  var selAllBtn = document.getElementById('at-sel-all-btn');
+    if(selAllBtn) selAllBtn.style.display='none';\n  var clrBtn    = document.getElementById('at-clr-all-btn');
+    \ if(clrBtn)    clrBtn.style.display='none';\n  var countLbl  = document.getElementById('at-table-count-lbl');
+    if(countLbl) countLbl.textContent='(select one or more)';\n  var dorisTblWrap
+    = document.getElementById('at-doris-tbl-wrap'); if(dorisTblWrap) dorisTblWrap.style.display='';\n\n
+    \ // Reset step 2\n  document.getElementById('at-checks-list').innerHTML = '<div
+    style=\"padding:14px;text-align:center;color:var(--mute)\">Running checks…</div>';\n
+    \ document.getElementById('at-checks-err').style.display = 'none';\n  document.getElementById('at-checks-next-btn').disabled
+    = true;\n\n  // Reset step 3\n  document.getElementById('at-unique-col-wrap').style.display
+    = 'none';\n  var uniEl = document.getElementById('at-unique-col'); if(uniEl) uniEl.value
+    = '';\n  document.getElementById('at-step3-summary').innerHTML = '';\n  document.getElementById('at-status').innerHTML
+    = '';\n  var addBtn = document.getElementById('at-add-btn');\n  if(addBtn){ addBtn.disabled=false;
+    addBtn.textContent='Add table'; }\n\n  // Go to step 1\n  _atShowStep(1);\n\n
+    \ // Load all dynamic data\n  atLoadSchemas();\n  atLoadDorisDatabases();\n\n
+    \ document.getElementById('add-table-modal').classList.add('open');\n}\n\n// ──
+    Step navigation ───────────────────────────────────────────────────────────\n\nfunction
+    _atShowStep(n){\n  [1,2,3].forEach(function(i){\n    var el = document.getElementById('at-step'+i);\n
+    \   if(el) el.style.display = (i===n) ? '' : 'none';\n  });\n  document.querySelectorAll('#at-steps
+    .step').forEach(function(s){\n    var sn = parseInt(s.dataset.step);\n    s.className
+    = 'step' + (sn < n ? ' dn' : sn === n ? ' cu' : '');\n  });\n}\n\nfunction atGoStep1(){\n
+    \ _atShowStep(1);\n}\n\nfunction atGoStep2(){\n  var schema   = _atEffectiveSchema();\n
+    \ var checked  = _atGetCheckedTables();\n  if(!checked.length){\n    // Fallback
+    to old single-select if checkbox list not used\n    var selVal = _atGetSelVal('at-table-sel');\n
+    \   if(selVal) checked = [selVal];\n  }\n  if(!checked.length){ toast('⚠ Select
+    at least one table first'); return; }\n  _atShowStep(2);\n  var label = checked.length
+    === 1\n    ? schema + '.' + checked[0]\n    : checked.length + ' tables in ' +
+    schema;\n  document.getElementById('at-step2-title').textContent = label;\n  _atRunChecks(schema,
+    checked[0]); // run prereqs against first table (source-level checks)\n}\n\nfunction
+    _atRunChecks(schema, tblName){\n  var listEl  = document.getElementById('at-checks-list');\n
+    \ var errEl   = document.getElementById('at-checks-err');\n  var nextBtn = document.getElementById('at-checks-next-btn');\n
+    \ listEl.innerHTML = '<div style=\"padding:14px;text-align:center;color:var(--mute)\">Running
+    checks…</div>';\n  errEl.style.display = 'none';\n  nextBtn.disabled = true;\n\n
+    \ fetch('/api/cdc/connections/'+_atConnId+'/check-prerequisites', {method:'POST'})\n
+    \   .then(function(r){ return r.ok ? r.json() : r.json().then(function(d){ return
+    Promise.reject(d); }); })\n    .then(function(resp){\n      var checks = resp.checks
+    || [];\n      _atRenderChecks(checks, schema, tblName);\n    })\n    .catch(function(e){\n
+    \     var msg = (e && e.detail) ? (typeof e.detail === 'string' ? e.detail : JSON.stringify(e.detail))
+    : String(e);\n      listEl.innerHTML =\n        '<div style=\"padding:10px 14px;background:#fff4e5;border-bottom:1px
+    solid var(--line);font-size:12.5px\">' +\n        '<b style=\"color:var(--warn)\">⚠
+    Could not reach source for prerequisite checks:</b> ' + esc(msg) + '</div>';\n
+    \     errEl.textContent = 'Prerequisite checks could not be completed. Ensure
+    the source DB is properly configured.';\n      errEl.style.display = '';\n      errEl.style.background
+    = '#fff4e5';\n      errEl.style.borderColor = '#f08c00';\n      errEl.style.color
+    = '';\n      nextBtn.disabled = false;\n    });\n}\n\nfunction _atRenderChecks(checks,
+    schema, tblName){\n  var listEl  = document.getElementById('at-checks-list');\n
+    \ var errEl   = document.getElementById('at-checks-err');\n  var nextBtn = document.getElementById('at-checks-next-btn');\n\n
+    \ if(!checks.length){\n    listEl.innerHTML = '<div style=\"padding:14px;color:var(--mute);font-size:12.5px\">No
+    checks returned — source may not support prerequisite inspection.</div>';\n    nextBtn.disabled
+    = false;\n    return;\n  }\n\n  var hasBlock = checks.some(function(c){ return
+    !c.ok && !c.warn; });\n  listEl.innerHTML = checks.map(function(c){\n    var icon
+    \ = c.ok ? '✓' : (c.warn ? '⚠' : '✕');\n    var color = c.ok ? 'var(--ok)' : (c.warn
+    ? 'var(--warn)' : 'var(--err)');\n    var bg    = c.ok ? '' : (c.warn ? '#fff4e5'
+    : '#ffeded');\n    return '<div style=\"display:flex;align-items:flex-start;gap:10px;padding:9px
+    14px;border-bottom:1px solid var(--line2);background:'+bg+'\">'+\n      '<b style=\"color:'+color+';font-size:14px;flex-shrink:0\">'+icon+'</b>'+\n
+    \     '<span style=\"font-size:12.5px\">'+esc(c.text||'')+(c.fix?'<br><code style=\"font-size:11.5px;color:var(--acc)\">'+esc(c.fix)+'</code>':'')+'</span>'+\n
+    \     '</div>';\n  }).join('');\n\n  if(hasBlock){\n    var failed = checks.filter(function(c){
+    return !c.ok && !c.warn; });\n    errEl.innerHTML = '<b>⚠ Blocking issue'+(failed.length>1?'s':'')+'
+    found:</b> ' +\n      failed.map(function(c){ return esc(c.text); }).join('; ')
+    +\n      '. Fix these on the source database before adding this table.';\n    errEl.style.display
+    = '';\n    errEl.style.background = 'var(--err-bg)';\n    errEl.style.borderColor
+    = 'var(--err)';\n    errEl.style.color = 'var(--err)';\n    nextBtn.disabled =
+    true;\n  } else {\n    errEl.style.display = 'none';\n    nextBtn.disabled = false;\n
+    \ }\n  _atChecksResult = checks;\n}\n\nfunction atGoStep3(){\n  var schema  =
+    _atEffectiveSchema();\n  var checked = _atGetCheckedTables();\n  if(!checked.length){\n
+    \   var selVal = _atGetSelVal('at-table-sel');\n    if(selVal) checked = [selVal];\n
+    \ }\n  _atShowStep(3);\n\n  // Build PK banner\n  var bannerEl = document.getElementById('at-pk-banner');\n
+    \ var uniWrap  = document.getElementById('at-unique-col-wrap');\n  var addBtn
+    \  = document.getElementById('at-add-btn');\n\n  if(checked.length > 1){\n    //
+    Multi-table: skip PK check UI (each table checked individually on add)\n    bannerEl.style.cssText
+    = 'padding:10px 14px;border-radius:8px;font-size:12.5px;margin-bottom:12px;background:var(--acc-bg);border:1px
+    solid var(--acc)';\n    bannerEl.innerHTML = '<b style=\"color:var(--acc)\">Adding
+    '+checked.length+' tables.</b> Prerequisites will be checked for each table individually.';\n
+    \   uniWrap.style.display = 'none';\n  } else if(_atHasPK && _atPKColumns.length){\n
+    \   bannerEl.style.cssText = 'padding:10px 14px;border-radius:8px;font-size:12.5px;margin-bottom:12px;background:#f0faf4;border:1px
+    solid #a3d9b8;color:var(--ok)';\n    bannerEl.innerHTML = '<b>✓ Primary key detected:</b>
+    <code>' + esc(_atPKColumns.join(', ')) + '</code> — table is ready for replication.';\n
+    \   uniWrap.style.display = 'none';\n  } else if(_atHasPK){\n    bannerEl.style.cssText
+    = 'padding:10px 14px;border-radius:8px;font-size:12.5px;margin-bottom:12px;background:#f0faf4;border:1px
+    solid #a3d9b8;color:var(--ok)';\n    bannerEl.innerHTML = '<b>✓ Primary key detected</b>
+    — table is ready for replication.';\n    uniWrap.style.display = 'none';\n  }
+    else {\n    bannerEl.style.cssText = 'padding:10px 14px;border-radius:8px;font-size:12.5px;margin-bottom:12px;background:#fff4e5;border:1px
+    solid #f08c00';\n    bannerEl.innerHTML = '<b style=\"color:var(--warn)\">⚠ No
+    primary key detected on this table.</b><br>' +\n      'You must provide a unique
+    column below. It must have unique, non-null values in every row.';\n    uniWrap.style.display
+    = '';\n  }\n\n  // Summary\n  var dorisDb  = _atGetSelVal('at-doris-db-sel') ||
+    '(auto)';\n  var dorisTbl = checked.length === 1 ? (_atGetSelVal('at-doris-tbl-sel')
+    || '(auto-create)') : '(auto-create each)';\n  var tableListHtml = checked.length
+    > 1\n    ? '<ul style=\"margin:4px 0 0 0;padding-left:18px;font-family:var(--mono);font-size:12px\">'+\n
+    \       checked.map(function(t){ return '<li>'+esc(schema+'.'+t)+'</li>'; }).join('')+\n
+    \     '</ul>'\n    : '<b style=\"font-family:var(--mono)\">'+esc(schema)+'.'+esc(checked[0]
+    || '—')+'</b>';\n\n  document.getElementById('at-step3-summary').innerHTML =\n
+    \   '<div style=\"display:grid;grid-template-columns:140px 1fr;gap:6px 10px;font-size:13px\">'+\n
+    \   '<span class=\"sub\">Source table'+(checked.length>1?'s':'')+'</span>'+tableListHtml+\n
+    \   '<span class=\"sub\">Doris target</span><span style=\"font-family:var(--mono)\">'+esc(dorisDb)+'.'+esc(dorisTbl)+'</span>'+\n
+    \   '<span class=\"sub\">Initial state</span><b>Configured</b> <span class=\"sub\">(use
+    Data Refresh to load data)</span>'+\n    '</div>';\n  if(addBtn){ addBtn.disabled=false;
+    addBtn.textContent=checked.length>1?'Add '+checked.length+' tables':'Add table';
+    }\n}\n\n// ── Shared helpers ────────────────────────────────────────────────────────────\n\nfunction
+    _atSetSel(selId, items){\n  var el = document.getElementById(selId); if(!el) return;\n
+    \ el.innerHTML = items.map(function(it){\n    var v = typeof it==='string' ? it
+    : it.value;\n    var l = typeof it==='string' ? it : it.label;\n    return '<option
+    value=\"'+esc(v)+'\">'+esc(l)+'</option>';\n  }).join('');\n}\nfunction _atGetSelVal(selId){
+    var el=document.getElementById(selId); return el?el.value:''; }\n\n// ── (a) Schema
+    / Database ────────────────────────────────────────────────────\n// For Oracle:
+    /databases returns ALL_TABLES owners (schemas).\n//   If that 500s (DB not open),
+    fall back to conn.database value as the PDB name\n//   and use it directly as
+    the schema input.\n// For PG/Mongo: /databases returns real database list.\n\n//
+    Returns the effective schema/database value — either from dropdown or manual text
+    box\nfunction _atEffectiveSchema(){\n  var fromSel = _atGetSelVal('at-schema-sel');\n
+    \ if(fromSel) return fromSel;\n  var manualEl = document.getElementById('at-schema-manual');\n
+    \ return manualEl ? (manualEl.value||'').trim() : '';\n}\n\nfunction atLoadSchemas(){\n
+    \ if(!_atConnId) return;\n  var schSel = document.getElementById('at-schema-sel');\n
+    \ if(schSel) schSel.innerHTML = '<option value=\"\">Loading…</option>';\n  //
+    Hide manual input while loading\n  var manWrap = document.getElementById('at-schema-manual-wrap');\n
+    \ if(manWrap) manWrap.style.display = 'none';\n\n  apiGet('/connections/'+_atConnId+'/databases',
+    function(resp){\n    // ── API succeeded ──\n    var list = Array.isArray(resp)
+    ? resp : (resp.databases||resp.schemas||[]);\n    if(!list.length){\n      _atSetSel('at-schema-sel',[{value:'',label:'—
+    no schemas/databases found —'}]);\n      var h=document.getElementById('at-schema-hint');\n
+    \     if(h) h.textContent='No schemas found. The connection may be empty or restricted.';\n
+    \     return;\n    }\n    var opts=[{value:'',label:'— select —'}].concat(list.map(function(d){
+    return {value:d,label:d}; }));\n    _atSetSel('at-schema-sel', opts);\n    var
+    h=document.getElementById('at-schema-hint');\n    if(h) h.textContent=list.length+'
+    schema'+(list.length!==1?'s':'')+' loaded from the database.';\n    _atAutoSelectSchema();\n
+    \ }, function(){\n    // ── API failed (e.g. Oracle ORA-01109: database not open)
+    ──\n    // Build list from: 1) extra_opts.schema, 2) existing collections on this
+    source\n    var conn2 = _allConns.find(function(c){ return c.id===_atConnId; })
+    || {};\n    var fromExtraOpts = '';\n    try{ var eo=JSON.parse(conn2.extra_opts||'{}');
+    fromExtraOpts=eo.schema||''; }catch(e){}\n\n    var knownSchemas = [];\n    //
+    Add from existing collections on this source\n    (_srcColls||[]).forEach(function(c){\n
+    \     var db=c.source_database||'';\n      if(db && knownSchemas.indexOf(db)<0)
+    knownSchemas.push(db);\n    });\n    // Add from extra_opts.schema if not already
+    present\n    if(fromExtraOpts && knownSchemas.indexOf(fromExtraOpts)<0) knownSchemas.push(fromExtraOpts);\n\n
+    \   // Build the dropdown with what we know + a \"type manually\" option\n    var
+    opts=[{value:'',label:'— select a known schema, or type below —'}].concat(\n      knownSchemas.map(function(s){
+    return {value:s,label:s}; })\n    );\n    _atSetSel('at-schema-sel', opts);\n\n
+    \   // Always show the manual text input so user can type any schema name\n    if(manWrap)
+    manWrap.style.display = '';\n    var manEl = document.getElementById('at-schema-manual');\n
+    \   if(manEl) manEl.value = '';\n\n    var h=document.getElementById('at-schema-hint');\n
+    \   if(h) h.innerHTML = knownSchemas.length\n      ? 'DB connection failed — showing
+    <b>'+knownSchemas.length+'</b> schema'+(knownSchemas.length!==1?'s':'')+' from
+    existing tables. Select one or type a new schema name below.'\n      : 'DB connection
+    failed — type the schema name manually (e.g. <code>CACHE_TESTING</code>).';\n\n
+    \   // Auto-select & auto-load tables if exactly one known schema\n    if(knownSchemas.length===1){\n
+    \     var selEl=document.getElementById('at-schema-sel');\n      if(selEl){ selEl.value=knownSchemas[0];
+    onAtSchemaChange(); }\n    }\n  });\n}\n\nfunction _atAutoSelectSchema(){\n  var
+    conn2 = _allConns.find(function(c){ return c.id===_atConnId; }) || {};\n  var
+    defSch='';\n  try{ var eo=JSON.parse(conn2.extra_opts||'{}'); defSch=eo.schema||'';
+    }catch(e){}\n  // PG/MongoDB: auto-select the single database from connection\n
+    \ if(!defSch && (_atSrcType==='postgresql'||_atSrcType==='mongodb')){\n    defSch=conn2.database||'';\n
+    \ }\n  if(defSch){\n    var el=document.getElementById('at-schema-sel');\n    if(el
+    && el.querySelector('option[value=\"'+CSS.escape(defSch)+'\"]')){\n      el.value=defSch;
+    onAtSchemaChange();\n    } else if(el){\n      // Value not in list — just pre-select
+    if an exact match exists\n      for(var i=0;i<el.options.length;i++){\n        if(el.options[i].value===defSch){
+    el.value=defSch; onAtSchemaChange(); break; }\n      }\n    }\n  }\n}\n\n// Called
+    when user picks from the dropdown\nfunction onAtSchemaChange(){\n  // Clear manual
+    text box when dropdown has a valid selection\n  var schema = _atGetSelVal('at-schema-sel');\n
+    \ if(schema){\n    var manEl=document.getElementById('at-schema-manual');\n    if(manEl)
+    manEl.value='';\n  }\n  var effective = _atEffectiveSchema();\n  if(!effective){\n
+    \   _atSetSel('at-table-sel',[{value:'',label:'— select schema/database first
+    —'}]);\n    return;\n  }\n  atLoadTables();\n}\n\n// Called when user types in
+    the manual schema input\nfunction onAtSchemaManualInput(){\n  var manVal = (document.getElementById('at-schema-manual').value||'').trim();\n
+    \ if(!manVal) return;\n  // Clear dropdown selection so manual value takes precedence\n
+    \ var selEl=document.getElementById('at-schema-sel');\n  if(selEl) selEl.value='';\n
+    \ // Trigger table load after short debounce\n  if(window._atSchemaTypingTimer)
+    clearTimeout(window._atSchemaTypingTimer);\n  window._atSchemaTypingTimer = setTimeout(function(){\n
+    \   if((document.getElementById('at-schema-manual').value||'').trim() === manVal){\n
+    \     atLoadTables();\n    }\n  }, 600);\n}\n\n// ── (a) Table name ────────────────────────────────────────────────────────────\n//
+    API: GET /connections/{id}/tables?database={schema}\n// For Oracle: `database`
+    param = schema name (e.g. CACHE_TESTING)\n// For PG: `database` param = database
+    name (tables returned as \"schema.table\")\n// For Mongo: `database` param = database
+    name (collections returned)\n\n// All available tables for multi-select (populated
+    from API)\nvar _atAllSourceTables = [];\n\nfunction atLoadTables(){\n  if(!_atConnId)
+    return;\n  var schema=_atEffectiveSchema();\n  if(!schema){ toast('⚠ Select a
+    schema/database first'); return; }\n  var hintEl=document.getElementById('at-table-hint');\n
+    \ var listEl=document.getElementById('at-table-list');\n  var searchWrap=document.getElementById('at-table-search-wrap');\n
+    \ var selAllBtn=document.getElementById('at-sel-all-btn');\n  var clrBtn=document.getElementById('at-clr-all-btn');\n
+    \ var countLbl=document.getElementById('at-table-count-lbl');\n  if(hintEl) hintEl.textContent='Loading…';\n
+    \ if(listEl){ listEl.style.display='none'; listEl.innerHTML=''; }\n  _atAllSourceTables=[];\n\n
+    \ apiGet('/connections/'+_atConnId+'/tables?database='+encodeURIComponent(schema),
+    function(resp){\n    var tables=Array.isArray(resp)?resp:(resp.tables||[]);\n
+    \   _atAllSourceTables=tables.map(function(t){ return typeof t==='string'?t:(t.name||String(t));
+    });\n    if(!_atAllSourceTables.length){\n      if(hintEl) hintEl.textContent='No
+    tables found. Verify the schema/database and connection.';\n      if(listEl) listEl.style.display='none';\n
+    \     return;\n    }\n    if(hintEl) hintEl.textContent='';\n    if(selAllBtn)
+    selAllBtn.style.display='';\n    if(clrBtn) clrBtn.style.display='';\n    if(countLbl)
+    countLbl.textContent='('+_atAllSourceTables.length+' tables — check to select)';\n
+    \   if(searchWrap) searchWrap.style.display=_atAllSourceTables.length>10?'':'none';\n
+    \   if(listEl) listEl.style.display='';\n    _atRenderTableCheckboxList(_atAllSourceTables);\n
+    \   // Hide the old single-select (kept for compat but replaced by checkbox list)\n
+    \   var sel=document.getElementById('at-table-sel'); if(sel) sel.style.display='none';\n
+    \ }, function(){\n    if(hintEl) hintEl.textContent='⚠ Could not load tables —
+    check connection status.';\n  });\n}\n\nfunction _atRenderTableCheckboxList(tables){\n
+    \ var search=(document.getElementById('at-table-search-inp')||{value:''}).value.toLowerCase();\n
+    \ var filtered=tables.filter(function(t){ return !search||t.toLowerCase().includes(search);
+    });\n  var listEl=document.getElementById('at-table-list');\n  if(!listEl) return;\n
+    \ listEl.innerHTML=filtered.map(function(t){\n    return '<label style=\"display:flex;align-items:center;gap:8px;padding:7px
+    10px;border-bottom:1px solid var(--line2);cursor:pointer;font-size:13px\" onclick=\"event.stopPropagation()\">'+\n
+    \     '<input type=\"checkbox\" class=\"at-tbl-ck\" value=\"'+esc(t)+'\" onchange=\"_atOnTableCheckChange(this)\"
+    style=\"flex-shrink:0\">'+\n      '<span style=\"font-family:var(--mono)\">'+esc(t)+'</span>'+\n
+    \     '</label>';\n  }).join('');\n}\n\nfunction atFilterTableList(){\n  _atRenderTableCheckboxList(_atAllSourceTables);\n}\n\nfunction
+    atSelectAllTables(){\n  document.querySelectorAll('#at-table-list .at-tbl-ck').forEach(function(ck){
+    ck.checked=true; });\n  _atOnTableCheckChange(null);\n}\nfunction atClearAllTables(){\n
+    \ document.querySelectorAll('#at-table-list .at-tbl-ck').forEach(function(ck){
+    ck.checked=false; });\n  _atOnTableCheckChange(null);\n  document.getElementById('at-col-preview').style.display='none';\n
+    \ document.getElementById('at-col-tbody').innerHTML='';\n}\n\nfunction _atGetCheckedTables(){\n
+    \ var checked=[];\n  document.querySelectorAll('#at-table-list .at-tbl-ck:checked').forEach(function(ck){\n
+    \   checked.push(ck.value);\n  });\n  return checked;\n}\n\nfunction _atOnTableCheckChange(ck){\n
+    \ var checked=_atGetCheckedTables();\n  var countLbl=document.getElementById('at-table-count-lbl');\n
+    \ if(countLbl) countLbl.textContent='('+checked.length+' selected of '+_atAllSourceTables.length+')';\n
+    \ // Show column preview for first selected table (single-table compat)\n  var
+    schema=_atEffectiveSchema();\n  if(checked.length===1){\n    _atLoadColumns(schema,
+    checked[0]);\n    _atLoadDorisTables();\n    var dorisTblWrap=document.getElementById('at-doris-tbl-wrap');\n
+    \   if(dorisTblWrap) dorisTblWrap.style.display='';\n  } else {\n    document.getElementById('at-col-preview').style.display='none';\n
+    \   document.getElementById('at-col-tbody').innerHTML='';\n    var dorisTblWrap=document.getElementById('at-doris-tbl-wrap');\n
+    \   if(dorisTblWrap) dorisTblWrap.style.display='none'; // auto for multi\n  }\n}\n\nfunction
+    onAtTableChange(){\n  var schema=_atGetSelVal('at-schema-sel');\n  var tbl=_atGetSelVal('at-table-sel');\n
+    \ if(!tbl) return;\n  _atLoadColumns(schema,tbl);\n  _atLoadDorisTables(); //
+    reload Doris table list once source table is known\n}\n\n// ── Column introspection
+    ──────────────────────────────────────────────────────\n// API: GET /connections/{id}/columns?table={t}&schema={s}&database={s}\n//
+    Returns [{name, type, pct, sample, key, sensitive}]\n\nvar _AT_TYPE_MAP = {\n
+    \ 'NUMBER':'DECIMAL(38,10)','INTEGER':'INT','INT':'INT','BIGINT':'BIGINT','SMALLINT':'SMALLINT',\n
+    \ 'TINYINT':'TINYINT','FLOAT':'DOUBLE','BINARY_FLOAT':'FLOAT','BINARY_DOUBLE':'DOUBLE',\n
+    \ 'VARCHAR':'VARCHAR(65533)','VARCHAR2':'VARCHAR(65533)','NVARCHAR2':'VARCHAR(65533)',\n
+    \ 'CHAR':'CHAR(255)','NCHAR':'CHAR(255)',\n  'CLOB':'STRING','NCLOB':'STRING','BLOB':'STRING','LONG':'STRING','XMLTYPE':'STRING',\n
+    \ 'TEXT':'STRING','BYTEA':'STRING','JSON':'STRING','JSONB':'STRING',\n  'DATE':'DATETIME','TIMESTAMP':'DATETIME','TIMESTAMP(6)':'DATETIME',\n
+    \ 'TIMESTAMP WITH TIME ZONE':'DATETIME','TIMESTAMP WITH LOCAL TIME ZONE':'DATETIME',\n
+    \ 'BOOLEAN':'BOOLEAN','BOOL':'BOOLEAN',\n  'UUID':'VARCHAR(36)','NUMERIC':'DECIMAL(38,10)','DECIMAL':'DECIMAL(38,10)',\n
+    \ 'REAL':'FLOAT','DOUBLE PRECISION':'DOUBLE',\n  'CHARACTER VARYING':'VARCHAR(65533)','CHARACTER':'CHAR(255)',\n
+    \ 'BIGSERIAL':'BIGINT','SERIAL':'INT','SMALLSERIAL':'SMALLINT',\n  'INT':'INT','INT2':'SMALLINT','INT4':'INT','INT8':'BIGINT',\n
+    \ 'FLOAT4':'FLOAT','FLOAT8':'DOUBLE','MONEY':'DECIMAL(20,4)',\n  'OBJECTID':'VARCHAR(24)','STR':'STRING','DICT':'STRING','LIST':'STRING',\n
+    \ 'DATETIME':'DATETIME','BSON':'STRING'\n};\n\nfunction _atMapDorisType(srcType){\n
+    \ if(!srcType) return 'STRING';\n  var up=srcType.toUpperCase().trim();\n  if(_AT_TYPE_MAP[up])
+    return _AT_TYPE_MAP[up];\n  if(/^NUMBER\\(/.test(up))  return 'DECIMAL(38,10)';\n
+    \ if(/^DECIMAL\\(/.test(up)) return up.replace('DECIMAL','DECIMAL');\n  if(/^NUMERIC\\(/.test(up))
+    return 'DECIMAL(38,10)';\n  if(/^VARCHAR/.test(up))   return 'VARCHAR(65533)';\n
+    \ if(/^NVARCHAR/.test(up))  return 'VARCHAR(65533)';\n  if(/^CHAR\\(/.test(up))
+    \   return up;\n  if(/^TIMESTAMP/.test(up)) return 'DATETIME';\n  if(/^FLOAT/.test(up))
+    \    return 'DOUBLE';\n  if(/^INT/.test(up))       return 'INT';\n  if(/^CHARACTER
+    VARYING/.test(up)) return 'VARCHAR(65533)';\n  return 'STRING';\n}\n\nfunction
+    _atLoadColumns(schema,tbl){\n  if(!_atConnId||!tbl) return;\n  var previewEl=document.getElementById('at-col-preview');\n
+    \ var subEl=document.getElementById('at-col-preview-sub');\n  var tbody=document.getElementById('at-col-tbody');\n
+    \ previewEl.style.display='';\n  subEl.textContent='Loading columns…';\n  tbody.innerHTML='<tr><td
+    colspan=\"4\" class=\"empty\">Loading…</td></tr>';\n  _atColCache=[];\n  _atPKColumns=[];\n\n
+    \ var url='/api/cdc/connections/'+_atConnId+'/columns?table='+encodeURIComponent(tbl)+\n
+    \         (schema?'&schema='+encodeURIComponent(schema)+'&database='+encodeURIComponent(schema):'');\n
+    \ fetch(url)\n    .then(function(r){ return r.ok?r.json():Promise.reject(r.status);
+    })\n    .then(function(cols){\n      _atColCache=cols||[];\n      _atHasPK=cols.some(function(c){
+    return c.key||c.is_primary_key; });\n      _atPKColumns=cols.filter(function(c){
+    return c.key||c.is_primary_key; }).map(function(c){ return c.name; });\n      subEl.textContent=cols.length+'
+    col'+(cols.length!==1?'s':'')+\n        (_atHasPK?' · ✓ PK: '+_atPKColumns.join(',
+    '):' · ⚠ no PK — unique column required');\n      tbody.innerHTML=cols.map(function(c){\n
+    \       var stype=c.type||c.data_type||'—';\n        var dtype=_atMapDorisType(stype);\n
+    \       var isKey=c.key||c.is_primary_key;\n        return '<tr>'+\n          '<td
+    style=\"font-family:var(--mono);font-size:11.5px\">'+esc(c.name||'—')+'</td>'+\n
+    \         '<td class=\"sub\" style=\"font-size:11.5px\">'+esc(stype)+'</td>'+\n
+    \         '<td style=\"font-family:var(--mono);font-size:11.5px;color:var(--acc)\">'+esc(dtype)+'</td>'+\n
+    \         '<td>'+(isKey?'<span class=\"chip\" style=\"background:var(--acc);color:#fff;font-size:10px\">KEY</span>':'')+'</td>'+\n
+    \       '</tr>';\n      }).join('')||'<tr><td colspan=\"4\" class=\"empty\">No
+    columns returned.</td></tr>';\n    })\n    .catch(function(){\n      _atHasPK=true;
+    // don't block on column load failure\n      _atPKColumns=[];\n      previewEl.style.display='none';\n
+    \   });\n}\n\n// ── (b) Doris target database ─────────────────────────────────────────────────\n//
+    No /doris/databases API exists. We use the /doris-connections endpoint to get\n//
+    the Doris host, then query Doris via /process/{srcId}/data proxy to list DBs.\n//
+    Fallback: build list from known source doris_db values in existing collections.\n\nfunction
+    atLoadDorisDatabases(){\n  // Try: list existing doris_db values from this source's
+    collections\n  // as a quick fill, then also try to get the full list from the
+    backend.\n  var knownDbs=[];\n  (_srcColls||[]).forEach(function(c){\n    var
+    db=c.doris_db||'';\n    if(db && knownDbs.indexOf(db)<0) knownDbs.push(db);\n
+    \ });\n\n  // Primary: ask the API for the Doris database list\n  apiGet('/doris/databases',
+    function(resp){\n    var dbs=Array.isArray(resp)?resp:(resp.databases||[]);\n
+    \   _atPopulateDorisDbSel(dbs);\n  }, function(){\n    // Fallback: use the proxy
+    endpoint or just show known + empty option\n    // Try GET /process/{srcId}/data
+    proxy by calling /doris-connections\n    apiGet('/doris-connections', function(conns){\n
+    \     // We have a Doris connection — query it for database list via a dedicated
+    proxy\n      // This endpoint doesn't exist, so fall back to known collections\n
+    \     _atPopulateDorisDbSel(knownDbs);\n    }, function(){\n      _atPopulateDorisDbSel(knownDbs);\n
+    \   });\n  });\n}\n\nfunction _atPopulateDorisDbSel(dbs){\n  var opts=[{value:'',label:'—
+    auto (backend picks ods_<source_name>) —'}];\n  dbs.forEach(function(d){ opts.push({value:d,label:d});
+    });\n  _atSetSel('at-doris-db-sel',opts);\n  // Auto-select if only one known
+    DB\n  if(dbs.length===1){\n    var el=document.getElementById('at-doris-db-sel');\n
+    \   if(el){ el.value=dbs[0]; onAtDorisDbChange(); }\n  }\n}\n\nfunction onAtDorisDbChange(){\n
+    \ _atLoadDorisTables();\n  var hint=document.getElementById('at-doris-tbl-hint');\n
+    \ var db=_atGetSelVal('at-doris-db-sel');\n  if(hint) hint.textContent = db\n
+    \   ? 'Loading existing tables in \"'+db+'\"… Leave blank to auto-create.'\n    :
+    'Leave blank → table auto-created with compatible column types.';\n}\n\n// ──
+    (c) Doris target table ────────────────────────────────────────────────────\n//
+    No /doris/databases/{db}/tables API — use existing collections as known tables.\n\nfunction
+    _atLoadDorisTables(){\n  var db=_atGetSelVal('at-doris-db-sel');\n  if(!db){\n
+    \   _atSetSel('at-doris-tbl-sel',[{value:'',label:'— auto-create from source columns
+    —'}]);\n    return;\n  }\n  // Build from known collections on this source matching
+    the selected db\n  var knownTbls=[];\n  (_srcColls||[]).forEach(function(c){\n
+    \   if((c.doris_db||'')=== db){\n      var t=c.doris_table||c.collection_name||'';\n
+    \     if(t && knownTbls.indexOf(t)<0) knownTbls.push(t);\n    }\n  });\n  var
+    opts=[{value:'',label:'— auto-create from source columns —'}].concat(\n    knownTbls.map(function(t){
+    return {value:t,label:t}; })\n  );\n  _atSetSel('at-doris-tbl-sel',opts);\n}\n\nfunction
+    onAtDorisTblChange(){\n  var tbl=_atGetSelVal('at-doris-tbl-sel');\n  var hint=document.getElementById('at-doris-tbl-hint');\n
+    \ if(hint) hint.textContent = tbl\n    ? 'Writing into existing Doris table \"'+tbl+'\".'\n
+    \   : 'Leave blank → Doris table auto-created with column types mapped from source.';\n}\n\n//
+    ── (f/g) Task Managers — real data from /flink/cluster ──────────────────────\n//
+    /flink/cluster returns:\n//   { replicas, slots, pods:[{pod_name, free_slots,
+    total_slots, status}], ... }\n// TM replicas = how many TM pods to assign to this
+    table\n// Slots per TM = how many task slots each TM dedicates\n// snapshot_parallelism
+    = replicas × slots (computed automatically)\n\n// atLoadTMs / onAtTMChange / atRecomputeParallel
+    removed:\n// TM assignment and snapshot parallelism are now part of the Data Refresh
+    dialog,\n// not the Add Table flow. See drRecomputeParallel() and openDataRefreshModal().\nfunction
+    atLoadTMs(){ /* moved to Data Refresh */ }\nfunction onAtTMChange(){ /* moved
+    to Data Refresh */ }\nfunction atRecomputeParallel(){ /* moved to Data Refresh
+    */ }\n\n// ── Execute add table (Step 3 confirm) ───────────────────────────────────────\n\nfunction
+    execAddTable(){\n  var schema   = _atEffectiveSchema();\n  var checked  = _atGetCheckedTables();\n
+    \ if(!checked.length){\n    var selVal = _atGetSelVal('at-table-sel');\n    if(selVal)
+    checked = [selVal];\n  }\n  if(!checked.length){ toast('⚠ Select at least one
+    table first'); return; }\n\n  var dorisDb   = _atGetSelVal('at-doris-db-sel');\n
+    \ var dorisTbl  = checked.length === 1 ? _atGetSelVal('at-doris-tbl-sel') : '';\n
+    \ var uniqueCol = (document.getElementById('at-unique-col').value||'').trim();\n\n
+    \ var statusEl = document.getElementById('at-status');\n  var addBtn   = document.getElementById('at-add-btn');\n\n
+    \ // Single table path\n  if(checked.length === 1){\n    var tblName = checked[0];\n
+    \   if(!_atHasPK && !uniqueCol){\n      var uniWrap = document.getElementById('at-unique-col-wrap');\n
+    \     if(uniWrap){ uniWrap.style.outline='2px solid var(--err)'; }\n      toast('⚠
+    No PK on this table — enter a unique column above');\n      return;\n    }\n    statusEl.innerHTML
+    = '<span class=\"sub\">Adding table…</span>';\n    if(addBtn){ addBtn.disabled=true;
+    addBtn.textContent='Adding…'; }\n    var body = { source_database: schema, collection_name:
+    tblName };\n    if(dorisDb)   body.doris_db      = dorisDb;\n    if(dorisTbl)
+    \ body.doris_table   = dorisTbl;\n    if(uniqueCol) body.unique_column = uniqueCol;\n\n
+    \   apiPost('/process/'+_curSrcId+'/tables/add', body, function(r){\n      var
+    status = r.status || 'configured';\n      statusEl.innerHTML =\n        '<span
+    style=\"color:var(--ok)\">✓ Table added — status: <b>'+esc(status)+'</b></span>'+\n
+    \       '<div style=\"margin-top:6px;font-size:12px;color:var(--mute)\">The table
+    is now configured. Use <b>Actions → Data Refresh</b> to start the initial load.</div>';\n
+    \     var checks = r.checks_run || [];\n      if(checks.length){\n        var
+    passed = checks.filter(function(c){ return c.ok; }).length;\n        statusEl.innerHTML
+    += '<div style=\"margin-top:4px;font-size:12px;color:var(--mute)\">Checks: '+passed+'/'+checks.length+'
+    passed</div>';\n      }\n      toast('Table added ✓');\n      setTimeout(function(){
+    closeModal('add-table-modal'); _loadCollectionsForSource(_curSrcId); }, 1800);\n
+    \   }, function(e){\n      var msg = e.message || String(e);\n      statusEl.innerHTML
+    = '<span style=\"color:var(--err)\">⚠ '+esc(msg)+'</span>';\n      if(addBtn){
+    addBtn.disabled=false; addBtn.textContent='Add table'; }\n    });\n    return;\n
+    \ }\n\n  // ── Multi-table path ──────────────────────────────────────────────────────\n
+    \ statusEl.innerHTML = '<span class=\"sub\">Adding '+checked.length+' tables…</span>';\n
+    \ if(addBtn){ addBtn.disabled=true; addBtn.textContent='Adding…'; }\n\n  var bulkBody
+    = {\n    tables: checked.map(function(t){\n      var item = { source_database:
+    schema, collection_name: t };\n      if(dorisDb) item.doris_db = dorisDb;\n      return
+    item;\n    })\n  };\n\n  apiPost('/process/'+_curSrcId+'/tables/add-bulk', bulkBody,
+    function(r){\n    var succeeded = r.succeeded || 0;\n    var failed    = r.failed
+    \   || 0;\n    var total     = r.total     || checked.length;\n    var color     =
+    failed > 0 ? 'var(--warn)' : 'var(--ok)';\n    statusEl.innerHTML =\n      '<span
+    style=\"color:'+color+'\">'+(failed>0?'⚠':'✓')+' '+succeeded+'/'+total+' tables
+    added successfully</span>';\n    if(failed > 0){\n      var failedItems = (r.results||[]).filter(function(x){
+    return !x.ok; });\n      statusEl.innerHTML +=\n        '<div style=\"margin-top:8px;border:1px
+    solid var(--line);border-radius:7px;overflow:hidden\">'+\n        failedItems.map(function(x){\n
+    \         return '<div style=\"padding:6px 12px;border-bottom:1px solid var(--line2);font-size:12px;color:var(--err)\">✕
+    '+esc(x.table)+': '+esc(x.error||'')+'</div>';\n        }).join('')+'</div>';\n
+    \   }\n    if(succeeded > 0) statusEl.innerHTML += '<div style=\"margin-top:6px;font-size:12px;color:var(--mute)\">Use
+    <b>Bulk Data Refresh</b> or <b>capture/start</b> to begin replication.</div>';\n
+    \   toast(succeeded+'/'+total+' tables added ✓');\n    setTimeout(function(){
+    closeModal('add-table-modal'); _loadCollectionsForSource(_curSrcId); }, 2000);\n
+    \ }, function(e){\n    statusEl.innerHTML = '<span style=\"color:var(--err)\">⚠
+    '+esc(e.message||String(e))+'</span>';\n    if(addBtn){ addBtn.disabled=false;
+    addBtn.textContent='Add '+checked.length+' tables'; }\n  });\n}\n\n// ── Checkbox
+    bulk actions bar ─────────────────────────────────────────────────\n\nfunction
+    updateBulkActionsBar(){\n  var checked = document.querySelectorAll('#coll-tbody
+    .coll-ck:checked');\n  var wrap    = document.getElementById('bulk-actions-wrap');\n
+    \ var cntEl   = document.getElementById('bulk-sel-count');\n  var allCk   = document.getElementById('coll-select-all');\n
+    \ if(wrap){\n    if(checked.length > 0){\n      wrap.style.display='flex';\n      if(cntEl)
+    cntEl.textContent=checked.length+' selected';\n    } else {\n      wrap.style.display='none';\n
+    \   }\n  }\n  // Sync the header \"select all\" checkbox state\n  var total =
+    document.querySelectorAll('#coll-tbody .coll-ck').length;\n  if(allCk){\n    allCk.indeterminate
+    = checked.length > 0 && checked.length < total;\n    allCk.checked       = total
+    > 0 && checked.length === total;\n  }\n}\n\nfunction toggleAllCollCheckboxes(masterCk){\n
+    \ document.querySelectorAll('#coll-tbody .coll-ck').forEach(function(ck){\n    ck.checked
+    = masterCk.checked;\n  });\n  updateBulkActionsBar();\n}\n\nfunction _getCheckedCollections(){\n
+    \ var result = [];\n  document.querySelectorAll('#coll-tbody .coll-ck:checked').forEach(function(ck){\n
+    \   result.push({ id: ck.dataset.id, name: ck.dataset.name, src: ck.dataset.src
+    });\n  });\n  return result;\n}\n\n// ── Data Refresh modal ────────────────────────────────────────────────────────\n//
+    collIds: array of collection IDs  |  sourceDb: shared source_database\n\nvar _drCollIds
+    \ = [];   // array of {id, name, src}\nvar _drSourceDb = '';\n\n// Legacy single-call
+    shim (from Actions menu): openDataRefreshModal([collId], sourceDb)\nfunction openDataRefreshModal(collIds,
+    sourceDb){\n  if(!Array.isArray(collIds)) collIds=[collIds];\n  var colls = collIds.map(function(id){\n
+    \   var c = _srcColls.find(function(x){ return x.id == id; }) || {};\n    return
+    { id: id, name: c.collection_name||'', src: sourceDb || c.source_database || ''
+    };\n  });\n  _openDataRefreshFor(colls, sourceDb);\n}\n\nfunction openBulkDataRefreshModal(){\n
+    \ var checked = _getCheckedCollections();\n  if(!checked.length){ toast('⚠ Check
+    at least one table'); return; }\n  _openDataRefreshFor(checked, checked[0].src);\n}\n\nfunction
+    _openDataRefreshFor(colls, sourceDb){\n  _drCollIds  = colls;\n  _drSourceDb =
+    sourceDb || (colls[0] && colls[0].src) || '';\n\n  var title = document.getElementById('dr-title');\n
+    \ var sub   = document.getElementById('dr-sub');\n  var multi = document.getElementById('dr-multi-info');\n
+    \ var mlbl  = document.getElementById('dr-multi-label');\n  var mlist = document.getElementById('dr-multi-list');\n\n
+    \ if(colls.length === 1){\n    if(title) title.textContent = 'Data Refresh — Initial
+    Load';\n    if(sub)   sub.textContent = 'Truncate Doris table, verify columns,
+    and start full snapshot for: ' +\n      (_drSourceDb ? _drSourceDb+'.' : '') +
+    (colls[0].name||'');\n    if(multi) multi.style.display='none';\n  } else {\n
+    \   if(title) title.textContent = 'Bulk Data Refresh — '+colls.length+' Tables';\n
+    \   if(sub)   sub.textContent = 'Each Doris table will be TRUNCATED, columns verified,
+    then fresh snapshot started.';\n    if(multi) multi.style.display='';\n    if(mlbl)
+    \ mlbl.textContent = colls.length+' tables will be refreshed:';\n    if(mlist)
+    mlist.textContent = colls.map(function(c){ return c.name; }).join(', ');\n  }\n\n
+    \ // Reset fields\n  var ids = ['dr-chunk','dr-pk-col','dr-parallel','dr-tm-replicas','dr-tm-slots','dr-ts-col'];\n
+    \ ids.forEach(function(id){ var el=document.getElementById(id); if(el) el.value='';
+    });\n  document.getElementById('dr-status').innerHTML = '';\n  document.getElementById('dr-parallel-summary').textContent
+    = '';\n  var scnEl = document.getElementById('dr-scn-val'); if(scnEl){ scnEl.style.display='none';
+    scnEl.textContent=''; }\n  var btn = document.getElementById('dr-start-btn');\n
+    \ if(btn){ btn.disabled=false; btn.textContent=colls.length>1?'Start bulk data
+    refresh':'Start data refresh'; }\n\n  // Fetch TM cluster data to populate hints\n
+    \ apiGet('/flink/cluster', function(d){\n    var total = d.total_slots || ((d.replicas||1)*(d.slots||4));\n
+    \   var free  = d.free_slots  != null ? d.free_slots : total;\n    document.getElementById('dr-parallel-summary').textContent
+    =\n      'Cluster: '+(d.replicas||1)+' TM × '+(d.slots||4)+' slots = '+total+'
+    total | '+free+' free';\n  }, function(){});\n\n  document.getElementById('data-refresh-modal').classList.add('open');\n}\n\nfunction
+    drRecomputeParallel(){\n  var r = parseInt((document.getElementById('dr-tm-replicas').value||'1'),10)||1;\n
+    \ var s = parseInt((document.getElementById('dr-tm-slots').value||'1'),10)||1;\n
+    \ var p = parseInt((document.getElementById('dr-parallel').value||'0'),10);\n
+    \ if(!p) document.getElementById('dr-parallel').value = String(r * s);\n  document.getElementById('dr-parallel-summary').textContent
+    =\n    'Effective parallelism: ' + r + ' TM replicas × ' + s + ' slots = ' + (r*s)
+    + ' threads';\n}\n\nfunction execDataRefresh(){\n  if(!_drCollIds.length){ toast('⚠
+    No table selected'); return; }\n  if(!_curSrcId){ toast('⚠ No source selected');
+    return; }\n\n  var chunk   = parseInt((document.getElementById('dr-chunk').value||'0'),10)||null;\n
+    \ var pkCol   = (document.getElementById('dr-pk-col').value||'').trim();\n  var
+    parallel= parseInt((document.getElementById('dr-parallel').value||'0'),10)||null;\n
+    \ var tmRepl  = parseInt((document.getElementById('dr-tm-replicas').value||'0'),10)||null;\n
+    \ var tmSlots = parseInt((document.getElementById('dr-tm-slots').value||'0'),10)||null;\n
+    \ var tsCol   = (document.getElementById('dr-ts-col').value||'').trim();\n\n  var
+    statusEl = document.getElementById('dr-status');\n  var btn      = document.getElementById('dr-start-btn');\n
+    \ if(btn){ btn.disabled=true; btn.textContent='Starting…'; }\n\n  // ── Single
+    table ──────────────────────────────────────────────────────────\n  if(_drCollIds.length
+    === 1){\n    statusEl.innerHTML = '<span class=\"sub\">Truncating Doris table
+    and starting snapshot…</span>';\n    var c = _drCollIds[0];\n    var body = {
+    collection_name: c.name, source_database: _drSourceDb };\n    if(chunk)   body.snapshot_chunk_size
+    \ = chunk;\n    if(pkCol)   body.pk_column            = pkCol;\n    if(parallel)body.snapshot_parallelism
+    = parallel;\n    if(tmRepl)  body.tm_replicas          = tmRepl;\n    if(tmSlots)
+    body.tm_slots             = tmSlots;\n    if(tsCol)   body.timestamp_column     =
+    tsCol;\n\n    apiPost('/process/'+_curSrcId+'/tables/refresh', body, function(r){\n
+    \     var pos    = (r.source_position||{});\n      var posStr = pos.position_value
+    ? pos.position_type+'='+pos.position_value : '(not captured)';\n      var trunc
+    \ = r.truncate || {};\n      var colChk = trunc.column_check || '';\n      var
+    colOk  = colChk === 'ok';\n      statusEl.innerHTML =\n        '<span style=\"color:var(--ok)\">✓
+    Doris table truncated ('+(trunc.rows_before||0)+' rows removed)</span>'+\n        '<div
+    style=\"margin-top:3px;font-size:12px;color:'+(colOk?'var(--ok)':'var(--warn)')+'\">'+\n
+    \         'Column check: '+esc(colChk)+'</div>'+\n        '<div style=\"margin-top:3px;font-size:12px;color:var(--ok)\">Snapshot
+    started — Flink job: <code>'+esc((r.flink_job_id||'').substring(0,12))+'</code></div>'+\n
+    \       '<div style=\"margin-top:2px;font-size:12px;color:var(--mute)\">CDC resumes
+    from: <code>'+esc(posStr)+'</code></div>';\n      toast('Data refresh started
+    ✓');\n      setTimeout(function(){\n        closeModal('data-refresh-modal');\n
+    \       _loadCollectionsForSource(_curSrcId);\n        loadCaptureLogs(_curSrcId);\n
+    \     }, 2000);\n    }, function(e){\n      statusEl.innerHTML = '<span style=\"color:var(--err)\">⚠
+    '+esc(e.message||String(e))+'</span>';\n      if(btn){ btn.disabled=false; btn.textContent='Start
+    data refresh'; }\n    });\n    return;\n  }\n\n  // ── Multi-table bulk refresh
+    ──────────────────────────────────────────────\n  statusEl.innerHTML = '<span
+    class=\"sub\">Truncating '+_drCollIds.length+' Doris tables and starting snapshot…</span>';\n
+    \ var bulkBody = {\n    tables:       _drCollIds.map(function(c){ return c.name;
+    }),\n    source_database: _drSourceDb,\n  };\n  if(chunk)   bulkBody.snapshot_chunk_size
+    \ = chunk;\n  if(pkCol)   bulkBody.pk_column            = pkCol;\n  if(parallel)bulkBody.snapshot_parallelism
+    = parallel;\n  if(tmRepl)  bulkBody.tm_replicas          = tmRepl;\n  if(tmSlots)
+    bulkBody.tm_slots             = tmSlots;\n  if(tsCol)   bulkBody.timestamp_column
+    \    = tsCol;\n\n  apiPost('/process/'+_curSrcId+'/tables/refresh-bulk', bulkBody,
+    function(r){\n    var pos       = (r.source_position||{});\n    var posStr    =
+    pos.position_value ? pos.position_type+'='+pos.position_value : '(not captured)';\n
+    \   var succeeded = r.succeeded||0;\n    var total     = r.total||_drCollIds.length;\n
+    \   var color     = r.failed > 0 ? 'var(--warn)' : 'var(--ok)';\n    statusEl.innerHTML
+    =\n      '<span style=\"color:'+color+'\">'+(r.failed>0?'⚠':'✓')+' '+succeeded+'/'+total+'
+    tables truncated &amp; verified</span>'+\n      '<div style=\"margin-top:4px;font-size:12px;color:var(--ok)\">Snapshot
+    started — Flink job: <code>'+esc((r.flink_job_id||'').substring(0,12))+'</code></div>'+\n
+    \     '<div style=\"margin-top:2px;font-size:12px;color:var(--mute)\">CDC resumes
+    from: <code>'+esc(posStr)+'</code></div>';\n    // Per-table results\n    if(r.table_results
+    && r.table_results.length){\n      statusEl.innerHTML += '<div style=\"margin-top:8px;border:1px
+    solid var(--line);border-radius:7px;overflow:hidden\">' +\n        r.table_results.map(function(t){\n
+    \         var chk = (t.truncate||{}).column_check||'';\n          var ok  = t.ok;\n
+    \         return '<div style=\"padding:5px 12px;border-bottom:1px solid var(--line2);font-size:11.5px;color:'+(ok?'var(--ok)':'var(--err)')+'\">'+\n
+    \           (ok?'✓':'✕')+' '+esc(t.table)+' — truncated, col: '+esc(chk||'—')+'</div>';\n
+    \       }).join('')+'</div>';\n    }\n    toast(succeeded+'/'+total+' tables bulk
+    refreshed ✓');\n    setTimeout(function(){\n      closeModal('data-refresh-modal');\n
+    \     _loadCollectionsForSource(_curSrcId);\n      loadCaptureLogs(_curSrcId);\n
+    \     updateBulkActionsBar();\n    }, 2000);\n  }, function(e){\n    statusEl.innerHTML
+    = '<span style=\"color:var(--err)\">⚠ '+esc(e.message||String(e))+'</span>';\n
+    \   if(btn){ btn.disabled=false; btn.textContent='Start bulk data refresh'; }\n
+    \ });\n}\n\n// ── Field rule modal ─────────────────────────────────────────────────────────\n\nfunction
     openFieldRuleModal(colId, fieldName, currentLandsAs){\n  document.getElementById('frm-title').textContent
     = 'Rule for field: '+fieldName;\n  document.getElementById('frm-field').value
     = fieldName;\n  document.getElementById('frm-action').value = currentLandsAs ||

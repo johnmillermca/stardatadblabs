@@ -105,6 +105,9 @@ async def add_collection(body: CollectionIn, session: AsyncSession = Depends(get
     session.add(tbl)
     await session.commit()
     await session.refresh(tbl)
+    await _write_log(session, body.pipeline_id, "capture", "INFO",
+        f"[ADD] {body.source_database}.{body.collection_name} added to replication "
+        f"(id={tbl.id}, doris={tbl.doris_db}.{tbl.doris_table})")
     return {"id": tbl.id, "collection_name": tbl.collection_name}
 
 
@@ -253,7 +256,6 @@ async def set_field_rule(
 async def delete_collection(col_id: int, session: AsyncSession = Depends(get_session)):
     """
     Permanently delete a collection (PipelineTable) and its associated field map.
-    The table must already be paused/stopped before deleting.
     Data already in Doris is preserved — only the replication configuration is removed.
     """
     tbl = await session.get(PipelineTable, col_id)
@@ -274,16 +276,19 @@ async def delete_collection(col_id: int, session: AsyncSession = Depends(get_ses
         )
     )
 
+    msg = (
+        f"[DELETE] {source_database}.{collection_name} permanently removed from replication. "
+        f"Doris table {doris_db}.{doris_table} preserved — only CDC configuration deleted."
+    )
+
     # Delete the collection record
     await session.delete(tbl)
     await session.commit()
 
     log.info("Collection %d (%s) permanently deleted", col_id, collection_name)
 
-    # Write to pipeline log so the action appears in the Capture logs panel
-    await _write_log(session, pipeline_id, "capture", "INFO",
-        f"[DELETE] {source_database}.{collection_name} permanently removed from replication. "
-        f"Doris table {doris_db}.{doris_table} preserved — only CDC configuration deleted.")
+    # Write to OS log file — this is the only record of the delete action
+    await _write_log(session, pipeline_id, "capture", "INFO", msg)
 
     return {
         "ok":              True,

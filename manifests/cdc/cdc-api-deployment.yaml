@@ -82,7 +82,7 @@ spec:
         # MAIN: cdc-api  —  FastAPI CDC console backend
         # ════════════════════════════════════════════════════════════
         - name: cdc-api
-          image: 192.168.1.50:30500/cdc-api:v20261217-012059
+          image: 192.168.1.50:30500/cdc-api:v20261218-004546
           imagePullPolicy: Always
           ports:
             - containerPort: 8010
@@ -251,6 +251,9 @@ spec:
             - name: cdc-collections-fix
               mountPath: /app/app/routers/collections.py
               subPath: collections.py
+            - name: cdc-sources-fix
+              mountPath: /app/app/routers/sources.py
+              subPath: sources.py
 
           resources:
             requests:
@@ -267,7 +270,7 @@ spec:
         # reach Flink at localhost:8081 via the same CDC Flink REST service.
         # ════════════════════════════════════════════════════════════
         - name: cdc-monitor
-          image: 192.168.1.50:30500/cdc-api:v20261217-012059
+          image: 192.168.1.50:30500/cdc-api:v20261218-004546
           imagePullPolicy: Always
           command:
             - python
@@ -377,6 +380,9 @@ spec:
         - name: cdc-collections-fix
           configMap:
             name: cdc-collections-fix
+        - name: cdc-sources-fix
+          configMap:
+            name: cdc-sources-fix
 
 ---
 apiVersion: v1

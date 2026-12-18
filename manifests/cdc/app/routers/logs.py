@@ -93,9 +93,13 @@ def _tail_file(source_id: int, limit: int = 1000,
             continue
         # Phase filter
         if phase_filter == "actions":
-            # Only [START] and [STOP] action entries
+            # Action entries: [START], [STOP], [DELETE], [ADD TABLE], [BULK ADD],
+            # [DATA REFRESH], [BULK REFRESH]
             msg = parsed.get("message", "")
-            if not (msg.startswith("[START]") or msg.startswith("[STOP]")):
+            if not any(msg.startswith(tag) for tag in (
+                "[START]", "[STOP]", "[DELETE]", "[ADD TABLE]",
+                "[BULK ADD]", "[DATA REFRESH]", "[BULK REFRESH]",
+            )):
                 continue
         elif phase_filter == "warnings":
             if parsed["level"] not in ("WARN", "ERROR"):

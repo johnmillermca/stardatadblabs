@@ -34,6 +34,10 @@ def get_engine():
             max_overflow=10,
             pool_pre_ping=True,
             echo=False,
+            # PostgreSQL inside the cluster does not use SSL — disable it so asyncpg
+            # never attempts _create_ssl_connection (which causes ConnectionRefusedError
+            # on port 5432 when SSL is not configured on the server side).
+            connect_args={"ssl": False},
         )
     return _engine
 
@@ -87,6 +91,9 @@ async def init_db() -> None:
               END IF;
             END $$
             """,
+            # Drop the event table — all CDC logs now live exclusively on the OS PVC.
+            # This is idempotent: IF EXISTS prevents errors if already dropped.
+            "DROP TABLE IF EXISTS event",
         ]:
             await conn.execute(__import__("sqlalchemy").text(sql))
 

@@ -185,16 +185,14 @@ async def source_databases(source_id: int, session: AsyncSession = Depends(get_s
 
 
 @router.get("/{source_id}/activity")
-async def source_activity(source_id: int, session: AsyncSession = Depends(get_session)):
-    from app.models import Event
-    rows = (await session.execute(
-        select(Event)
-        .where(Event.pipeline_id == source_id)
-        .order_by(Event.created_at.desc())
-        .limit(100)
-    )).scalars().all()
-    return [{"kind": r.kind, "actor": r.actor, "description": r.description,
-             "created_at": r.created_at.isoformat()} for r in rows]
+async def source_activity(source_id: int):
+    """
+    Return the last 100 action log entries for this pipeline from the OS log file.
+    Logs live on the cdc-staging PVC at /staging/logs/pipeline-{id}.log — not in the DB.
+    """
+    from app.routers.logs import _tail_file
+    entries = _tail_file(source_id, limit=100, phase_filter="actions")
+    return entries
 
 
 @router.get("/{source_id}/runs")

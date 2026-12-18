@@ -44,7 +44,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_session
-from app.models import Connection, Event, Pipeline, PipelineTable, Run
+from app.models import Connection, Pipeline, PipelineTable, Run
 from app.process_engine import (
     _doris_db, _get_settings, _write_log,
     build_oracle_capture_sql, build_postgres_capture_sql, build_mongodb_capture_sql,
@@ -345,8 +345,6 @@ async def start_capture(source_id: int, session: AsyncSession = Depends(get_sess
             p.flink_job_id = None
     p.status = "starting"
     p.error_msg = None
-    session.add(Event(pipeline_id=source_id, kind="capture_start",
-                      description=f"Capture process starting for {len(tables)} tables"))
     await session.commit()
 
     try:
@@ -367,8 +365,6 @@ async def start_capture(source_id: int, session: AsyncSession = Depends(get_sess
         for t in tables:
             t.status = "running"
 
-        session.add(Event(pipeline_id=source_id, kind="capture_start",
-                          description=f"CAPTURE job {job_id} running — streaming direct to Doris"))
         await session.commit()
 
         return {
@@ -409,8 +405,6 @@ async def stop_capture(source_id: int, session: AsyncSession = Depends(get_sessi
 
     p.status = "paused"
     p.flink_job_id = None
-    session.add(Event(pipeline_id=source_id, kind="capture_stop",
-                      description="CAPTURE process stopped"))
     await _write_log(session, source_id, "capture", "INFO",
                      f"CAPTURE process stopped. Staging files preserved.")
     await session.commit()
@@ -557,8 +551,6 @@ async def start_apply(
     if extra_sources:
         fan_desc += f" [fan-in from {len(extra_sources)} extra sources]"
 
-    session.add(Event(pipeline_id=source_id, kind="apply_start",
-                      description=f"APPLY process starting{fan_desc} — {len(tables)} tables → Doris"))
     await session.commit()
 
     try:
@@ -578,8 +570,6 @@ async def start_apply(
         for t in tables:
             t.status = "running"
 
-        session.add(Event(pipeline_id=source_id, kind="apply_start",
-                          description=f"APPLY job {job_id} running{fan_desc}"))
         await session.commit()
 
         return {
@@ -619,8 +609,6 @@ async def stop_apply(source_id: int, session: AsyncSession = Depends(get_session
         parts = [x for x in p.flink_job_id.split(",") if not x.startswith("apply:")]
         p.flink_job_id = ",".join(parts) or None
 
-    session.add(Event(pipeline_id=source_id, kind="apply_stop",
-                      description="APPLY process stopped"))
     await _write_log(session, source_id, "apply", "INFO", "APPLY process stopped.")
     await session.commit()
     return {"ok": True, "apply_job_id": apply_job["jid"] if apply_job else None}
@@ -798,23 +786,13 @@ async def add_table(
 
     if existing:
         # existing.paused must be True here (active case was rejected above)
-        if body.resume_only:
-            # resume_only: just unpause, do NOT auto-start
-            existing.paused = False
-            existing.status = "configured"
-            if body.pk_column:            existing.pk_column             = body.pk_column
-            if body.snapshot_chunk_size:  existing.snapshot_chunk_size  = body.snapshot_chunk_size
-            if body.timestamp_column:     existing.timestamp_column      = body.timestamp_column
-            if body.snapshot_parallelism: existing.snapshot_parallelism  = body.snapshot_parallelism
-            tbl = existing
-        else:
-            existing.paused = False
-            existing.status = "configured"
-            if body.pk_column:            existing.pk_column             = body.pk_column
-            if body.snapshot_chunk_size:  existing.snapshot_chunk_size  = body.snapshot_chunk_size
-            if body.timestamp_column:     existing.timestamp_column      = body.timestamp_column
-            if body.snapshot_parallelism: existing.snapshot_parallelism  = body.snapshot_parallelism
-            tbl = existing
+        existing.paused = False
+        existing.status = "configured"   # will be promoted to 'running' after capture restart below
+        if body.pk_column:            existing.pk_column             = body.pk_column
+        if body.snapshot_chunk_size:  existing.snapshot_chunk_size  = body.snapshot_chunk_size
+        if body.timestamp_column:     existing.timestamp_column      = body.timestamp_column
+        if body.snapshot_parallelism: existing.snapshot_parallelism  = body.snapshot_parallelism
+        tbl = existing
     else:
         # resume_only=True — table was deleted; refuse to recreate it
         if body.resume_only:
@@ -835,7 +813,7 @@ async def add_table(
             write_mode="current_state",
             delete_mode="mark_deleted",
             paused=False,
-            status="configured",   # never "running" immediately on add
+            status="configured",   # will be promoted to 'running' after capture restart below
             pk_column=pk_col,
             snapshot_chunk_size=body.snapshot_chunk_size,
             snapshot_parallelism=body.snapshot_parallelism,
@@ -848,29 +826,48 @@ async def add_table(
         except Exception as e:
             log.warning("Could not create Doris table for %s: %s", body.collection_name, e)
 
-    session.add(Event(pipeline_id=source_id, kind="table_add",
-                      description=(
-                          f"Table {body.source_database}.{body.collection_name} added — "
-                          f"status: configured. Prerequisites: "
-                          f"{sum(1 for c in checks_run if c.get('ok'))} passed, "
-                          f"{sum(1 for c in checks_run if not c.get('ok'))} failed."
-                      )))
-    if body.resume_only:
-        await _write_log(session, source_id, "capture", "INFO",
-            f"[START] {body.source_database}.{body.collection_name} unpaused — "
-            f"status set to 'configured'. Use Data Refresh or capture/start to begin streaming. "
-            f"Checks: {sum(1 for c in checks_run if c.get('ok'))}/{len(checks_run)} passed.")
-    else:
-        await _write_log(session, source_id, "capture", "INFO",
-            f"[ADD TABLE] {body.source_database}.{body.collection_name} registered as 'configured'. "
-            f"Doris target: {tbl.doris_db}.{tbl.doris_table}. "
-            f"Use Data Refresh or capture/start to begin replication. "
-            f"Checks: {sum(1 for c in checks_run if c.get('ok'))}/{len(checks_run)} passed.")
+    await _write_log(session, source_id, "capture", "INFO",
+        f"[START] {body.source_database}.{body.collection_name} unpaused ({action}). "
+        f"Restarting Flink capture to include this table. "
+        f"Checks: {sum(1 for c in checks_run if c.get('ok'))}/{len(checks_run)} passed.")
     await session.commit()
 
-    # NOTE: We do NOT auto-start the capture process here.
-    # The table is now in 'configured' state — the user must explicitly
-    # start capture via POST /process/{id}/capture/start or the Data Refresh dialog.
+    # ── Restart capture so the newly added/unpaused table is included ─────────
+    # Reload all active (non-paused) tables — including the one we just unpaused.
+    all_active = (await session.execute(
+        select(PipelineTable).where(
+            PipelineTable.pipeline_id == source_id,
+            PipelineTable.paused == False,
+        )
+    )).scalars().all()
+
+    restart_note = ""
+    new_job_id = None
+    try:
+        job_name = f"cdc-capture-{p.source_type.lower()}-{p.id}"
+        await _cancel_all_jobs_by_name(job_name)
+
+        await session.refresh(p)
+        new_job_id = await start_capture_process(session, p, conn, list(all_active))
+        p.flink_job_id = f"capture:{new_job_id}"
+        p.status = "snapshotting"
+        for t in all_active:
+            t.status = "running"
+        await session.commit()
+
+        await _write_log(session, source_id, "capture", "INFO",
+            f"[START] Flink capture restarted with {len(all_active)} tables "
+            f"(job: {new_job_id}). {body.collection_name} is now running.")
+        await session.commit()
+        restart_note = f" Flink job started: {new_job_id[:8]}…"
+    except Exception as e:
+        # Capture restart failed — table stays unpaused (configured) so the user can retry
+        log.warning("Could not restart capture after unpausing %s: %s", body.collection_name, e)
+        await _write_log(session, source_id, "capture", "WARN",
+            f"[START] Table {body.collection_name} unpaused but Flink capture restart failed: {e}. "
+            f"Use POST /process/{source_id}/capture/start to retry.")
+        await session.commit()
+        restart_note = f" ⚠ Flink restart failed: {e}"
 
     return {
         "ok": True,
@@ -880,8 +877,9 @@ async def add_table(
         "doris_table": f"{tbl.doris_db}.{tbl.doris_table}",
         "checks_run": checks_run,
         "note": (
-            f"Table {action} with status 'configured'. "
-            "Use POST /process/{source_id}/capture/start or the Data Refresh dialog to begin replication."
+            f"Table {action} — capture restarted with {len(all_active)} tables.{restart_note}"
+            if new_job_id else
+            f"Table {action} — capture restart failed. Use POST /process/{source_id}/capture/start to retry.{restart_note}"
         ),
     }
 
@@ -919,8 +917,6 @@ async def remove_table(
         if stop_mode == "force" else \
         "Graceful stop (in-transit transactions drained, then checkpoint saved)"
 
-    stop_desc = f"[STOP] {tbl.source_database}.{tbl.collection_name} — {stop_mode_label}"
-    session.add(Event(pipeline_id=source_id, kind="table_remove", description=stop_desc))
     await session.commit()
 
     job_name    = f"cdc-capture-{p.source_type.lower()}-{p.id}"
@@ -1291,11 +1287,6 @@ async def data_refresh(
         for t in tables_active:
             t.status = "running"
 
-        session.add(Event(pipeline_id=source_id, kind="data_refresh",
-                          description=(
-                              f"[DATA REFRESH] {body.source_database}.{body.collection_name} — "
-                              f"snapshot started, Flink job: {new_job_id}"
-                          )))
         await _write_log(session, source_id, "capture", "INFO",
             f"[DATA REFRESH] {body.source_database}.{body.collection_name}: "
             f"Doris table {doris_db_name}.{doris_tbl_name} truncated "
@@ -1821,11 +1812,6 @@ async def data_refresh_bulk(
         succeeded = [r for r in table_results if r.get("ok")]
         failed    = [r for r in table_results if not r.get("ok")]
 
-        session.add(Event(pipeline_id=source_id, kind="data_refresh",
-                          description=(
-                              f"[BULK REFRESH] {len(succeeded)}/{len(table_results)} tables refreshed — "
-                              f"Flink job: {new_job_id}"
-                          )))
         await _write_log(session, source_id, "capture", "INFO",
             f"[BULK REFRESH] {len(succeeded)}/{len(table_results)} tables truncated and verified. "
             f"Flink job {new_job_id} started for full snapshot of all active tables. "

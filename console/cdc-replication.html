@@ -1771,22 +1771,39 @@ function renderDbList(src, conn){
 
 function renderCollections(){
   var q = (document.getElementById('coll-q').value||'').toLowerCase();
-  var activePill = (document.querySelector('#coll-pills .pill.on')||{}).textContent||'';
-  var pillFilter = activePill.replace(/All \d+/,'').trim();
+  // Preserve active pill key across re-renders so stop/start don't reset the selection.
+  // Use data-key attribute (not textContent) — textContent includes the badge count which breaks the filter.
+  var _activePillEl = document.querySelector('#coll-pills .pill.on');
+  var pillFilter    = _activePillEl ? (_activePillEl.dataset.key || '') : '';
   var rows = _srcColls.filter(function(c){
     var nameMatch = !q || (c.collection_name||'').toLowerCase().includes(q)
                        || (c.source_database||'').toLowerCase().includes(q)
                        || (c.doris_db||'').toLowerCase().includes(q)
                        || (c.doris_table||'').toLowerCase().includes(q);
-    var pillMatch = !pillFilter || (c.status||'').toLowerCase() === pillFilter.toLowerCase();
+    var pillMatch = !pillFilter || (c.status||'').toLowerCase() === pillFilter;
     return nameMatch && pillMatch;
   });
-  var pills = ['All '+_srcColls.length,'Pending','Running'];
-  document.getElementById('coll-pills').innerHTML = pills.map(function(p,i){
-    return '<span class="pill'+(i===0?' on':'')+'" onclick="filterCollPill(this)">'+esc(p)+'</span>';
+  // Count per-status for pill badges
+  var nAll      = _srcColls.length;
+  var nPending  = _srcColls.filter(function(c){ return (c.status||'').toLowerCase()==='pending' || (c.status||'').toLowerCase()==='configured'; }).length;
+  var nRunning  = _srcColls.filter(function(c){ return (c.status||'').toLowerCase()==='running' || (c.status||'').toLowerCase()==='snapshotting'; }).length;
+  var nStopped  = _srcColls.filter(function(c){ return (c.status||'').toLowerCase()==='paused'; }).length;
+  var pillDefs  = [
+    {label:'All '+nAll,       key:''},
+    {label:'Pending',         key:'pending'},
+    {label:'Running',         key:'running'},
+    {label:'Stopped',         key:'paused'},
+  ];
+  document.getElementById('coll-pills').innerHTML = pillDefs.map(function(pd){
+    // Re-activate whichever pill was active before (by matching its key to current pillFilter).
+    var isActive = (pd.key === pillFilter) || (pd.key === '' && pillFilter === '');
+    var cnt = pd.key===''?nAll: pd.key==='pending'?nPending: pd.key==='running'?nRunning: nStopped;
+    var badge = cnt>0 ? ' <span style="background:#e0e3ea;border-radius:8px;padding:0 5px;font-size:11px">'+cnt+'</span>' : '';
+    // data-key stores the filter key so we don't have to parse textContent (which includes the badge number)
+    return '<span class="pill'+(isActive?' on':'')+'" data-key="'+pd.key+'" onclick="filterCollPill(this)">'+esc(pd.label)+badge+'</span>';
   }).join('');
   var tb = document.getElementById('coll-tbody');
-  if(!rows.length){ tb.innerHTML = '<tr><td colspan="8" class="empty">No collections/tables yet. <a href="#" onclick="openAddTableModal()" style="color:var(--acc)">Add one →</a></td></tr>'; return; }
+  if(!rows.length){ tb.innerHTML = '<tr><td colspan="9" class="empty">No collections/tables yet. <a href="#" onclick="openAddTableModal()" style="color:var(--acc)">Add one →</a></td></tr>'; return; }
   // Determine which process type is running (from live status) for per-table state
   var captureUp = _procStatus.capture_running;
   tb.innerHTML = rows.map(function(c){
@@ -1833,7 +1850,11 @@ function renderCollections(){
   // Update bulk-actions bar based on current checkbox state
   updateBulkActionsBar();
 }
-function filterCollPill(el){ document.querySelectorAll('#coll-pills .pill').forEach(function(p){p.classList.remove('on');}); el.classList.add('on'); }
+function filterCollPill(el){
+  document.querySelectorAll('#coll-pills .pill').forEach(function(p){p.classList.remove('on');});
+  el.classList.add('on');
+  renderCollections();  // re-render immediately so the table updates when a pill is clicked
+}
 
 function renderLagChart(srcId){
   var el = document.getElementById('src-lag-chart');

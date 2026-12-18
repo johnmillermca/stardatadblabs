@@ -52,7 +52,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import (
-    Connection, Event, Pipeline, PipelineSetting, PipelineTable, Setting
+    Connection, Pipeline, PipelineSetting, PipelineTable, Setting
 )
 
 log = logging.getLogger(__name__)

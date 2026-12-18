@@ -36,7 +36,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_session
-from app.models import Connection, Event, Pipeline, PipelineTable, Run, Savepoint
+from app.models import Connection, Pipeline, PipelineTable, Run, Savepoint
 from app.job_generator import (
     _get_settings,
     _write_log,
@@ -202,7 +202,7 @@ async def start_job(
     2. Find tables — must have at least one.
     3. Find savepoint if mode=continue.
     4. Submit Flink SQL job.
-    5. Record Run + Event, update Pipeline.status = "starting".
+    5. Record Run, update Pipeline.status = "starting".
     """
     p, conn, tables = await _load_pipeline_and_conn(source_id, session)
 
@@ -236,11 +236,6 @@ async def start_job(
         started_at=datetime.utcnow(),
     )
     session.add(run)
-    session.add(Event(
-        pipeline_id=source_id,
-        kind="start",
-        description=f"CDC job start requested (mode={body.start_mode}, tables={len(tables)})",
-    ))
     await _write_log(session, source_id, "capture", "INFO",
                      f"Starting CDC pipeline '{p.name}' ({p.source_type}) with {len(tables)} table(s), "
                      f"mode={body.start_mode}")
@@ -260,11 +255,6 @@ async def start_job(
         run.flink_job_id = flink_job_id
         run.status = "running"
         p.status = "snapshotting"   # starts with snapshot then becomes running
-        session.add(Event(
-            pipeline_id=source_id,
-            kind="start",
-            description=f"Flink job submitted: {flink_job_id}",
-        ))
         await _write_log(session, source_id, "capture", "INFO",
                          f"Flink CDC job {flink_job_id} submitted — beginning snapshot phase",
                          flink_job_id=flink_job_id)
@@ -276,11 +266,6 @@ async def start_job(
         run.error_msg = str(e)
         run.finished_at = datetime.utcnow()
         flink_job_id = "error"
-        session.add(Event(
-            pipeline_id=source_id,
-            kind="error",
-            description=f"Flink job submission failed: {e}",
-        ))
         await _write_log(session, source_id, "capture", "ERROR",
                          f"Flink job submission failed: {e}")
 
@@ -350,11 +335,6 @@ async def pause_job(source_id: int, session: AsyncSession = Depends(get_session)
     p.status = "paused"
     p.flink_job_id = p.flink_job_id  # keep it so resume knows what to restart
 
-    session.add(Event(
-        pipeline_id=source_id,
-        kind="pause",
-        description=f"Paused with savepoint at {savepoint_path}",
-    ))
     await _write_log(session, source_id, "capture", "INFO",
                      f"Pipeline paused. Savepoint: {savepoint_path} (confirmed={sp_success})")
     await session.commit()
@@ -395,11 +375,6 @@ async def resume_job(source_id: int, session: AsyncSession = Depends(get_session
         started_at=datetime.utcnow(),
     )
     session.add(run)
-    session.add(Event(
-        pipeline_id=source_id,
-        kind="resume",
-        description=f"Resuming from savepoint: {savepoint_path}",
-    ))
     await _write_log(session, source_id, "capture", "INFO",
                      f"Resuming CDC pipeline from savepoint: {savepoint_path}")
     await session.commit()
@@ -416,11 +391,6 @@ async def resume_job(source_id: int, session: AsyncSession = Depends(get_session
         run.flink_job_id = flink_job_id
         run.status = "running"
         p.status = "running"
-        session.add(Event(
-            pipeline_id=source_id,
-            kind="resume",
-            description=f"Resumed — Flink job {flink_job_id}",
-        ))
         await _write_log(session, source_id, "capture", "INFO",
                          f"Resumed CDC job {flink_job_id} from savepoint",
                          flink_job_id=flink_job_id)
@@ -477,7 +447,6 @@ async def resync_job(
     desc = f"Resync requested for: {body.collections or 'all tables'}"
     if body.truncate_first:
         desc += " (truncate_first=true)"
-    session.add(Event(pipeline_id=source_id, kind="resync", description=desc))
     await _write_log(session, source_id, "capture", "INFO",
                      f"Resync: cancelling current job and re-submitting with initial snapshot. {desc}")
     p.status = "starting"
@@ -495,8 +464,6 @@ async def resync_job(
         )
         p.flink_job_id = flink_job_id
         p.status = "snapshotting"
-        session.add(Event(pipeline_id=source_id, kind="resync",
-                          description=f"Resync job submitted: {flink_job_id}"))
         await _write_log(session, source_id, "capture", "INFO",
                          f"Resync Flink job {flink_job_id} submitted",
                          flink_job_id=flink_job_id)
