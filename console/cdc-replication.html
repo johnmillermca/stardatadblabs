@@ -51,6 +51,9 @@ html,body{height:100%;font:14px/1.5 Inter,-apple-system,"Segoe UI",Roboto,sans-s
 .btn.p:hover{background:#2b38b0}
 .btn.d{color:var(--err);border-color:#f1c6c6}
 .btn.sm{padding:3px 9px;font-size:12px}
+.log-tab{background:none;border:none;border-bottom:2px solid transparent;padding:6px 14px 8px;font-size:12px;font-weight:500;color:var(--mute);cursor:pointer;border-radius:0;margin-bottom:-1px}
+.log-tab:hover{color:var(--text)}
+.log-tab.log-tab-active{color:var(--acc);border-bottom-color:var(--acc)}
 .chip{display:inline-block;font-size:11.5px;font-weight:600;border-radius:10px;padding:2px 8px;background:#eff1f4;color:var(--mute);white-space:nowrap}
 .chip.ok{background:var(--ok-bg);color:var(--ok)}
 .chip.w{background:var(--warn-bg);color:var(--warn)}
@@ -420,12 +423,16 @@ table.t tbody tr:hover td{background:#fafbfc;cursor:pointer}
 
   <!-- ── Capture logs ── -->
   <div class="card" style="margin-top:18px">
-    <div style="display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid var(--line)">
-      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
-        <b>Capture logs</b>
-        <span class="sub" style="font-size:11px" title="Raw log file from /staging/logs/pipeline-{id}.log — newest lines at top. Rotated at 50 MB.">Last 500 lines · raw · stored on PVC /staging/logs/</span>
+    <div style="display:flex;align-items:center;justify-content:space-between;padding:10px 16px 0;border-bottom:1px solid var(--line)">
+      <div style="display:flex;align-items:center;gap:0;flex-wrap:wrap">
+        <button id="log-tab-pipeline" class="log-tab log-tab-active" onclick="switchLogTab('pipeline')">Pipeline</button>
+        <button id="log-tab-snapshot" class="log-tab" onclick="switchLogTab('snapshot')">Snapshot</button>
+        <button id="log-tab-flink"    class="log-tab" onclick="switchLogTab('flink')">Flink TM</button>
       </div>
-      <button class="btn sm" onclick="loadCaptureLogs(_curSrcId)">↻ Refresh</button>
+      <div style="display:flex;align-items:center;gap:8px;padding-bottom:8px">
+        <span class="sub" id="log-tab-hint" style="font-size:11px">Last 500 lines · PVC /staging/logs/</span>
+        <button class="btn sm" onclick="refreshCurrentLogTab()">↻ Refresh</button>
+      </div>
     </div>
     <div id="src-logs-wrap" style="font-family:var(--mono);font-size:12px;line-height:1.5;max-height:360px;overflow-y:auto;padding:0;background:#0f1117">
       <div class="sub" style="font-family:inherit;padding:12px 16px;color:#8b9ab0">Loading…</div>
@@ -1907,11 +1914,12 @@ function renderLagChart(srcId){
 }
 
 // ═══════════════════════════════════════════════════════════
-// CAPTURE LOGS  — raw log file viewer
-// Fetches /api/cdc/logs/{id}/raw (plain text, newest-first)
-// and renders each line with syntax colouring directly in the
-// dark terminal panel.  No filter tabs — the full file is shown
-// so every STOP/START entry is always visible.
+// CAPTURE LOGS — tabbed log panel
+//
+// Tab 1: Pipeline  — /api/cdc/logs/{id}/raw  (plain text, newest-first)
+// Tab 2: Snapshot  — /api/cdc/logs/{id}/snapshot  (JSON, MongoDB initial load)
+// Tab 3: Flink TM  — /api/cdc/flink/logs/tm?lines=200  (live TM/JM filtered lines)
+//
 // Auto-refreshes every 10 s while the source detail page is open.
 // ═══════════════════════════════════════════════════════════
 
@@ -1921,11 +1929,12 @@ var _logLevelFilter = '';
 function setLogLevel(el, phase, level){ loadCaptureLogs(_curSrcId); }
 
 var _logAutoRefreshTimer = null;
+var _activeLogTab        = 'pipeline';
 
 function _startLogAutoRefresh(srcId){
   _stopLogAutoRefresh();
   _logAutoRefreshTimer = setInterval(function(){
-    _fetchRawLog(srcId, false);  // silent: don't show "Loading…" on auto-refresh
+    _fetchCurrentTab(srcId, false);
   }, 10000);
 }
 
@@ -1938,10 +1947,47 @@ function loadCaptureLogs(srcId){
   var wrap = document.getElementById('src-logs-wrap');
   if(!wrap) return;
   wrap.innerHTML = '<div style="padding:10px 14px;color:#8b9ab0">Loading…</div>';
-  _fetchRawLog(srcId, false);
+  _activeLogTab = 'pipeline';
+  _setActiveTabUI('pipeline');
+  _fetchCurrentTab(srcId, false);
   _startLogAutoRefresh(srcId);
 }
 
+function refreshCurrentLogTab(){
+  if(_curSrcId) _fetchCurrentTab(_curSrcId, true);
+}
+
+function switchLogTab(tab){
+  _activeLogTab = tab;
+  _setActiveTabUI(tab);
+  if(_curSrcId) _fetchCurrentTab(_curSrcId, true);
+}
+
+function _setActiveTabUI(tab){
+  ['pipeline','snapshot','flink'].forEach(function(t){
+    var el = document.getElementById('log-tab-'+t);
+    if(el) el.className = 'log-tab' + (t===tab ? ' log-tab-active' : '');
+  });
+  var hints = {
+    pipeline: 'Last 500 lines · raw · PVC /staging/logs/',
+    snapshot: 'MongoDB snapshot progress · /staging/logs/ [snapshot] phase',
+    flink:    'Live Flink TM + JM logs · filtered for errors, commits, splits'
+  };
+  var hint = document.getElementById('log-tab-hint');
+  if(hint) hint.textContent = hints[tab] || '';
+}
+
+function _fetchCurrentTab(srcId, showLoading){
+  if(_activeLogTab === 'flink'){
+    _fetchFlinkTmLog(srcId, showLoading);
+  } else if(_activeLogTab === 'snapshot'){
+    _fetchSnapshotLog(srcId, showLoading);
+  } else {
+    _fetchRawLog(srcId, showLoading);
+  }
+}
+
+// ── Tab 1: Pipeline raw log ──────────────────────────────
 function _fetchRawLog(srcId, showLoading){
   var wrap = document.getElementById('src-logs-wrap');
   if(!wrap) return;
@@ -1967,7 +2013,6 @@ function _renderRawLog(wrap, text){
   }
   var html = lines.map(function(line){
     if(!line) return '';
-    // colour coding by content
     var bg = '', color = '#c9d1d9';
     if(line.indexOf('[START]') !== -1){
       bg    = 'background:rgba(46,160,67,0.12);border-left:3px solid #3fb950;padding-left:9px;';
@@ -1994,11 +2039,98 @@ function _renderRawLog(wrap, text){
       color = '#79c0ff';
     } else if(line.indexOf('[apply]') !== -1){
       color = '#d2a8ff';
+    } else if(line.indexOf('[snapshot]') !== -1){
+      color = '#56d6d6';
+    } else if(line.indexOf('[flink]') !== -1){
+      color = '#a5d6ff';
     }
     return '<div style="padding:1px 14px;white-space:pre;'+bg+'"><span style="color:'+color+'">'+esc(line)+'</span></div>';
   }).join('');
   wrap.innerHTML = html;
-  // scroll to top — newest lines are first
+  wrap.scrollTop = 0;
+}
+
+// ── Tab 2: Snapshot progress ─────────────────────────────
+function _fetchSnapshotLog(srcId, showLoading){
+  var wrap = document.getElementById('src-logs-wrap');
+  if(!wrap) return;
+  if(showLoading) wrap.innerHTML = '<div style="padding:10px 14px;color:#8b9ab0">Loading…</div>';
+  fetch('/api/cdc/logs/'+srcId+'/snapshot?limit=200')
+    .then(function(r){ return r.json(); })
+    .then(function(d){
+      var logs = d.logs || [];
+      if(!logs.length){
+        wrap.innerHTML = '<div style="padding:10px 14px;color:#8b9ab0">No snapshot log entries yet — start a data refresh to see progress.</div>';
+        return;
+      }
+      var html = logs.map(function(e){
+        var color = '#56d6d6';
+        if(e.level==='ERROR') color='#ff7b72';
+        else if(e.level==='WARN') color='#e3b341';
+        return '<div style="padding:1px 14px;white-space:pre-wrap"><span style="color:#484f58">'+esc(e.created_at)+'</span> '+
+               '<span style="color:'+color+'">'+esc(e.message)+'</span></div>';
+      }).join('');
+      wrap.innerHTML = html;
+      wrap.scrollTop = 0;
+    })
+    .catch(function(err){
+      wrap.innerHTML = '<div style="padding:10px 14px;color:#f08c00">⚠ Could not load snapshot log — '+esc(String(err))+'</div>';
+    });
+}
+
+// ── Tab 3: Flink TM live logs ────────────────────────────
+function _fetchFlinkTmLog(srcId, showLoading){
+  var wrap = document.getElementById('src-logs-wrap');
+  if(!wrap) return;
+  if(showLoading) wrap.innerHTML = '<div style="padding:10px 14px;color:#8b9ab0">Loading Flink TM logs…</div>';
+  // Filter to this pipeline's job name
+  var jobName = 'cdc-capture-mongodb-'+srcId;  // best-effort; TM log has all jobs
+  fetch('/api/cdc/flink/logs/tm?lines=200&job_name='+encodeURIComponent(jobName))
+    .then(function(r){ return r.json(); })
+    .then(function(d){
+      var logs = d.logs || [];
+      if(!logs.length){
+        // Fallback: show all without job filter
+        return fetch('/api/cdc/flink/logs/tm?lines=200')
+          .then(function(r2){ return r2.json(); })
+          .then(function(d2){ _renderFlinkLogs(wrap, d2.logs || []); });
+      }
+      _renderFlinkLogs(wrap, logs);
+    })
+    .catch(function(err){
+      wrap.innerHTML = '<div style="padding:10px 14px;color:#f08c00">⚠ Could not load Flink TM logs — '+esc(String(err))+'</div>';
+    });
+}
+
+function _renderFlinkLogs(wrap, logs){
+  if(!logs.length){
+    wrap.innerHTML = '<div style="padding:10px 14px;color:#8b9ab0">No Flink TM log entries — cluster may be idle.</div>';
+    return;
+  }
+  var html = logs.map(function(e){
+    var color = '#a5d6ff';
+    var bg    = '';
+    if(e.level==='ERROR' || (e.message||'').indexOf('Exception')!==-1 || (e.message||'').indexOf('Caused by')!==-1){
+      color = '#ff7b72';
+      bg    = 'background:rgba(220,38,38,0.08);border-left:3px solid #f85149;padding-left:9px;';
+    } else if(e.level==='WARN'){
+      color = '#e3b341';
+    } else if((e.message||'').indexOf('commit txn')!==-1 || (e.message||'').indexOf('DorisCommitter')!==-1){
+      color = '#56d6d6';
+      bg    = 'background:rgba(0,160,160,0.07);border-left:3px solid #00b4b4;padding-left:9px;';
+    } else if((e.message||'').indexOf('Finished reading')!==-1 || (e.message||'').indexOf('stream-split')!==-1){
+      color = '#3fb950';
+      bg    = 'background:rgba(46,160,67,0.07);border-left:3px solid #3fb950;padding-left:9px;';
+    } else if((e.message||'').indexOf('stream load started')!==-1 || (e.message||'').indexOf('stream load stopped')!==-1){
+      color = '#d2a8ff';
+    }
+    var tmBadge = e.tm_id ? '<span style="color:#484f58;font-size:10px"> ['+esc(e.tm_id)+']</span>' : '';
+    return '<div style="padding:1px 14px;white-space:pre-wrap;'+bg+'">' +
+      '<span style="color:#484f58">'+esc((e.ts||'').substring(0,19))+'</span> ' +
+      '<span style="color:'+color+'">'+esc(e.message||e.raw||'')+'</span>' +
+      tmBadge+'</div>';
+  }).join('');
+  wrap.innerHTML = html;
   wrap.scrollTop = 0;
 }
 

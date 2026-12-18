@@ -254,6 +254,12 @@ spec:
             - name: cdc-sources-fix
               mountPath: /app/app/routers/sources.py
               subPath: sources.py
+            - name: cdc-settings-fix
+              mountPath: /app/app/routers/settings.py
+              subPath: settings.py
+            - name: cdc-flink-cluster-fix
+              mountPath: /app/app/routers/flink_cluster.py
+              subPath: flink_cluster.py
 
           resources:
             requests:
@@ -383,6 +389,12 @@ spec:
         - name: cdc-sources-fix
           configMap:
             name: cdc-sources-fix
+        - name: cdc-settings-fix
+          configMap:
+            name: cdc-settings-fix
+        - name: cdc-flink-cluster-fix
+          configMap:
+            name: cdc-flink-cluster-fix
 
 ---
 apiVersion: v1

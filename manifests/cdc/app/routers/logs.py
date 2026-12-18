@@ -13,6 +13,8 @@ Endpoints:
   GET  /api/cdc/logs/{source_id}/capture    — capture phase only
   GET  /api/cdc/logs/{source_id}/routing    — routing phase only
   GET  /api/cdc/logs/{source_id}/apply      — apply phase only
+  GET  /api/cdc/logs/{source_id}/snapshot   — snapshot phase only (MongoDB initial load progress)
+  GET  /api/cdc/logs/{source_id}/flink      — [flink] phase only (TM/JM forwarded lines)
   GET  /api/cdc/logs/{source_id}/actions    — [START]/[STOP] action entries only
   POST /api/cdc/logs/{source_id}/refresh    — force a log refresh from Flink (no-op, kept for compat)
 """
@@ -157,6 +159,20 @@ async def routing_logs(source_id: int, limit: int = Query(1000, le=5000)):
 async def apply_logs(source_id: int, limit: int = Query(1000, le=5000)):
     logs = _tail_file(source_id, limit=limit, phase_filter="apply")
     return {"source_id": source_id, "phase": "apply", "count": len(logs), "logs": logs}
+
+
+@router.get("/{source_id}/snapshot")
+async def snapshot_logs(source_id: int, limit: int = Query(1000, le=5000)):
+    """Return snapshot-phase lines (MongoDB initial load progress, Doris commit counts)."""
+    logs = _tail_file(source_id, limit=limit, phase_filter="snapshot")
+    return {"source_id": source_id, "phase": "snapshot", "count": len(logs), "logs": logs}
+
+
+@router.get("/{source_id}/flink")
+async def flink_logs(source_id: int, limit: int = Query(1000, le=5000)):
+    """Return [flink] phase lines forwarded from Flink TM/JM logs by the monitor."""
+    logs = _tail_file(source_id, limit=limit, phase_filter="flink")
+    return {"source_id": source_id, "phase": "flink", "count": len(logs), "logs": logs}
 
 
 @router.get("/{source_id}/actions")

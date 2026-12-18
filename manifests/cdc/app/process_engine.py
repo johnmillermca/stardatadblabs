@@ -344,7 +344,7 @@ def _job_header(pipeline: Pipeline, source_type: str, s: dict[str, str]) -> list
         f"SET 'execution.checkpointing.interval' = '{chk_ms}';",
         "SET 'execution.checkpointing.mode' = 'EXACTLY_ONCE';",
         f"SET 'execution.checkpointing.timeout' = '{max(chk_timeout, 120000)}';",
-        "SET 'restart-strategy' = 'exponential-delay';",
+        "SET 'restart-strategy.type' = 'exponential-delay';",
         "SET 'restart-strategy.exponential-delay.initial-backoff' = '5s';",
         f"SET 'restart-strategy.exponential-delay.max-backoff' = '{max_backoff}s';",
         "",
@@ -364,9 +364,9 @@ def _doris_sink_with(doris_db: str, doris_tbl: str, s: dict[str, str]) -> list[s
     """
     flush_ms    = s.get("sink_flush_interval_ms", "5000")
     max_retries = s.get("sink_max_retries", "3")
-    # Read from settings; flink-doris-connector 26.3.0 enforces >= 10000
-    max_rows    = max(int(s.get("sink_flush_max_rows", "10000")), 10000)
-    max_bytes   = s.get("sink_flush_max_bytes", "10485760")
+    # Read from settings; flink-doris-connector enforces >= 10000 rows, >= 10485760 bytes
+    max_rows    = max(int(s.get("sink_flush_max_rows",  "10000")),   10000)
+    max_bytes   = max(int(s.get("sink_flush_max_bytes", "10485760")), 10485760)
     return [
         f"  'connector'                         = 'doris',",
         f"  'fenodes'                           = '{DORIS_HOST}:{DORIS_HTTP_PORT}',",

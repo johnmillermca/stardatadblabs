@@ -925,3 +925,196 @@ async def set_pod_memory(source_id: int, body: PodMemoryIn):
             "Flink Operator recreating TM pods — running jobs resume from last checkpoint."
         ),
     }
+
+
+# ─── GET /api/cdc/flink/logs/tm  &  GET /api/cdc/flink/logs/jm ──────────────
+#
+# Live log stream from the Flink Task Manager / Job Manager fetched directly
+# from the Flink REST API (/taskmanagers/{id}/logs/{name}).
+#
+# Lines are filtered server-side to only return meaningful content:
+# errors, exceptions, Doris commits/stream-load, snapshot split completions,
+# CDC stream start, and job lifecycle events.
+# High-frequency noise (Name collision, heartbeat, Netty, GC) is stripped.
+#
+# Query params:
+#   lines    — max lines to return (default 200, max 2000)
+#   job_name — optional substring filter: only lines containing this string
+# ─────────────────────────────────────────────────────────────────────────────
+
+_TM_LOG_KEEP_PATTERNS = [
+    "ERROR", "Exception", "Caused by", "WARN",
+    "DorisCommitter", "DorisStreamLoad", "stream load",
+    "SplitFetcher", "SourceReaderBase", "IncrementalSourceReader",
+    "MongoDBStreamFetchTask", "MongoUtils",
+    "cdc-capture", "snapshot", "commit txn", "load result",
+    "Successfully submitted", "Job status",
+    "Finished reading", "Adding split", "stream-split",
+]
+_TM_LOG_SKIP_PATTERNS = [
+    "Name collision", "pendingCommittables",
+    "Received heartbeat", "heartbeat timeout",
+    "NioEventLoop", "netty", "io.netty",
+    "GCMetrics", "GarbageCollector",
+    "MetricGroup", "metrics.MetricGroup",
+]
+
+
+def _filter_tm_log(raw_text: str, job_name: str = "") -> list[dict]:
+    """
+    Parse raw Flink log text and return only meaningful lines as dicts.
+    Each dict has: ts, level, logger (short), message, raw.
+    """
+    results = []
+    for line in raw_text.splitlines():
+        if not line.strip():
+            continue
+        # Skip noise
+        if any(p in line for p in _TM_LOG_SKIP_PATTERNS):
+            continue
+        # Must match at least one interesting pattern
+        if not any(p in line for p in _TM_LOG_KEEP_PATTERNS):
+            continue
+        # Optional job name filter
+        if job_name and job_name not in line:
+            continue
+
+        # Only process lines that start with a Flink timestamp (YYYY-MM-DD)
+        if len(line) < 24 or not line[:4].isdigit() or line[4] != '-':
+            continue
+
+        # Parse: "2026-12-18 20:04:59,213 INFO  org.apache.doris... [] - message"
+        ts, level, logger_short, message = "", "INFO", "", line
+        try:
+            # timestamp: first 23 chars  "2026-12-18 20:04:59,213"
+            ts   = line[:23]
+            rest = line[24:].lstrip()
+            parts = rest.split(None, 2)
+            if len(parts) >= 3:
+                level        = parts[0]
+                logger_full  = parts[1]
+                # Short logger: last two segments
+                segs         = logger_full.rstrip(".").split(".")
+                logger_short = ".".join(segs[-2:]) if len(segs) >= 2 else logger_full
+                # Strip "[] - " prefix from message
+                msg          = parts[2]
+                if msg.startswith("[]"):
+                    msg = msg[2:].lstrip(" -")
+                message = msg
+        except Exception:
+            pass
+
+        results.append({
+            "ts":      ts,
+            "level":   level,
+            "logger":  logger_short,
+            "message": message.rstrip(),
+            "raw":     line,
+        })
+    return results
+
+
+@router.get("/api/cdc/flink/logs/tm")
+async def flink_tm_logs(lines: int = 200, job_name: str = ""):
+    """
+    Fetch the last N meaningful lines from the Flink Task Manager log.
+
+    Lines are filtered to errors, warnings, Doris commits, snapshot splits,
+    CDC stream events and job lifecycle — noise is stripped server-side.
+    Optional ?job_name= further restricts to lines mentioning that job.
+    """
+    lines = max(10, min(lines, 2000))
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+            # Discover TM id and log file name
+            tms_r = await client.get(f"{FLINK_REST}/taskmanagers")
+            tms_r.raise_for_status()
+            tms = tms_r.json().get("taskmanagers", [])
+            if not tms:
+                raise HTTPException(503, "No Task Managers found in the Flink cluster")
+
+            # Collect filtered lines from each TM (usually 1 in this cluster)
+            all_entries: list[dict] = []
+            for tm in tms:
+                tm_id = tm["id"]
+                logs_r = await client.get(f"{FLINK_REST}/taskmanagers/{tm_id}/logs")
+                logs_r.raise_for_status()
+                log_files = logs_r.json().get("logs", [])
+                if not log_files:
+                    continue
+                # Take the largest (most active) log file
+                log_file = sorted(log_files, key=lambda x: x.get("size", 0), reverse=True)[0]
+                log_name = log_file["name"]
+                log_size = log_file.get("size", 0)
+
+                # Fetch last ~500 KB to cover both recent activity and older snapshot events
+                fetch_bytes = min(log_size, 500 * 1024)
+                start_byte  = log_size - fetch_bytes
+                chunk_r = await client.get(
+                    f"{FLINK_REST}/taskmanagers/{tm_id}/logs/{log_name}",
+                    headers={"Range": f"bytes={start_byte}-"},
+                )
+                raw = chunk_r.text
+                entries = _filter_tm_log(raw, job_name=job_name)
+                # Tag with TM id (last 20 chars)
+                for e in entries:
+                    e["tm_id"] = tm_id[-20:]
+                all_entries.extend(entries)
+
+            # Sort by timestamp descending (newest first), cap at requested lines
+            all_entries.sort(key=lambda x: x["ts"], reverse=True)
+            all_entries = all_entries[:lines]
+
+            return {
+                "ok":    True,
+                "count": len(all_entries),
+                "logs":  all_entries,
+            }
+    except HTTPException:
+        raise
+    except Exception as e:
+        log.error("flink_tm_logs error: %s", e)
+        raise HTTPException(503, f"Could not fetch Flink TM logs: {e}")
+
+
+@router.get("/api/cdc/flink/logs/jm")
+async def flink_jm_logs(lines: int = 200, job_name: str = ""):
+    """
+    Fetch the last N meaningful lines from the Flink Job Manager log.
+
+    Same filtering as /flink/logs/tm but from the JM log file.
+    """
+    lines = max(10, min(lines, 2000))
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+            logs_r = await client.get(f"{FLINK_REST}/jobmanager/logs")
+            logs_r.raise_for_status()
+            log_files = logs_r.json().get("logs", [])
+            if not log_files:
+                raise HTTPException(503, "No Job Manager log files found")
+
+            log_file  = sorted(log_files, key=lambda x: x.get("size", 0), reverse=True)[0]
+            log_name  = log_file["name"]
+            log_size  = log_file.get("size", 0)
+
+            fetch_bytes = min(log_size, 200 * 1024)
+            start_byte  = log_size - fetch_bytes
+            chunk_r = await client.get(
+                f"{FLINK_REST}/jobmanager/logs/{log_name}",
+                headers={"Range": f"bytes={start_byte}-"},
+            )
+            raw = chunk_r.text
+            entries = _filter_tm_log(raw, job_name=job_name)
+            entries.sort(key=lambda x: x["ts"], reverse=True)
+            entries = entries[:lines]
+
+            return {
+                "ok":    True,
+                "count": len(entries),
+                "logs":  entries,
+            }
+    except HTTPException:
+        raise
+    except Exception as e:
+        log.error("flink_jm_logs error: %s", e)
+        raise HTTPException(503, f"Could not fetch Flink JM logs: {e}")

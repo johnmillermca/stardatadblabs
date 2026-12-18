@@ -68,6 +68,128 @@ async def _flink_get(path: str) -> dict:
         return r.json()
 
 
+# ─── Flink TM/JM log integration ─────────────────────────────────────────────
+# Patterns that make a Flink log line worth forwarding to the pipeline log.
+_TM_KEEP = [
+    "ERROR", "Exception", "Caused by", "WARN",
+    "DorisCommitter", "DorisStreamLoad", "stream load",
+    "SplitFetcher", "SourceReaderBase", "IncrementalSourceReader",
+    "MongoDBStreamFetchTask", "MongoUtils",
+    "cdc-capture", "snapshot", "commit txn", "load result",
+    "Successfully submitted", "Finished reading", "Adding split", "stream-split",
+]
+_TM_SKIP = [
+    "Name collision", "pendingCommittables",
+    "Received heartbeat", "NioEventLoop", "netty",
+    "GCMetrics", "GarbageCollector", "MetricGroup",
+]
+
+# Per-pipeline set of already-written (ts, message[:80]) tuples to avoid
+# duplicating lines across monitor cycles.  Capped at 2000 entries per pipeline.
+_tm_seen: dict[int, set] = {}
+
+
+async def _fetch_and_log_tm_lines(pipeline_id: int, job_name: str) -> None:
+    """
+    Fetch the last ~100 KB of the Flink TM log, filter for meaningful lines
+    that mention this pipeline's job, and append new ones to the pipeline log
+    file under the [flink] phase.  Already-seen lines are deduplicated.
+    """
+    seen = _tm_seen.setdefault(pipeline_id, set())
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+            tms_r = await client.get(f"{FLINK_REST}/taskmanagers")
+            tms_r.raise_for_status()
+            tms = tms_r.json().get("taskmanagers", [])
+            if not tms:
+                return
+
+            tm_raws: list[str] = []
+            for tm in tms:
+                tm_id  = tm["id"]
+                logs_r = await client.get(f"{FLINK_REST}/taskmanagers/{tm_id}/logs")
+                logs_r.raise_for_status()
+                log_files = logs_r.json().get("logs", [])
+                if not log_files:
+                    continue
+                lf        = sorted(log_files, key=lambda x: x.get("size", 0), reverse=True)[0]
+                log_name  = lf["name"]
+                log_size  = lf.get("size", 0)
+                fetch_bytes = min(log_size, 300 * 1024)
+                start_byte  = log_size - fetch_bytes
+                chunk_r = await client.get(
+                    f"{FLINK_REST}/taskmanagers/{tm_id}/logs/{log_name}",
+                    headers={"Range": f"bytes={start_byte}-"},
+                )
+                tm_raws.append(chunk_r.text)
+            raw = "\n".join(tm_raws)
+
+            # Also fetch JM log
+            jm_logs_r = await client.get(f"{FLINK_REST}/jobmanager/logs")
+            jm_log_files = jm_logs_r.json().get("logs", []) if jm_logs_r.status_code == 200 else []
+            jm_raw = ""
+            if jm_log_files:
+                jlf      = sorted(jm_log_files, key=lambda x: x.get("size", 0), reverse=True)[0]
+                jl_name  = jlf["name"]
+                jl_size  = jlf.get("size", 0)
+                jl_start = jl_size - min(jl_size, 100 * 1024)
+                jm_r = await client.get(
+                    f"{FLINK_REST}/jobmanager/logs/{jl_name}",
+                    headers={"Range": f"bytes={jl_start}-"},
+                )
+                jm_raw = jm_r.text if jm_r.status_code in (200, 206) else ""
+
+        combined = raw + "\n" + jm_raw
+        new_lines = 0
+        for line in combined.splitlines():
+            if not line.strip():
+                continue
+            if any(p in line for p in _TM_SKIP):
+                continue
+            if not any(p in line for p in _TM_KEEP):
+                continue
+            if job_name and job_name not in line:
+                continue
+
+            # Dedup key: first 23 chars (timestamp) + message tail
+            key = (line[:23], line[-80:])
+            if key in seen:
+                continue
+            seen.add(key)
+            new_lines += 1
+
+            # Determine level for log line
+            level = "INFO"
+            if "ERROR" in line or "Exception" in line or "Caused by" in line:
+                level = "ERROR"
+            elif "WARN" in line:
+                level = "WARN"
+
+            # Build a short readable message: strip class path boilerplate
+            msg = line
+            try:
+                rest = line[24:].lstrip()
+                parts = rest.split(None, 2)
+                if len(parts) >= 3:
+                    segs   = parts[1].rstrip(".").split(".")
+                    logger = ".".join(segs[-2:]) if len(segs) >= 2 else parts[1]
+                    body   = parts[2]
+                    if body.startswith("[]"):
+                        body = body[2:].lstrip(" -")
+                    msg = f"[{logger}] {body.rstrip()}"
+            except Exception:
+                pass
+
+            write_log_line(pipeline_id, "flink", level, msg)
+
+        # Cap the seen set to avoid unbounded memory growth
+        if len(seen) > 2000:
+            _tm_seen[pipeline_id] = set(list(seen)[-1000:])
+
+    except Exception as exc:
+        log.debug("Could not fetch Flink TM logs for pipeline %d: %s", pipeline_id, exc)
+
+
 async def _get_lag_threshold(session, pipeline_id: int) -> int:
     ps = (await session.execute(
         select(PipelineSetting).where(
@@ -160,6 +282,7 @@ async def collect_metrics() -> None:
                             metrics = await _flink_get(
                                 f"/jobs/{monitor_job_id}/vertices/{v['id']}/metrics"
                                 "?get=currentEmitEventTimeLag,numRecordsOutPerSecond,"
+                                "numRecordsOut,"
                                 "debezium.current_scn,debezium.min_scn,debezium.redo_log_name,"
                                 "debezium.log_mining_session_count"
                             )
@@ -187,10 +310,21 @@ async def collect_metrics() -> None:
                                 write_log_line(p.id, "capture", "INFO",
                                     f"PostgreSQL WAL: lag={lag_ms}ms"
                                     + (f", rate={changes_per_sec:.1f}/s" if changes_per_sec else ""))
-                            elif p.source_type == "mongodb" and lag_ms is not None:
-                                write_log_line(p.id, "capture", "INFO",
-                                    f"MongoDB oplog: lag={lag_ms}ms"
-                                    + (f", rate={changes_per_sec:.1f}/s" if changes_per_sec else ""))
+                            elif p.source_type == "mongodb":
+                                if lag_ms is not None:
+                                    # Streaming / CDC mode — oplog is live
+                                    write_log_line(p.id, "capture", "INFO",
+                                        f"MongoDB oplog: lag={lag_ms}ms"
+                                        + (f", rate={changes_per_sec:.1f}/s" if changes_per_sec else ""))
+                                else:
+                                    # Snapshot in progress — lag metric is absent;
+                                    # report rows read by the source vertex instead
+                                    src_rows_out = mmap.get("numRecordsOut")
+                                    rate_str = (f", rate={changes_per_sec:.1f}/s"
+                                                if changes_per_sec else "")
+                                    write_log_line(p.id, "snapshot", "INFO",
+                                        f"MongoDB snapshot in progress: "
+                                        f"source_rows_read={src_rows_out or 'n/a'}{rate_str}")
                 except Exception as e:
                     log.debug("Could not collect source metrics for pipeline %d: %s", p.id, e)
 
@@ -227,9 +361,14 @@ async def collect_metrics() -> None:
                                 rows_in = smmap.get("numRecordsIn")
                                 rps_in  = smmap.get("numRecordsInPerSecond")
                                 rows_applied_total = int(float(rows_in)) if rows_in else 0
-                                write_log_line(p.id, "apply", "INFO",
+                                # During MongoDB snapshot the monitor_job_id IS the
+                                # snapshot job, so log under [snapshot] not [apply]
+                                phase = ("snapshot"
+                                         if p.source_type == "mongodb" and lag_ms is None
+                                         else "apply")
+                                write_log_line(p.id, phase, "INFO",
                                     f"Doris sink '{v.get('name')}': "
-                                    f"total_rows={rows_in}, rate={rps_in} rows/s")
+                                    f"rows_written={rows_in}, rate={rps_in} rows/s")
                             except Exception:
                                 pass
                 except Exception:
@@ -335,6 +474,11 @@ async def collect_metrics() -> None:
                         stale.closed_at = datetime.utcnow()
                         write_log_line(p.id, "routing", "INFO",
                             f"Lag alert auto-closed: lag recovered to {lag_ms}ms")
+
+                # Pull Flink TM/JM log lines into the pipeline log every cycle
+                # Uses the job name derived from the pipeline name/id
+                _job_name = f"cdc-capture-{p.source_type}-{p.id}"
+                await _fetch_and_log_tm_lines(p.id, _job_name)
 
                 if checkpoint_age_s and checkpoint_age_s > 300:
                     existing = (await session.execute(
