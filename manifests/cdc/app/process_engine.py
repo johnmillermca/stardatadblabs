@@ -550,7 +550,9 @@ def build_mongodb_capture_sql(pipeline: Pipeline, conn: Connection,
             f"  `_id`    STRING,",
             # mongodb-cdc 3.0.1: op_ts confirmed. RowKind from changelog stream.
             f"  `__ts`   TIMESTAMP(3) METADATA FROM 'op_ts' VIRTUAL,",
-            f"  `__data` STRING",
+            f"  `__data` STRING,",
+            # mongodb-cdc 3.0.1 requires PRIMARY KEY to be declared
+            f"  PRIMARY KEY (`_id`) NOT ENFORCED",
             f") WITH (",
             f"  'connector'                               = 'mongodb-cdc',",
             f"  'hosts'                                   = '{conn.host}:{conn.port}',",
@@ -562,7 +564,8 @@ def build_mongodb_capture_sql(pipeline: Pipeline, conn: Connection,
             f"  'poll.await.time.ms'                      = '{heartbeat_ms}',",
             f"  'scan.incremental.snapshot.enabled'       = 'true',",
             f"  'scan.incremental.snapshot.chunk.size.mb' = '{chunk_mb}',",
-            f"  'scan.snapshot.fetch.size'                = '{fetch_size}',",
+            # scan.snapshot.fetch.size is NOT supported by mongodb-cdc 3.0.1
+            # (supported by oracle-cdc and postgres-cdc only)
             f"  'scan.full-changelog'                     = 'true',",
             f"  'scan.startup.mode'                       = 'initial'",
             f");",
