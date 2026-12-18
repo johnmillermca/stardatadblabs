@@ -324,9 +324,13 @@ def _doris_db(source_type: str, source_database: str) -> str:
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _job_header(pipeline: Pipeline, source_type: str, s: dict[str, str]) -> list[str]:
-    """SET statements shared by all direct-to-Doris CDC jobs."""
-    chk_ms = int(float(s.get("checkpoint_interval_s", "30"))) * 1000
-    par    = s.get("parallelism", "2")
+    """SET statements shared by all direct-to-Doris CDC jobs.
+    All values read dynamically from pipeline settings (s).
+    """
+    chk_ms      = int(float(s.get("checkpoint_interval_s", "30"))) * 1000
+    chk_timeout = chk_ms * 4           # timeout = 4× interval, minimum 120 s
+    par         = s.get("parallelism", "2")
+    max_backoff = s.get("max_restart_backoff_s", "600")
     return [
         f"-- StarData CDC: {source_type.upper()} → Doris  (direct, no staging)",
         f"-- Pipeline: {pipeline.name}  id={pipeline.id}",
@@ -336,10 +340,10 @@ def _job_header(pipeline: Pipeline, source_type: str, s: dict[str, str]) -> list
         f"SET 'parallelism.default' = '{par}';",
         f"SET 'execution.checkpointing.interval' = '{chk_ms}';",
         "SET 'execution.checkpointing.mode' = 'EXACTLY_ONCE';",
-        "SET 'execution.checkpointing.timeout' = '120000';",
+        f"SET 'execution.checkpointing.timeout' = '{max(chk_timeout, 120000)}';",
         "SET 'restart-strategy' = 'exponential-delay';",
         "SET 'restart-strategy.exponential-delay.initial-backoff' = '5s';",
-        "SET 'restart-strategy.exponential-delay.max-backoff' = '600s';",
+        f"SET 'restart-strategy.exponential-delay.max-backoff' = '{max_backoff}s';",
         "",
     ]
 
@@ -351,9 +355,15 @@ def _doris_sink_with(doris_db: str, doris_tbl: str, s: dict[str, str]) -> list[s
     Flink changelog stream (INSERT/UPDATE_BEFORE/UPDATE_AFTER/DELETE) and
     translates it to Doris StreamLoad __DORIS_DELETE_SIGN__ automatically.
     No explicit __op or row_kind column needed in the DDL.
+
+    All values are read dynamically from pipeline settings (s).
+    sink.buffer-flush.max-rows is clamped to the connector minimum of 10000.
     """
     flush_ms    = s.get("sink_flush_interval_ms", "5000")
     max_retries = s.get("sink_max_retries", "3")
+    # Read from settings; flink-doris-connector 26.3.0 enforces >= 10000
+    max_rows    = max(int(s.get("sink_flush_max_rows", "10000")), 10000)
+    max_bytes   = s.get("sink_flush_max_bytes", "10485760")
     return [
         f"  'connector'                         = 'doris',",
         f"  'fenodes'                           = '{DORIS_HOST}:{DORIS_HTTP_PORT}',",
@@ -363,7 +373,8 @@ def _doris_sink_with(doris_db: str, doris_tbl: str, s: dict[str, str]) -> list[s
         f"  'sink.properties.format'            = 'json',",
         f"  'sink.properties.read_json_by_line' = 'true',",
         f"  'sink.enable-delete'                = 'true',",
-        f"  'sink.buffer-flush.max-rows'        = '10000',",
+        f"  'sink.buffer-flush.max-rows'        = '{max_rows}',",
+        f"  'sink.buffer-flush.max-bytes'       = '{max_bytes}',",
         f"  'sink.buffer-flush.interval'        = '{flush_ms}ms',",
         f"  'sink.max-retries'                  = '{max_retries}'",
     ]
@@ -528,11 +539,18 @@ def build_postgres_capture_sql(pipeline: Pipeline, conn: Connection,
 
 def build_mongodb_capture_sql(pipeline: Pipeline, conn: Connection,
                                tables: list[PipelineTable], s: dict[str, str]) -> str:
-    """MongoDB oplog/change streams → Doris StreamLoad, one job."""
+    """MongoDB oplog/change streams → Doris StreamLoad, one job.
+
+    MongoDB CDC 3.0.1 notes:
+    - Supported metadata keys: op_ts, collection_name  (no full_document key)
+    - PRIMARY KEY (non-enforced) on _id is REQUIRED
+    - scan.snapshot.fetch.size is NOT supported (oracle/pg only)
+    - `__data` must NOT be a regular column (it doesn't exist in MongoDB docs →
+      always NULL).  We build the JSON payload in the INSERT using JSON_OBJECT.
+    """
     heartbeat_ms = int(float(s.get("heartbeat_s", "30"))) * 1000
     batch_size   = s.get("poll_max_batch_size", "2048")
     chunk_mb     = s.get("snapshot_chunk_mb", "64")
-    fetch_size   = s.get("snapshot_fetch_size", "1024")
 
     lines = _job_header(pipeline, "mongodb", s)
 
@@ -547,11 +565,11 @@ def build_mongodb_capture_sql(pipeline: Pipeline, conn: Connection,
         lines += [
             f"-- ── {db}.{col} → {doris_db}.{doris_tbl} ───────────────────────────",
             f"CREATE TABLE `{src_id}` (",
-            f"  `_id`    STRING,",
-            # mongodb-cdc 3.0.1: op_ts confirmed. RowKind from changelog stream.
-            f"  `__ts`   TIMESTAMP(3) METADATA FROM 'op_ts' VIRTUAL,",
-            f"  `__data` STRING,",
-            # mongodb-cdc 3.0.1 requires PRIMARY KEY to be declared
+            # _id is the MongoDB document key (ObjectId as hex string)
+            f"  `_id`  STRING,",
+            # op_ts: change event timestamp (confirmed metadata key for mongodb-cdc 3.0.1)
+            f"  `__ts` TIMESTAMP(3) METADATA FROM 'op_ts' VIRTUAL,",
+            # mongodb-cdc 3.0.1 requires PRIMARY KEY declared — _id is the natural PK
             f"  PRIMARY KEY (`_id`) NOT ENFORCED",
             f") WITH (",
             f"  'connector'                               = 'mongodb-cdc',",
@@ -565,7 +583,6 @@ def build_mongodb_capture_sql(pipeline: Pipeline, conn: Connection,
             f"  'scan.incremental.snapshot.enabled'       = 'true',",
             f"  'scan.incremental.snapshot.chunk.size.mb' = '{chunk_mb}',",
             # scan.snapshot.fetch.size is NOT supported by mongodb-cdc 3.0.1
-            # (supported by oracle-cdc and postgres-cdc only)
             f"  'scan.full-changelog'                     = 'true',",
             f"  'scan.startup.mode'                       = 'initial'",
             f");",
@@ -577,8 +594,14 @@ def build_mongodb_capture_sql(pipeline: Pipeline, conn: Connection,
         ] + _doris_sink_with(doris_db, doris_tbl, s) + [
             f");",
             "",
+            # Build the __data JSON from the available source columns.
+            # mongodb-cdc 3.0.1 does not expose full_document as a metadata key;
+            # the _id column is the document key (ObjectId hex string).
+            # Flink JSON_OBJECT uses KEY...VALUE syntax (SQL:2016).
+            # Produces: {"_id":"<objectid>"}
             f"INSERT INTO `{sink_id}`",
-            f"  SELECT `__ts`, `__data`",
+            f"  SELECT `__ts`,",
+            f"         JSON_OBJECT(KEY '_id' VALUE `_id`)",
             f"  FROM `{src_id}`;",
             "",
         ]
