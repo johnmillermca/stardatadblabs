@@ -4809,211 +4809,162 @@ function _scopeBadge(scope){
   return '<span style="font-size:10.5px;background:#eff1f4;color:var(--mute);border-radius:7px;padding:1px 6px;border:1px solid var(--line2)" title="All tables in this source restart">all tables</span>';
 }
 
-// ── Full parameter registry ───────────────────────────────
+// ── Full parameter registry — keys MUST match /api/cdc/settings/{srcId}/{key} ──
+// API key names confirmed from GET /api/cdc/settings/{id} response.
 // applies: ['oracle','postgresql','mongodb'] or ['all']
 // restart: 'savepoint' | 'tm'
 // scope:   'table' | 'job'
-// goal:    recommended enterprise value (string) or null
+// goal:    recommended enterprise value or null
+// flinkParam: the actual Flink/Debezium property name (shown as label only)
 var _PARAM_REGISTRY = [
 
-  // ── SNAPSHOT ──────────────────────────────────────────
-  {section:'snapshot', key:'scan.incremental.snapshot.chunk.size.mb',
-   label:'Chunk size', unit:'MB',
-   desc:'MB per split during initial snapshot. Larger = fewer round-trips, more memory per task.',
+  // ── SNAPSHOT section ───────────────────────────────────────────────────────
+  {section:'snapshot', key:'snapshot_chunk_mb',
+   label:'Snapshot chunk size', unit:'MB',
+   flinkParam:'scan.incremental.snapshot.chunk.size',
+   desc:'MB per split during initial snapshot. Larger = fewer round-trips to source, more TM memory per task. MongoDB uses document count ×1000.',
    applies:['oracle','postgresql','mongodb'], restart:'savepoint', scope:'table',
    default:'64', goal:'128', inputType:'number'},
 
-  {section:'snapshot', key:'scan.incremental.snapshot.chunk.samples',
-   label:'Chunk samples',
-   desc:'Samples used to place split boundaries across the PK range.',
-   applies:['oracle','postgresql'], restart:'savepoint', scope:'table',
-   default:'20', goal:null, inputType:'number'},
-
-  {section:'snapshot', key:'scan.incremental.snapshot.backfill.skip',
-   label:'Skip backfill',
-   desc:'Skip merging log changes into each chunk. Faster snapshot; at-least-once delivery. Safe only for Unique Key tables in Doris.',
-   applies:['oracle','postgresql'], restart:'savepoint', scope:'table',
-   default:'false', goal:'true', inputType:'bool'},
-
-  {section:'snapshot', key:'scan.incremental.snapshot.unbounded-chunk-first.enabled',
-   label:'Unbounded chunk first',
-   desc:'Read the open-ended last chunk first to avoid a straggler at the end of the snapshot.',
-   applies:['oracle','postgresql'], restart:'savepoint', scope:'table',
-   default:'false', goal:'true', inputType:'bool'},
-
-  {section:'snapshot', key:'scan.rate-limit.records-per-second',
-   label:'Rate limit', unit:'records/s',
-   desc:'Cap read rate to protect the source DB during snapshot. -1 = no cap.',
+  {section:'snapshot', key:'snapshot_fetch_size',
+   label:'Rows per snapshot read', unit:'rows',
+   flinkParam:'scan.snapshot.fetch.size',
+   desc:'Rows fetched per round-trip during a snapshot. Raising lowers round-trip count.',
    applies:['oracle','postgresql','mongodb'], restart:'savepoint', scope:'table',
-   default:'-1', goal:null, inputType:'number'},
-
-  {section:'snapshot', key:'scan.incremental.close-idle-reader.enabled',
-   label:'Close idle readers',
-   desc:'Free extra reader tasks once the snapshot ends. Saves cluster slots for streaming.',
-   applies:['oracle','postgresql','mongodb'], restart:'savepoint', scope:'job',
-   default:'false', goal:'true', inputType:'bool'},
-
-  {section:'snapshot', key:'scan.newly-added-table.enabled',
-   label:'Auto-pick new tables',
-   desc:'When resuming from savepoint, automatically snapshot tables newly matched by the table list or regex.',
-   applies:['oracle','postgresql','mongodb'], restart:'savepoint', scope:'job',
-   default:'false', goal:null, inputType:'bool'},
-
-  {section:'snapshot', key:'pipeline.schema.change.behavior',
-   label:'Schema change behavior',
-   desc:'How new tables and DDL changes reach Doris when new tables are added dynamically.',
-   applies:['oracle','postgresql','mongodb'], restart:'savepoint', scope:'job',
-   default:'lenient', goal:null,
-   inputType:'select', options:['lenient','strict','evolve','exception']},
-
-  // ── STREAMING ─────────────────────────────────────────
-  {section:'streaming', key:'poll.max.batch.size',
-   label:'Max poll batch', unit:'events',
-   desc:'Maximum change events returned per poll cycle.',
-   applies:['oracle','postgresql','mongodb'], restart:'savepoint', scope:'job',
    default:'1024', goal:null, inputType:'number'},
 
-  {section:'streaming', key:'poll.await.time.ms',
-   label:'Poll wait', unit:'ms',
-   desc:'How long to wait when no events are available. Lower = less latency; higher = less DB CPU.',
-   applies:['oracle','postgresql','mongodb'], restart:'savepoint', scope:'job',
-   default:'1000', goal:null, inputType:'number'},
+  {section:'snapshot', key:'parallelism',
+   label:'Snapshot parallelism', unit:'readers',
+   flinkParam:'scan.parallelism',
+   desc:'Number of parallel chunk readers during snapshot. Each reader uses one TM slot. Must be ≤ free TM slots.',
+   applies:['oracle','postgresql','mongodb'], restart:'savepoint', scope:'table',
+   default:'4', goal:'8', inputType:'number'},
 
-  {section:'streaming', key:'heartbeat.interval.ms',
-   label:'Heartbeat interval', unit:'ms',
-   desc:'Keeps the WAL/oplog resume token fresh on quiet collections. 0 = off. Recommended: 30000.',
-   applies:['postgresql','mongodb'], restart:'savepoint', scope:'job',
-   default:'0', goal:'30000', inputType:'number'},
-
-  {section:'streaming', key:'batch.size',
-   label:'Cursor batch size', unit:'docs',
-   desc:'MongoDB change stream cursor batch size.',
+  {section:'snapshot', key:'read_from',
+   label:'Read preference',
+   flinkParam:'readPreference',
+   desc:'MongoDB: read from secondaries to offload the primary. Oracle/PG: ignored.',
    applies:['mongodb'], restart:'savepoint', scope:'job',
-   default:'1024', goal:null, inputType:'number'},
+   default:'secondary_preferred', goal:null,
+   inputType:'select', options:['secondary_preferred','primary','primaryPreferred','nearest']},
 
-  {section:'streaming', key:'debezium.log.mining.batch.size.min',
-   label:'LogMiner min batch', unit:'rows',
-   desc:'Oracle: minimum rows fetched per LogMiner iteration.',
-   applies:['oracle'], restart:'savepoint', scope:'job',
-   default:'1000', goal:null, inputType:'number'},
+  {section:'snapshot', key:'full_changelog',
+   label:'Full before/after image',
+   flinkParam:'scan.full-changelog',
+   desc:'Capture the full row before and after each change. Needed for history tracking and some stream processors.',
+   applies:['oracle','postgresql','mongodb'], restart:'savepoint', scope:'job',
+   default:'true', goal:null, inputType:'bool'},
 
-  {section:'streaming', key:'debezium.log.mining.batch.size.max',
-   label:'LogMiner max batch', unit:'rows',
-   desc:'Oracle: maximum rows fetched per LogMiner iteration.',
-   applies:['oracle'], restart:'savepoint', scope:'job',
-   default:'100000', goal:null, inputType:'number'},
+  // ── STREAMING section ──────────────────────────────────────────────────────
+  {section:'streaming', key:'poll_max_batch_size',
+   label:'Poll batch size', unit:'events',
+   flinkParam:'debezium.max.batch.size',
+   desc:'Maximum change events returned per poll cycle from the source log.',
+   applies:['oracle','postgresql'], restart:'savepoint', scope:'job',
+   default:'2048', goal:null, inputType:'number'},
 
-  {section:'streaming', key:'debezium.log.mining.sleep.time.default.ms',
-   label:'LogMiner sleep', unit:'ms',
-   desc:'Oracle: idle sleep between LogMiner polls when no changes found.',
-   applies:['oracle'], restart:'savepoint', scope:'job',
-   default:'1000', goal:null, inputType:'number'},
+  {section:'streaming', key:'heartbeat_s',
+   label:'Heartbeat interval', unit:'s',
+   flinkParam:'debezium.heartbeat.interval.ms',
+   desc:'Keeps the log position (oplog/WAL/SCN) advancing on quiet collections. Prevents resume-token expiry. Recommended: 30.',
+   applies:['oracle','postgresql','mongodb'], restart:'savepoint', scope:'job',
+   default:'30', goal:'30', inputType:'number'},
 
-  {section:'streaming', key:'debezium.lob.enabled',
-   label:'Capture LOB columns',
-   desc:'Oracle: capture CLOB / BLOB / NCLOB column data. Increases LogMiner overhead significantly.',
-   applies:['oracle'], restart:'savepoint', scope:'job',
-   default:'false', goal:null, inputType:'bool'},
-
-  {section:'streaming', key:'debezium.log.mining.strategy',
+  {section:'streaming', key:'log_mining_strategy',
    label:'LogMiner strategy',
-   desc:'Oracle: online_catalog is faster; redo_log_catalog is more reliable for schema changes.',
+   flinkParam:'debezium.log.mining.strategy',
+   desc:'Oracle only. online_catalog is faster; redo_log_catalog is more reliable when schema changes are frequent.',
    applies:['oracle'], restart:'savepoint', scope:'job',
    default:'online_catalog', goal:null,
    inputType:'select', options:['online_catalog','redo_log_catalog']},
 
-  {section:'streaming', key:'debezium.log.mining.buffer.type',
+  {section:'streaming', key:'log_mining_buffer_type',
    label:'LogMiner buffer',
-   desc:'Oracle: MEMORY is default; use INFINISPAN for very large transactions that overflow heap.',
+   flinkParam:'debezium.log.buffer.location',
+   desc:'Oracle only. MEMORY is default; use INFINISPAN_EMBEDDED for very large transactions that overflow heap.',
    applies:['oracle'], restart:'savepoint', scope:'job',
    default:'MEMORY', goal:null,
-   inputType:'select', options:['MEMORY','INFINISPAN_EMBEDDED','INFINISPAN_REMOTE']},
+   inputType:'select', options:['MEMORY','INFINISPAN_EMBEDDED']},
 
-  {section:'streaming', key:'debezium.slot.name',
-   label:'Replication slot name',
-   desc:'PostgreSQL: name of the logical replication slot. Must be unique per consumer.',
-   applies:['postgresql'], restart:'savepoint', scope:'job',
-   default:'debezium', goal:null, inputType:'text'},
-
-  {section:'streaming', key:'debezium.publication.name',
-   label:'Publication name',
-   desc:'PostgreSQL: name of the publication used for logical decoding.',
-   applies:['postgresql'], restart:'savepoint', scope:'job',
-   default:'dbz_publication', goal:null, inputType:'text'},
-
-  // ── DORIS SINK ────────────────────────────────────────
-  {section:'doris', key:'sink.enable.batch-mode',
-   label:'Async batch mode',
-   desc:'Async micro-batches instead of flushing only on checkpoints. Recommended: true.',
-   applies:['all'], restart:'savepoint', scope:'job',
-   default:'true', goal:'true', inputType:'bool'},
-
-  {section:'doris', key:'sink.buffer-flush.max-rows',
+  // ── DORIS SINK section ─────────────────────────────────────────────────────
+  {section:'doris', key:'sink_flush_max_rows',
    label:'Flush max rows', unit:'rows',
-   desc:'Rows buffered before a Stream Load is triggered.',
+   flinkParam:'sink.buffer-flush.max-rows',
+   desc:'Rows buffered before a Doris Stream Load is triggered. Higher = larger, less-frequent loads.',
    applies:['all'], restart:'savepoint', scope:'job',
    default:'50000', goal:'500000', inputType:'number'},
 
-  {section:'doris', key:'sink.buffer-flush.max-bytes',
+  {section:'doris', key:'sink_flush_max_bytes',
    label:'Flush max bytes', unit:'bytes',
-   desc:'Bytes buffered before a Stream Load is triggered. Default 10 MB; goal 100 MB.',
+   flinkParam:'sink.buffer-flush.max-bytes',
+   desc:'Bytes buffered before a Doris Stream Load is triggered. Default 10 MB; enterprise goal 100 MB.',
    applies:['all'], restart:'savepoint', scope:'job',
    default:'10485760', goal:'104857600', inputType:'number'},
 
-  {section:'doris', key:'sink.buffer-flush.interval',
-   label:'Flush interval', unit:'s',
-   desc:'Longest wait before a partial flush. Controls freshness of data visible in Doris.',
+  {section:'doris', key:'sink_flush_interval_ms',
+   label:'Flush interval', unit:'ms',
+   flinkParam:'sink.buffer-flush.interval',
+   desc:'Longest wait before a partial flush fires. Controls worst-case freshness of data visible in Doris.',
    applies:['all'], restart:'savepoint', scope:'job',
-   default:'10', goal:null, inputType:'number'},
+   default:'5000', goal:null, inputType:'number'},
 
-  {section:'doris', key:'sink.flush.queue-size',
-   label:'Flush queue size', unit:'loads',
-   desc:'Number of concurrent Stream Loads in-flight per writer task.',
+  {section:'doris', key:'sink_max_retries',
+   label:'Max retries', unit:'attempts',
+   flinkParam:'sink.max-retries',
+   desc:'How many times to retry a failed Stream Load before the job fails.',
    applies:['all'], restart:'savepoint', scope:'job',
-   default:'2', goal:'4', inputType:'number'},
+   default:'3', goal:null, inputType:'number'},
 
-  {section:'doris', key:'sink.enable-2pc',
-   label:'Exactly-once (2PC)',
-   desc:'Two-phase commit tied to Flink checkpoints. Off + Unique Key = lower latency.',
-   applies:['all'], restart:'savepoint', scope:'job',
-   default:'false', goal:null, inputType:'bool'},
-
-  {section:'doris', key:'auto-redirect',
-   label:'Auto redirect',
-   desc:'false = writes go directly to Doris BE nodes, skipping the FE hop. Improves throughput.',
-   applies:['all'], restart:'savepoint', scope:'job',
-   default:'false', goal:null, inputType:'bool'},
-
-  {section:'doris', key:'sink.ignore.update-before',
-   label:'Ignore update-before',
-   desc:'Drop update-before rows from the stream; halves write volume for Unique Key tables.',
-   applies:['all'], restart:'savepoint', scope:'job',
-   default:'true', goal:'true', inputType:'bool'},
-
-  // ── JOB & CLUSTER ─────────────────────────────────────
-  {section:'job', key:'pipeline.parallelism',
-   label:'Parallelism', unit:'threads',
-   desc:'Number of parallel reader and writer tasks. Must have that many free TM slots.',
-   applies:['all'], restart:'savepoint', scope:'job',
-   default:'4', goal:'8', inputType:'number'},
-
-  {section:'job', key:'execution.checkpointing.interval',
+  // ── JOB & CLUSTER section ──────────────────────────────────────────────────
+  {section:'job', key:'checkpoint_interval_s',
    label:'Checkpoint interval', unit:'s',
-   desc:'With 2PC enabled, this is your end-to-end commit latency.',
+   flinkParam:'execution.checkpointing.interval',
+   desc:'How often Flink saves a checkpoint. With 2PC enabled this is your end-to-end commit latency.',
    applies:['all'], restart:'savepoint', scope:'job',
-   default:'60', goal:'120', inputType:'number'},
+   default:'30', goal:'120', inputType:'number'},
 
-  {section:'job', key:'taskmanager.numberOfTaskSlots',
-   label:'Slots per TaskManager', unit:'slots',
-   desc:'Task slots each TM pod provides. Changing this restarts the TM pod.',
-   applies:['all'], restart:'tm', scope:'job',
-   default:'4', goal:null, inputType:'number'},
+  {section:'job', key:'confirm_log_position_after',
+   label:'Confirm log position after', unit:'checkpoints',
+   flinkParam:'scan.lsn-commit.checkpoints-num-delay',
+   desc:'How many checkpoints to wait before committing the log offset. Higher = safer on unstable sources.',
+   applies:['oracle','postgresql'], restart:'savepoint', scope:'job',
+   default:'1', goal:null, inputType:'number'},
 
-  {section:'job', key:'taskmanager.memory.process.size',
-   label:'TM memory', unit:'MB',
-   desc:'Total process memory per TaskManager pod. Raise for large chunk sizes or large Doris buffers.',
-   applies:['all'], restart:'tm', scope:'job',
-   default:'8192', goal:'12288', inputType:'number'}
+  {section:'job', key:'max_restart_backoff_s',
+   label:'Max restart backoff', unit:'s',
+   flinkParam:'restart-strategy.exponential-delay.max-backoff',
+   desc:'Maximum wait between automatic Flink job restarts on failure (exponential delay strategy).',
+   applies:['all'], restart:'savepoint', scope:'job',
+   default:'600', goal:null, inputType:'number'},
+
+  {section:'job', key:'daily_savepoint',
+   label:'Daily savepoint schedule',
+   flinkParam:'console schedule',
+   desc:'Time (UTC) to trigger a daily savepoint for disaster recovery. Format: HH:MM UTC,keep N. Example: 02:00 UTC,keep 7',
+   applies:['all'], restart:'savepoint', scope:'job',
+   default:'02:00 UTC,keep 7', goal:null, inputType:'text'},
+
+  // ── ALERTS section ─────────────────────────────────────────────────────────
+  {section:'alerts', key:'lag_alert_threshold_s',
+   label:'Lag alert threshold', unit:'s',
+   flinkParam:'console alert',
+   desc:'Raise an alert when change lag exceeds this many seconds. 300 = 5 minutes.',
+   applies:['all'], restart:'savepoint', scope:'job',
+   default:'300', goal:null, inputType:'number'},
+
+  {section:'alerts', key:'oplog_warn_hours',
+   label:'Oplog / WAL warn window', unit:'hours',
+   flinkParam:'console alert',
+   desc:'Warn when the source log window drops below this many hours. MongoDB oplog / Oracle archive log.',
+   applies:['oracle','mongodb'], restart:'savepoint', scope:'job',
+   default:'72', goal:null, inputType:'number'},
+
+  {section:'alerts', key:'oplog_min_hours',
+   label:'Oplog / WAL minimum window', unit:'hours',
+   flinkParam:'console alert',
+   desc:'Critical alert when the source log window drops below this many hours.',
+   applies:['oracle','mongodb'], restart:'savepoint', scope:'job',
+   default:'12', goal:null, inputType:'number'}
 ];
 
 // ── Show settings section ─────────────────────────────────
@@ -5035,7 +4986,6 @@ function showSettSection(sec){
     : 'Open a source to see filtered parameters.';
 
   if(sec === 'passthrough'){ _buildPassthroughPanel(); return; }
-  if(sec === 'alerts'){      _buildAlertsPanel();      return; }
 
   if(!_curSrcId){
     document.getElementById('sett-panels').innerHTML =
@@ -5078,7 +5028,8 @@ function _buildParamPanel(sec){
     snapshot:  '📸 Snapshot — initial table copy parameters',
     streaming: '⚡ Streaming — continuous CDC parameters',
     doris:     '🏭 Doris sink — Stream Load batching parameters',
-    job:       '⚙ Job & cluster — parallelism and memory'
+    job:       '⚙ Job & cluster — parallelism and memory',
+    alerts:    '🔔 Alerts — lag thresholds and log window'
   };
 
   if(!params.length){
@@ -5136,6 +5087,7 @@ function _buildParamPanel(sec){
         '<div style="font-size:11.5px;color:var(--mute);margin-top:2px">'+esc(p.desc)+'</div>'+
         '<div style="display:flex;gap:5px;margin-top:4px;flex-wrap:wrap">'+
           '<code style="font-size:10.5px;background:#f0f1f4;padding:1px 6px;border-radius:4px;color:var(--faint)">'+esc(p.key)+'</code>'+
+          (p.flinkParam ? '<span style="font-size:10.5px;color:var(--faint)">→ '+esc(p.flinkParam)+'</span>' : '')+
           '<span style="font-size:10.5px;color:var(--mute)">default: '+esc(p.default)+'</span>'+
         '</div>'+
       '</div>'+
@@ -5332,9 +5284,10 @@ function _renderPassthroughPanel(stype, srcName){
         '<button class="btn sm" onclick="_reloadPassthrough()">↻ Refresh</button>'+
       '</div>'+
 
-      '<div style="padding:10px 16px;background:#fffdf0;border-bottom:1px solid var(--line2);font-size:12px;color:var(--mute)">'+
-        '⚠ These keys are passed <b>verbatim</b> to Debezium, the JDBC/MongoDB driver, or Doris Stream Load. '+
-        'Flink does <b>not</b> validate them — a typo is silently ignored. All require a '+_rstBadge('savepoint')+' to take effect.'+
+      '<div style="padding:10px 16px;background:#fff4e5;border-bottom:1px solid var(--line2);font-size:12px;color:#7c3a00">'+
+        '<b>⚠ API limitation:</b> The CDC API currently only accepts the 21 named setting keys shown in the Snapshot / Streaming / Doris / Job sections. '+
+        'Arbitrary pass-through keys (debezium.*, sink.properties.*, table.create.*) are not yet supported — they return "Unknown setting key". '+
+        'Use the structured sections to change all currently supported parameters.'+
       '</div>'+
 
       '<div style="padding:12px 16px;border-bottom:1px solid var(--line2)">'+
@@ -5464,15 +5417,6 @@ function _renderPassthroughTable(){
 function _reloadPassthrough(){
   _settOverrides = {};
   _buildPassthroughPanel();
-}
-
-// ── Alerts section placeholder ────────────────────────────
-function _buildAlertsPanel(){
-  document.getElementById('sett-panels').innerHTML =
-    '<div class="card" style="padding:14px 16px">'+
-      '<b>🔔 Alerts &amp; schedule</b>'+
-      '<p class="sub" style="margin-top:8px">Alert configuration is managed on the Alerts tab. Lag thresholds and notification channels are set per workspace.</p>'+
-    '</div>';
 }
 
 // ── Legacy shim — keep saveSetting / resetSetting callable from old code ──────
