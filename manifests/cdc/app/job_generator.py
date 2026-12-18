@@ -69,6 +69,51 @@ _DEFAULTS: dict[str, str] = {
     "log_mining_strategy":     "online_catalog",
 }
 
+# Pass-through key prefixes — stored verbatim in PipelineSetting, injected into DDL
+_PT_SOURCE_PREFIXES = ("debezium.", "connection.options")
+_PT_SINK_PREFIXES   = ("sink.properties.",)
+_PT_TABLE_PREFIXES  = ("table.create.",)
+
+
+def _pt_source_props(s: dict[str, str]) -> str:
+    """Return extra WITH-clause lines for source connectors from pass-through keys."""
+    lines = []
+    # Collect connection.options.* sub-keys → reconstruct name=value pairs joined with &
+    # Key format: "connection.options.maxPoolSize" → option "maxPoolSize=50"
+    # Also accept bare "connection.options" key with a full value string as fallback
+    conn_parts: list[str] = []
+    if "connection.options" in s:
+        conn_parts.append(s["connection.options"])
+    for k, v in sorted(s.items()):
+        if k.startswith("connection.options."):
+            suffix = k[len("connection.options."):]   # e.g. "maxPoolSize"
+            conn_parts.append(f"{suffix}={v}")
+    if conn_parts:
+        lines.append(f"  'connection.options'  = '{'&'.join(conn_parts)}'")
+    # Inject debezium.* keys verbatim
+    for k, v in sorted(s.items()):
+        if k.startswith("debezium."):
+            lines.append(f"  '{k}'  = '{v}'")
+    return (",\n" + "\n".join(lines)) if lines else ""
+
+
+def _pt_sink_props(s: dict[str, str]) -> str:
+    """Return extra WITH-clause lines for Doris sink from pass-through keys."""
+    lines = []
+    for k, v in sorted(s.items()):
+        if k.startswith("sink.properties.") and k not in ("sink.properties.format", "sink.properties.read_json_by_line"):
+            lines.append(f"  '{k}'  = '{v}'")
+    return (",\n" + "\n".join(lines)) if lines else ""
+
+
+def _pt_table_create_props(s: dict[str, str]) -> str:
+    """Return PROPERTIES clause additions for Doris table DDL from table.create.* keys."""
+    lines = []
+    for k, v in sorted(s.items()):
+        if k.startswith("table.create.properties.") or k.startswith("table.create.auto-partition."):
+            lines.append(f"  '{k}'  = '{v}'")
+    return (",\n" + "\n".join(lines)) if lines else ""
+
 
 async def _get_settings(session: AsyncSession, pipeline_id: int) -> dict[str, str]:
     """Merge workspace defaults < pipeline overrides and return a flat dict."""
@@ -265,6 +310,7 @@ def _oracle_source_ddl(table: PipelineTable, conn: Connection,
     pk_cols = [name for name, _, pk in cols if pk]
     pk_clause = f",\n  PRIMARY KEY ({', '.join(f'`{c}`' for c in pk_cols)}) NOT ENFORCED" if pk_cols else ""
 
+    pt = _pt_source_props(s)
     return f"""CREATE TABLE {flink_tbl} (
 {col_ddl}{pk_clause}
 ) WITH (
@@ -284,7 +330,7 @@ def _oracle_source_ddl(table: PipelineTable, conn: Connection,
   'scan.incremental.snapshot.chunk.size' = '{chunk_rows}',
   'scan.snapshot.fetch.size'             = '{fetch_size}',
   'scan.startup.mode'                    = 'initial',
-  'scan.parallelism'                     = '{parallelism}'
+  'scan.parallelism'                     = '{parallelism}'{pt}
 )"""
 
 
@@ -304,6 +350,7 @@ def _postgres_source_ddl(table: PipelineTable, conn: Connection,
     pk_cols = [name for name, _, pk in cols if pk]
     pk_clause = f",\n  PRIMARY KEY ({', '.join(f'`{c}`' for c in pk_cols)}) NOT ENFORCED" if pk_cols else ""
 
+    pt = _pt_source_props(s)
     return f"""CREATE TABLE {flink_tbl} (
 {col_ddl}{pk_clause}
 ) WITH (
@@ -320,7 +367,7 @@ def _postgres_source_ddl(table: PipelineTable, conn: Connection,
   'debezium.max.batch.size'     = '{batch_size}',
   'scan.snapshot.fetch.size'    = '{fetch_size}',
   'scan.startup.mode'           = 'initial',
-  'scan.parallelism'            = '{parallelism}'
+  'scan.parallelism'            = '{parallelism}'{pt}
 )"""
 
 
@@ -338,6 +385,7 @@ def _mongodb_source_ddl(table: PipelineTable, conn: Connection,
 
     col_ddl = _build_col_ddl(cols)
 
+    pt = _pt_source_props(s)
     return f"""CREATE TABLE {flink_tbl} (
 {col_ddl},
   PRIMARY KEY (`_id`) NOT ENFORCED
@@ -355,7 +403,7 @@ def _mongodb_source_ddl(table: PipelineTable, conn: Connection,
   'scan.snapshot.fetch.size'                        = '{fetch_size}',
   'scan.full-changelog'                             = '{full_cl}',
   'scan.startup.mode'                               = 'initial',
-  'scan.parallelism'                                = '{parallelism}'
+  'scan.parallelism'                                = '{parallelism}'{pt}
 )"""
 
 
@@ -373,6 +421,8 @@ def _doris_sink_ddl(table: PipelineTable, s: dict[str, str],
     pk_cols = [name for name, _, pk in cols if pk]
     pk_clause = f",\n  PRIMARY KEY ({', '.join(f'`{c}`' for c in pk_cols)}) NOT ENFORCED" if pk_cols else ""
 
+    pt_sink  = _pt_sink_props(s)
+    pt_table = _pt_table_create_props(s)
     return f"""CREATE TABLE {flink_tbl} (
 {col_ddl}{pk_clause}
 ) WITH (
@@ -386,7 +436,7 @@ def _doris_sink_ddl(table: PipelineTable, s: dict[str, str],
   'sink.enable-delete'                 = 'true',
   'sink.buffer-flush.interval'         = '{flush_ms}ms',
   'sink.buffer-flush.max-rows'         = '{flush_rows}',
-  'sink.max-retries'                   = '{retries}'
+  'sink.max-retries'                   = '{retries}'{pt_sink}{pt_table}
 )"""
 
 

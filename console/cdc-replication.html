@@ -421,6 +421,64 @@ table.t tbody tr:hover td{background:#fafbfc;cursor:pointer}
   </div>
   </div>
 
+  <!-- ── Live replication progress card ── -->
+  <div class="card" id="prog-card" style="margin-top:18px;display:none">
+    <div style="padding:10px 16px 0;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center">
+      <b style="font-size:13px">Replication progress</b>
+      <span class="sub" id="prog-updated" style="font-size:11px"></span>
+    </div>
+    <div style="padding:12px 16px;display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px 20px" id="prog-grid">
+      <div>
+        <div class="sub" style="font-size:11px">Phase</div>
+        <div id="prog-phase" style="font-weight:600;font-size:14px">—</div>
+      </div>
+      <div>
+        <div class="sub" style="font-size:11px">Rows read (source)</div>
+        <div id="prog-rows-src" style="font-weight:600;font-size:14px">—</div>
+      </div>
+      <div>
+        <div class="sub" style="font-size:11px">Rows loaded (Doris)</div>
+        <div id="prog-rows-doris" style="font-weight:600;font-size:14px">—</div>
+      </div>
+      <div>
+        <div class="sub" style="font-size:11px">Data loaded</div>
+        <div id="prog-bytes" style="font-weight:600;font-size:14px">—</div>
+      </div>
+      <div>
+        <div class="sub" style="font-size:11px">Change rate</div>
+        <div id="prog-rate" style="font-weight:600;font-size:14px">—</div>
+      </div>
+      <div>
+        <div class="sub" style="font-size:11px">Oplog lag</div>
+        <div id="prog-lag" style="font-weight:600;font-size:14px">—</div>
+      </div>
+      <div>
+        <div class="sub" style="font-size:11px">Checkpoint #</div>
+        <div id="prog-ckpt-id" style="font-weight:600;font-size:14px">—</div>
+      </div>
+      <div>
+        <div class="sub" style="font-size:11px">Checkpoint age</div>
+        <div id="prog-ckpt-age" style="font-weight:600;font-size:14px">—</div>
+      </div>
+      <div>
+        <div class="sub" style="font-size:11px">Checkpoint duration</div>
+        <div id="prog-ckpt-dur" style="font-weight:600;font-size:14px">—</div>
+      </div>
+      <div>
+        <div class="sub" style="font-size:11px">Checkpoints (ok / failed)</div>
+        <div id="prog-ckpt-counts" style="font-weight:600;font-size:14px">—</div>
+      </div>
+      <div>
+        <div class="sub" style="font-size:11px">Doris flushes ok</div>
+        <div id="prog-flushes" style="font-weight:600;font-size:14px">—</div>
+      </div>
+      <div>
+        <div class="sub" style="font-size:11px">Job uptime</div>
+        <div id="prog-uptime" style="font-weight:600;font-size:14px">—</div>
+      </div>
+    </div>
+  </div>
+
   <!-- ── Capture logs ── -->
   <div class="card" style="margin-top:18px">
     <div style="display:flex;align-items:center;justify-content:space-between;padding:10px 16px 0;border-bottom:1px solid var(--line)">
@@ -1729,6 +1787,8 @@ function showSourceDetail(srcId){
     loadCaptureLogs(srcId);
     // Load Task Manager status for this source
     loadTMStatus(srcId);
+    // Load live replication progress card
+    loadProgressCard(srcId, src.flink_job_id || '');
   }, function(){ toast('Could not load source details'); });
 }
 
@@ -1911,6 +1971,123 @@ function renderLagChart(srcId){
       return '<div title="'+v+' s" style="flex:1;height:'+Math.max(6,v/8*100)+'%;background:var(--acc);border-radius:2px 2px 0 0;opacity:.85"></div>';
     }).join('');
   });
+}
+
+// ═══════════════════════════════════════════════════════════
+// REPLICATION PROGRESS CARD
+// Auto-refreshes every 10 s while source detail is open.
+// Calls GET /api/cdc/logs/{id}/progress?flink_job_id=...
+// ═══════════════════════════════════════════════════════════
+
+var _progTimer    = null;
+var _progJobId    = '';
+
+function loadProgressCard(srcId, flinkJobId){
+  _progJobId = flinkJobId || '';
+  _clearProgTimer();
+  _fetchProgress(srcId);
+  _progTimer = setInterval(function(){ _fetchProgress(srcId); }, 10000);
+}
+
+function _clearProgTimer(){
+  if(_progTimer){ clearInterval(_progTimer); _progTimer = null; }
+}
+
+function _fetchProgress(srcId){
+  if(!srcId) return;
+  var url = '/api/cdc/logs/'+srcId+'/progress';
+  if(_progJobId) url += '?flink_job_id='+encodeURIComponent(_progJobId);
+  fetch(url)
+    .then(function(r){ return r.json(); })
+    .then(function(d){ _renderProgress(d); })
+    .catch(function(){ /* silent — card stays hidden */ });
+}
+
+function _renderProgress(d){
+  var card = document.getElementById('prog-card');
+  if(!card) return;
+  if(!d || !d.available){
+    card.style.display = 'none';
+    return;
+  }
+  card.style.display = '';
+
+  function set(id, val){ var el=document.getElementById(id); if(el) el.textContent=val||'—'; }
+  function setColor(id, color){ var el=document.getElementById(id); if(el) el.style.color=color||''; }
+
+  // Phase
+  var phase = d.phase || '—';
+  var phaseLabel = phase === 'initial_load' ? '⬇ Initial load' : '⟳ Incremental (CDC)';
+  var phaseColor = phase === 'initial_load' ? '#56d6d6' : '#3fb950';
+  set('prog-phase', phaseLabel);
+  setColor('prog-phase', phaseColor);
+
+  // Source rows
+  var srcRows = (d.source||{}).rows_read || 0;
+  set('prog-rows-src', srcRows.toLocaleString());
+
+  // Sink rows
+  var sinkRows = (d.sink||{}).rows_to_doris || 0;
+  set('prog-rows-doris', sinkRows.toLocaleString());
+
+  // Bytes
+  var mb = (d.sink||{}).mb_loaded || 0;
+  set('prog-bytes', mb >= 1 ? mb.toFixed(1)+' MB' : ((d.sink||{}).bytes_loaded||0).toLocaleString()+' B');
+
+  // Rate
+  var rate = (d.source||{}).rate_per_sec || 0;
+  set('prog-rate', rate > 0.001 ? rate.toFixed(1)+' rows/s' : '0.0 rows/s');
+
+  // Lag
+  var lag = d.lag_ms;
+  if(lag != null && lag >= 0){
+    set('prog-lag', lag < 1000 ? lag+'ms' : (lag/1000).toFixed(1)+'s');
+    setColor('prog-lag', lag > 60000 ? '#ff7b72' : lag > 5000 ? '#e3b341' : '#3fb950');
+  } else {
+    set('prog-lag', '—');
+    setColor('prog-lag', '');
+  }
+
+  // Checkpoint
+  var ckpt = d.checkpoint || {};
+  set('prog-ckpt-id', ckpt.id != null ? '#'+ckpt.id : '—');
+  if(ckpt.age_s != null){
+    var a = ckpt.age_s;
+    var ageStr = a < 60 ? a+'s' : a < 3600 ? Math.round(a/60)+'m' : Math.round(a/3600)+'h';
+    set('prog-ckpt-age', ageStr+' ago');
+    setColor('prog-ckpt-age', a > 300 ? '#ff7b72' : a > 90 ? '#e3b341' : '#3fb950');
+  } else {
+    set('prog-ckpt-age', '—');
+    setColor('prog-ckpt-age', '');
+  }
+  set('prog-ckpt-dur', ckpt.duration_ms != null ? ckpt.duration_ms+'ms' : '—');
+  set('prog-ckpt-counts',
+    ckpt.completed != null
+      ? ckpt.completed+' / '+(ckpt.failed||0)
+      : '—');
+  setColor('prog-ckpt-counts', (ckpt.failed||0) > 0 ? '#ff7b72' : '');
+
+  // Flushes
+  var fok = (d.sink||{}).flush_ok || 0;
+  var ferr = (d.sink||{}).flush_errors || 0;
+  set('prog-flushes', fok+(ferr>0?' ('+ferr+' errors)':''));
+  setColor('prog-flushes', ferr > 0 ? '#ff7b72' : '');
+
+  // Uptime
+  var up = d.uptime_s || 0;
+  var upStr = up < 60 ? up+'s' : up < 3600 ? Math.round(up/60)+'m' : Math.round(up/3600)+'h '+Math.round((up%3600)/60)+'m';
+  set('prog-uptime', upStr);
+
+  // Updated timestamp
+  var hint = document.getElementById('prog-updated');
+  if(hint) hint.textContent = 'live · updated '+new Date().toLocaleTimeString();
+}
+
+// Hook: when page changes away from source detail, stop progress polling
+var _origStopLogAutoRefresh = typeof _stopLogAutoRefresh === 'function' ? _stopLogAutoRefresh : function(){};
+function stopAllSourcePolling(){
+  _clearProgTimer();
+  _stopLogAutoRefresh();
 }
 
 // ═══════════════════════════════════════════════════════════

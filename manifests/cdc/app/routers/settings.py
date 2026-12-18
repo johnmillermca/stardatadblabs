@@ -164,7 +164,8 @@ async def source_settings(source_id: int, session: AsyncSession = Depends(get_se
     )).scalars().all()
     override_map = {r.key: r.value for r in overrides}
 
-    return [
+    registry_keys = {r[0] for r in SETTING_REGISTRY}
+    result = [
         {
             "key":           key,
             "label":         label,
@@ -183,18 +184,37 @@ async def source_settings(source_id: int, session: AsyncSession = Depends(get_se
         for key, label, section, default, unit, needs_restart, help_, flink_param, source_types
         in SETTING_REGISTRY
     ]
+    # Also return pass-through keys that are stored but not in the registry
+    for k, v in override_map.items():
+        if k not in registry_keys:
+            result.append({"key": k, "value": v, "is_overridden": True, "section": "passthrough"})
+    return result
 
 
-@router.put("/{source_id}/{key}")
+# Prefixes whose keys are accepted as pass-through without being in the registry
+_PASSTHROUGH_PREFIXES = (
+    "debezium.",
+    "connection.options",
+    "sink.properties.",
+    "table.create.",
+)
+
+
+def _is_valid_key(key: str) -> bool:
+    if key in {r[0] for r in SETTING_REGISTRY}:
+        return True
+    return any(key.startswith(p) for p in _PASSTHROUGH_PREFIXES)
+
+
+@router.put("/{source_id}/{key:path}")
 async def save_setting(
     source_id: int,
     key: str,
     body: SettingValueIn,
     session: AsyncSession = Depends(get_session),
 ):
-    # Validate key is in registry
-    valid_keys = {r[0] for r in SETTING_REGISTRY}
-    if key not in valid_keys:
+    # Validate key is in registry or is an allowed pass-through prefix
+    if not _is_valid_key(key):
         raise HTTPException(400, f"Unknown setting key: {key}")
 
     existing = (await session.execute(
@@ -212,7 +232,7 @@ async def save_setting(
     return {"ok": True, "key": key, "value": body.value}
 
 
-@router.delete("/{source_id}/{key}", status_code=204)
+@router.delete("/{source_id}/{key:path}", status_code=204)
 async def reset_setting(
     source_id: int,
     key: str,
