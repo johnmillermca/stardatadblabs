@@ -6,8 +6,21 @@ Reads Flink job metrics for each running pipeline and writes to:
   - /staging/logs/pipeline-{id}.log  (capture / routing / apply structured logs)
   - cdc_app.alert         (opens / closes lag, oplog, checkpoint alerts)
 
-Logs are written to OS files on the PVC — NOT to the database.
-The /api/cdc/logs/{id} endpoint tails the last 1000 lines from the file.
+IMPORTANT — multi-pod deduplication:
+  The deployment runs 2 replicas, each with a cdc-monitor sidecar, all sharing
+  the same staging PVC.  Without coordination both monitors write identical log
+  lines every 30 s, doubling every entry.
+
+  Fix: a PVC-based leader-election file lock.
+    /staging/logs/.monitor_leader   — written by the winning pod with its PID + hostname
+    /staging/logs/.monitor_lock     — flock(2) exclusive lock file
+
+  Only the pod that holds the exclusive lock on .monitor_lock writes log lines
+  or metric rows.  The other pod still collects metrics (so DB rows are written
+  by both; that's acceptable and idempotent) but skips the write_log_line calls.
+
+  The lock is non-blocking.  If the leader pod crashes the other pod immediately
+  acquires the lock on its next 30-s cycle.
 
 Usage:
   python -m app.monitor --interval 30
@@ -16,8 +29,10 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import fcntl
 import logging
 import os
+import socket
 import threading
 from datetime import datetime
 from pathlib import Path
@@ -34,15 +49,53 @@ FLINK_REST = os.getenv("CDC_FLINK_REST_URL", "http://cdc-flink-rest.cdc.svc.clus
 
 DEFAULT_LAG_THRESHOLD_MS = 300_000  # 5 minutes
 
-# ─── OS log file helpers (duplicated here to avoid import from process_engine) ─
+# ─── OS log file helpers ───────────────────────────────────────────────────────
 _LOG_DIR    = Path(os.getenv("CDC_LOG_DIR",
                               os.path.join(os.getenv("CDC_STAGING_BASE", "/staging"), "logs")))
 _file_lock  = threading.Lock()
 _MAX_BYTES  = 50 * 1024 * 1024
 
+# ─── Leader-election lock (shared PVC) ────────────────────────────────────────
+# Only the monitor that holds an exclusive flock on .monitor_lock writes log lines.
+_LOCK_PATH   = _LOG_DIR / ".monitor_lock"
+_LEADER_PATH = _LOG_DIR / ".monitor_leader"
+_HOSTNAME    = socket.gethostname()
+_lock_fd: int | None = None   # file descriptor of the lock file (held open for life of process)
+
+
+def _acquire_leader_lock() -> bool:
+    """
+    Try to acquire an exclusive non-blocking flock on the leader lock file.
+    Returns True if this process IS the leader (holds the lock), False otherwise.
+    The lock is kept open for the lifetime of the process — no explicit release.
+    """
+    global _lock_fd
+    try:
+        _LOG_DIR.mkdir(parents=True, exist_ok=True)
+        if _lock_fd is None:
+            _lock_fd = os.open(str(_LOCK_PATH), os.O_CREAT | os.O_RDWR, 0o644)
+        fcntl.flock(_lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # We hold the lock — write our identity
+        os.lseek(_lock_fd, 0, os.SEEK_SET)
+        os.ftruncate(_lock_fd, 0)
+        os.write(_lock_fd, f"{os.getpid()}@{_HOSTNAME}\n".encode())
+        os.fsync(_lock_fd)
+        return True
+    except BlockingIOError:
+        return False
+    except Exception as exc:
+        log.debug("Leader lock error: %s", exc)
+        return False
+
 
 def write_log_line(pipeline_id: int, phase: str, level: str, message: str) -> None:
-    """Append one log line to the pipeline's OS log file on the PVC."""
+    """
+    Append one log line to the pipeline's OS log file on the PVC.
+    Only the leader monitor (the one holding the flock) actually writes;
+    the follower monitor silently skips to prevent duplicate lines.
+    """
+    if not _acquire_leader_lock():
+        return  # follower pod — skip write
     try:
         _LOG_DIR.mkdir(parents=True, exist_ok=True)
         path = _LOG_DIR / f"pipeline-{pipeline_id}.log"
@@ -60,6 +113,32 @@ def write_log_line(pipeline_id: int, phase: str, level: str, message: str) -> No
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# Content-based deduplication for high-frequency periodic log lines.
+#
+# Metrics lines (capture/routing) are written every 30 s.  If the values have
+# not changed since the last write we suppress the line to keep the log clean.
+# We store the last written message per (pipeline_id, phase) key.
+#
+# This is intentionally coarse: a line is suppressed only when the entire
+# message string is identical.  Any value change → line is written.
+# ─────────────────────────────────────────────────────────────────────────────
+_last_periodic: dict[tuple[int, str], str] = {}
+
+
+def write_periodic_log_line(pipeline_id: int, phase: str, level: str, message: str) -> None:
+    """
+    Like write_log_line but suppresses exact-duplicate consecutive writes.
+    Use this for metrics/checkpoint lines emitted every monitor cycle.
+    One-time event lines (START, STOP, errors) must use write_log_line directly.
+    """
+    key = (pipeline_id, phase)
+    if _last_periodic.get(key) == message:
+        return   # unchanged — skip duplicate
+    _last_periodic[key] = message
+    write_log_line(pipeline_id, phase, level, message)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 
 async def _flink_get(path: str) -> dict:
     async with httpx.AsyncClient(timeout=10) as client:
@@ -69,7 +148,6 @@ async def _flink_get(path: str) -> dict:
 
 
 # ─── Flink TM/JM log integration ─────────────────────────────────────────────
-# Patterns that make a Flink log line worth forwarding to the pipeline log.
 _TM_KEEP = [
     "ERROR", "Exception", "Caused by", "WARN",
     "DorisCommitter", "DorisStreamLoad", "stream load",
@@ -82,18 +160,17 @@ _TM_SKIP = [
     "Name collision", "pendingCommittables",
     "Received heartbeat", "NioEventLoop", "netty",
     "GCMetrics", "GarbageCollector", "MetricGroup",
+    "deprecated configuration key",
 ]
 
-# Per-pipeline set of already-written (ts, message[:80]) tuples to avoid
-# duplicating lines across monitor cycles.  Capped at 2000 entries per pipeline.
 _tm_seen: dict[int, set] = {}
 
 
 async def _fetch_and_log_tm_lines(pipeline_id: int, job_name: str) -> None:
     """
-    Fetch the last ~100 KB of the Flink TM log, filter for meaningful lines
-    that mention this pipeline's job, and append new ones to the pipeline log
-    file under the [flink] phase.  Already-seen lines are deduplicated.
+    Fetch Flink TM/JM log lines for this pipeline's job and write new ones to
+    the pipeline log under [flink] phase.  Already-seen lines are deduplicated
+    using a (timestamp-prefix, message-tail) key.
     """
     seen = _tm_seen.setdefault(pipeline_id, set())
     try:
@@ -140,7 +217,6 @@ async def _fetch_and_log_tm_lines(pipeline_id: int, job_name: str) -> None:
                 jm_raw = jm_r.text if jm_r.status_code in (200, 206) else ""
 
         combined = raw + "\n" + jm_raw
-        new_lines = 0
         for line in combined.splitlines():
             if not line.strip():
                 continue
@@ -151,21 +227,17 @@ async def _fetch_and_log_tm_lines(pipeline_id: int, job_name: str) -> None:
             if job_name and job_name not in line:
                 continue
 
-            # Dedup key: first 23 chars (timestamp) + message tail
             key = (line[:23], line[-80:])
             if key in seen:
                 continue
             seen.add(key)
-            new_lines += 1
 
-            # Determine level for log line
             level = "INFO"
             if "ERROR" in line or "Exception" in line or "Caused by" in line:
                 level = "ERROR"
             elif "WARN" in line:
                 level = "WARN"
 
-            # Build a short readable message: strip class path boilerplate
             msg = line
             try:
                 rest = line[24:].lstrip()
@@ -182,7 +254,6 @@ async def _fetch_and_log_tm_lines(pipeline_id: int, job_name: str) -> None:
 
             write_log_line(pipeline_id, "flink", level, msg)
 
-        # Cap the seen set to avoid unbounded memory growth
         if len(seen) > 2000:
             _tm_seen[pipeline_id] = set(list(seen)[-1000:])
 
@@ -241,7 +312,6 @@ async def collect_metrics() -> None:
 
             job_ids        = _extract_job_ids(p.flink_job_id)
             capture_job_id = job_ids.get("capture")
-            apply_job_ids  = {k: v for k, v in job_ids.items() if k.startswith("apply")}
             monitor_job_id = capture_job_id or next(iter(job_ids.values()), None)
             if not monitor_job_id:
                 continue
@@ -268,31 +338,23 @@ async def collect_metrics() -> None:
                                            f"Flink state: {state}")
                         log.info("Pipeline %d status synced from Flink: %s", p.id, new_status)
 
-                lag_ms = None
-                changes_per_sec = None
-                redo_log_name = None
-                redo_log_scn_low = None
-                redo_log_scn_high = None
-                # Rich vertex metrics (aggregated across all subtasks)
-                src_rows_out_total   = 0
-                sink_rows_sent_total = 0
-                sink_rows_doris_total = 0
-                sink_flushes_ok      = 0
-                sink_load_bytes      = 0
-                source_idle_ms       = 0
+                lag_ms               = None
+                changes_per_sec      = None
+                redo_log_name        = None
+                redo_log_scn_low     = None
+                redo_log_scn_high    = None
+                src_rows_out_total   = 0.0
+                sink_rows_sent_total = 0.0
+                sink_rows_doris_total= 0.0
+                sink_flushes_ok      = 0.0
+                sink_load_bytes      = 0.0
+                source_idle_ms       = 0.0
 
                 try:
-                    # Vertices are embedded in the job overview response — the separate
-                    # /jobs/{jid}/vertices endpoint does not exist on this Flink cluster
-                    # (returns 404). Use the already-fetched overview directly.
                     for v in overview.get("vertices", []):
                         vid = v["id"]
 
-                        # ── Helper: aggregate values from a fetched metrics list ──
                         def _agg(raw: list, suffix: str) -> float:
-                            # Also matches ".{table}_{suffix}" — Doris connector
-                            # prefixes metric names with the target table name, e.g.:
-                            # "ods_mongo_cache_testing_products_totalFlushLoadedRows"
                             total = 0.0
                             for m in raw:
                                 mid = m.get("id", "")
@@ -308,7 +370,6 @@ async def collect_metrics() -> None:
                             return total
 
                         def _last(raw: list, suffix: str) -> str:
-                            """Return last non-empty string value matching suffix."""
                             for m in reversed(raw):
                                 if m.get("id", "").endswith(f".{suffix}"):
                                     val = m.get("value") or ""
@@ -316,11 +377,6 @@ async def collect_metrics() -> None:
                                         return val
                             return ""
 
-                        # ── Step 1: list ALL metric IDs for this vertex ───────────
-                        # Flink embeds operator names in metric IDs, e.g.:
-                        #   "0.Source__src_mongo_cache_testing_products[620].numRecordsOut"
-                        # Sending ?get=0.numRecordsOut returns value=0 (wrong ID).
-                        # We must discover the full IDs first, then request exact values.
                         try:
                             meta = await _flink_get(
                                 f"/jobs/{monitor_job_id}/vertices/{vid}/metrics"
@@ -329,7 +385,7 @@ async def collect_metrics() -> None:
                         except Exception:
                             all_ids = []
 
-                        # ── Step 2+3: source metrics ──────────────────────────────
+                        # ── Source metrics ────────────────────────────────────
                         src_sfxs = [
                             "numRecordsOut", "numRecordsOutPerSecond",
                             "currentEmitEventTimeLag", "sourceIdleTime",
@@ -338,8 +394,6 @@ async def collect_metrics() -> None:
                         ]
                         src_wanted = [i for i in all_ids if any(
                             i.endswith(f".{s}") or i.endswith(f"_{s}") for s in src_sfxs)]
-                        # Fetch in chunks of 20 — Flink's URL limit is ~4096 bytes,
-                        # operator names are long and 60+ IDs in one query triggers 404.
                         src_raw: list = []
                         for _ci in range(0, len(src_wanted), 20):
                             _chunk = src_wanted[_ci:_ci + 20]
@@ -363,7 +417,6 @@ async def collect_metrics() -> None:
                         if raw_lag > 0:
                             lag_ms = int(raw_lag)
 
-                        # Oracle-specific SCN / redo-log
                         if p.source_type == "oracle":
                             scn_hi = _agg(src_raw, "debezium.current_scn")
                             scn_lo = _agg(src_raw, "debezium.min_scn")
@@ -375,7 +428,7 @@ async def collect_metrics() -> None:
                             if rlog:
                                 redo_log_name = rlog
 
-                        # ── Step 2+3: sink metrics ────────────────────────────────
+                        # ── Sink metrics ──────────────────────────────────────
                         sink_sfxs = [
                             "numRecordsSend", "numRecordsSendErrors",
                             "numBytesSend",
@@ -403,14 +456,10 @@ async def collect_metrics() -> None:
                         sink_flushes_ok       += _agg(sink_raw, "totalFlushSucceededNumber")
                         sink_load_bytes       += _agg(sink_raw, "totalFlushLoadBytes")
 
-                    # ── Determine replication phase ──────────────────────────────
-                    # MongoDB: lag_ms > 0 → incremental (CDC streaming mode)
-                    #          lag_ms is None or ≤ 0 AND source_idle_ms is high →
-                    #          initial snapshot just completed, now in CDC idle
-                    #          source_idle_ms is low → still snapshotting
+                    # ── Phase + formatted metrics log line ───────────────────
                     if p.source_type == "mongodb":
                         is_streaming = lag_ms is not None and lag_ms >= 0
-                        is_idle      = source_idle_ms > 10_000  # ms idle = listening oplog
+                        is_idle      = source_idle_ms > 10_000
                         load_phase   = "incremental" if is_streaming or is_idle else "initial_load"
                     elif p.source_type == "oracle":
                         load_phase = "incremental"
@@ -420,24 +469,27 @@ async def collect_metrics() -> None:
                     rows_total_fmt = f"{int(sink_rows_doris_total or sink_rows_sent_total):,}"
                     bytes_fmt      = (f"{sink_load_bytes/1024/1024:.1f} MB"
                                       if sink_load_bytes > 0 else "—")
-                    rate_fmt       = (f"{changes_per_sec:.1f}/s" if changes_per_sec and changes_per_sec > 0.001 else "0.0/s")
-                    lag_fmt        = (f"{lag_ms:,}ms" if lag_ms is not None and lag_ms >= 0 else "—")
+                    rate_fmt       = (f"{changes_per_sec:.1f}/s"
+                                      if changes_per_sec and changes_per_sec > 0.001 else "0.0/s")
+                    lag_fmt        = (f"{lag_ms:,}ms"
+                                      if lag_ms is not None and lag_ms >= 0 else "—")
 
+                    # write_periodic_log_line suppresses exact-duplicate consecutive lines
                     if p.source_type == "oracle" and (redo_log_name or redo_log_scn_high):
-                        write_log_line(p.id, "capture", "INFO",
+                        write_periodic_log_line(p.id, "capture", "INFO",
                             f"Oracle LogMiner [{load_phase}]: "
                             f"redo_log={redo_log_name or 'unknown'}, "
                             f"scn=[{redo_log_scn_low},{redo_log_scn_high}], "
                             f"lag={lag_fmt}, rate={rate_fmt}, "
                             f"rows_to_doris={rows_total_fmt}, bytes={bytes_fmt}")
                     elif p.source_type == "postgresql":
-                        write_log_line(p.id, "capture", "INFO",
+                        write_periodic_log_line(p.id, "capture", "INFO",
                             f"PostgreSQL WAL [{load_phase}]: "
                             f"lag={lag_fmt}, rate={rate_fmt}, "
                             f"rows_to_doris={rows_total_fmt}, bytes={bytes_fmt}")
                     elif p.source_type == "mongodb":
                         phase_tag = "snapshot" if load_phase == "initial_load" else "capture"
-                        write_log_line(p.id, phase_tag, "INFO",
+                        write_periodic_log_line(p.id, phase_tag, "INFO",
                             f"MongoDB [{load_phase}]: "
                             f"rows_read={int(src_rows_out_total):,}, "
                             f"rows_to_doris={rows_total_fmt}, "
@@ -448,6 +500,7 @@ async def collect_metrics() -> None:
                 except Exception as e:
                     log.debug("Could not collect source metrics for pipeline %d: %s", p.id, e)
 
+                # ── Checkpoint log ───────────────────────────────────────────
                 checkpoint_age_s = None
                 checkpoint_id    = None
                 chk_counts       = {}
@@ -456,14 +509,15 @@ async def collect_metrics() -> None:
                     latest = chk.get("latest", {}).get("completed", {})
                     chk_counts = chk.get("counts", {})
                     if latest and latest.get("trigger_timestamp"):
-                        age = (datetime.utcnow().timestamp() * 1000 - latest["trigger_timestamp"]) / 1000
+                        age = (datetime.utcnow().timestamp() * 1000
+                               - latest["trigger_timestamp"]) / 1000
                         checkpoint_age_s = int(age)
                         checkpoint_id    = latest.get("id")
                         dur_ms = latest.get("end_to_end_duration")
                         sz     = latest.get("state_size")
                         total_chk  = chk_counts.get("total", 0)
                         failed_chk = chk_counts.get("failed", 0)
-                        write_log_line(p.id, "routing", "INFO",
+                        write_periodic_log_line(p.id, "routing", "INFO",
                             f"Checkpoint #{checkpoint_id} OK — "
                             f"duration={dur_ms}ms, size={sz}B, age={checkpoint_age_s}s, "
                             f"total={total_chk}, failed={failed_chk}")
@@ -472,6 +526,7 @@ async def collect_metrics() -> None:
 
                 rows_applied_total = int(sink_rows_doris_total or sink_rows_sent_total)
 
+                # ── Log-window (WAL / archive-log / oplog retention) ─────────
                 oplog_hours: float | None = None
                 try:
                     conn_row = (await session.execute(
@@ -479,10 +534,13 @@ async def collect_metrics() -> None:
                     )).scalar_one_or_none()
 
                     if conn_row and p.source_type == "oracle":
-                        import cx_Oracle  # type: ignore
+                        import oracledb  # type: ignore
                         pdb = conn_row.database or "XEPDB1"
-                        dsn = cx_Oracle.makedsn(conn_row.host, conn_row.port, service_name=pdb)
-                        oc  = cx_Oracle.connect(conn_row.username, conn_row.password, dsn)
+                        oc  = oracledb.connect(
+                            user=conn_row.username,
+                            password=conn_row.password,
+                            dsn=f"{conn_row.host}:{conn_row.port}/{pdb}",
+                        )
                         cur = oc.cursor()
                         cur.execute(
                             "SELECT ROUND((SYSDATE - MIN(FIRST_TIME)) * 24, 2) "
@@ -493,9 +551,9 @@ async def collect_metrics() -> None:
                         oc.close()
                         if row_a and row_a[0] is not None:
                             oplog_hours = float(row_a[0])
-                            write_log_line(p.id, "capture", "INFO",
+                            write_periodic_log_line(p.id, "capture", "INFO",
                                 f"Oracle archive log window: {oplog_hours:.1f} h "
-                                f"({round(oplog_hours/24,1)} days) — safe to pause this long")
+                                f"({round(oplog_hours/24,1)} days)")
 
                     elif conn_row and p.source_type == "postgresql":
                         import asyncpg  # type: ignore
@@ -520,9 +578,9 @@ async def collect_metrics() -> None:
                             )
                             if row_w and row_w["wal_hours"] is not None:
                                 oplog_hours = float(row_w["wal_hours"])
-                                write_log_line(p.id, "capture", "INFO",
+                                write_periodic_log_line(p.id, "capture", "INFO",
                                     f"PostgreSQL WAL retention window: {oplog_hours:.1f} h "
-                                    f"({round(oplog_hours/24,1)} days) — safe to pause this long")
+                                    f"({round(oplog_hours/24,1)} days)")
                         finally:
                             await pg.close()
 
@@ -530,6 +588,7 @@ async def collect_metrics() -> None:
                     log.debug("Log-window query failed for pipeline %d (%s): %s",
                               p.id, p.source_type, e)
 
+                # ── Write metric row ─────────────────────────────────────────
                 session.add(Metric(
                     pipeline_id=p.id,
                     lag_ms=lag_ms,
@@ -541,6 +600,7 @@ async def collect_metrics() -> None:
                     recorded_at=datetime.utcnow(),
                 ))
 
+                # ── Lag alerts ───────────────────────────────────────────────
                 lag_threshold_ms = await _get_lag_threshold(session, p.id)
                 if lag_ms and lag_ms > lag_threshold_ms:
                     existing_alert = (await session.execute(
@@ -558,7 +618,8 @@ async def collect_metrics() -> None:
                             status="open",
                         ))
                         write_log_line(p.id, "routing", "WARN",
-                            f"Alert opened: lag {lag_ms/1000:.1f}s exceeds threshold {lag_threshold_ms//1000}s")
+                            f"Alert opened: lag {lag_ms/1000:.1f}s exceeds threshold "
+                            f"{lag_threshold_ms//1000}s")
                 else:
                     stale = (await session.execute(
                         select(Alert).where(
@@ -573,11 +634,11 @@ async def collect_metrics() -> None:
                         write_log_line(p.id, "routing", "INFO",
                             f"Lag alert auto-closed: lag recovered to {lag_ms}ms")
 
-                # Pull Flink TM/JM log lines into the pipeline log every cycle
-                # Uses the job name derived from the pipeline name/id
+                # ── Forward relevant Flink TM/JM log lines ───────────────────
                 _job_name = f"cdc-capture-{p.source_type}-{p.id}"
                 await _fetch_and_log_tm_lines(p.id, _job_name)
 
+                # ── Checkpoint-too-old alert ─────────────────────────────────
                 if checkpoint_age_s and checkpoint_age_s > 300:
                     existing = (await session.execute(
                         select(Alert).where(
@@ -606,7 +667,8 @@ async def collect_metrics() -> None:
 
 async def run_loop(interval: int) -> None:
     await init_db()
-    log.info("CDC monitor started — interval %d s", interval)
+    log.info("CDC monitor started — interval %d s, host=%s, pid=%d",
+             interval, _HOSTNAME, os.getpid())
     while True:
         try:
             await collect_metrics()

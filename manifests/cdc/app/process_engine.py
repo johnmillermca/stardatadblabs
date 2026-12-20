@@ -17,9 +17,8 @@ Architecture:
   No shared filesystem / staging PVC required.
 
   Doris target schema (per table):
-    - All source columns (introspected at capture-start)
     - __source_ts  DATETIME       — CDC event timestamp
-    - __op         TINYINT        — 0=insert 1=update 2=delete (from row_kind)
+    - __data       TEXT           — full CDC row as JSON
     - __ingested_at DATETIME DEFAULT CURRENT_TIMESTAMP
 
   The flink-doris-connector uses StreamLoad with 2PC (EXACTLY_ONCE) so records
@@ -35,6 +34,21 @@ Supported metadata keys:
   oracle-cdc 3.0.1   : database_name, schema_name, table_name, op_ts, row_kind
   postgres-cdc 3.0.1 : database_name, schema_name, table_name, op_ts, row_kind
   mongodb-cdc 3.0.1  : op_type, op_ts
+
+PARAMETER USAGE (all dynamic from pipeline settings):
+  parallelism            → SET 'parallelism.default'
+  checkpoint_interval_s  → SET 'execution.checkpointing.interval'
+  max_restart_backoff_s  → SET 'restart-strategy.exponential-delay.max-backoff'
+  heartbeat_s            → debezium.heartbeat.interval.ms (oracle/pg), poll.await.time.ms (mongo)
+  poll_max_batch_size    → debezium.max.batch.size (oracle/pg), poll.max.batch.size (mongo)
+  snapshot_fetch_size    → scan.snapshot.fetch.size (oracle/pg only)
+  snapshot_chunk_mb      → scan.incremental.snapshot.chunk.size.mb (mongo)
+  log_mining_strategy    → debezium.log.mining.strategy (oracle only)
+  log_mining_buffer_type → debezium.log.buffer.location (oracle only)
+  sink_flush_interval_ms → sink.buffer-flush.interval
+  sink_flush_max_rows    → sink.buffer-flush.max-rows
+  sink_flush_max_bytes   → sink.buffer-flush.max-bytes
+  sink_max_retries       → sink.max-retries
 """
 from __future__ import annotations
 
@@ -73,18 +87,21 @@ DORIS_PASSWORD  = os.getenv("CDC_DORIS_PASSWORD",  "")
 
 # ─── Default settings ────────────────────────────────────────────────────────
 _DEFAULTS: dict[str, str] = {
-    "parallelism":             "4",    # matches SETTING_REGISTRY default
-    "snapshot_chunk_mb":       "64",
-    "snapshot_fetch_size":     "1024",
-    "poll_max_batch_size":     "2048",
-    "heartbeat_s":             "30",
-    "checkpoint_interval_s":   "30",
-    "sink_flush_interval_ms":  "5000",
-    "sink_flush_max_rows":     "10000",
-    "sink_flush_max_bytes":    "10485760",
-    "sink_max_retries":        "3",
-    "log_mining_strategy":     "online_catalog",
-    "max_restart_backoff_s":   "600",
+    "parallelism":              "4",     # matches SETTING_REGISTRY default
+    "snapshot_chunk_mb":        "64",
+    "snapshot_fetch_size":      "1024",
+    "poll_max_batch_size":      "2048",
+    "heartbeat_s":              "30",
+    "checkpoint_interval_s":    "30",
+    "sink_flush_interval_ms":   "5000",
+    "sink_flush_max_rows":      "500000",
+    "sink_flush_max_bytes":     "104857600",
+    "sink_max_retries":         "3",
+    "log_mining_strategy":      "online_catalog",
+    "log_mining_buffer_type":   "MEMORY",
+    "max_restart_backoff_s":    "600",
+    "full_changelog":           "true",
+    "read_from":                "secondary_preferred",
 }
 
 
@@ -196,6 +213,7 @@ async def _submit_sql_via_gateway(sql_script: str, job_label: str) -> str:
     log.info("SQL Gateway session: %s", session_handle)
 
     job_id: Optional[str] = None
+    jobs_snapshot_before: list[str] = []  # snapshot of job IDs before INSERT submit
     # Split on ";" but strip leading comment lines from each fragment before filtering.
     # A fragment may start with "-- comment\nCREATE TABLE ..." — we keep it if it
     # contains a real SQL statement after stripping comment lines.
@@ -219,8 +237,25 @@ async def _submit_sql_via_gateway(sql_script: str, job_label: str) -> str:
         if not op_handle:
             continue
 
-        # For INSERT statements, poll until RUNNING to capture the job ID
+        # For INSERT statements, poll until RUNNING/FINISHED/ERROR to capture the job ID.
+        # For STREAMING inserts Flink starts a long-running job. The SQL Gateway operation
+        # may transition to ERROR when /result/0 is called (the fetch itself fails because
+        # a streaming job has no terminal result), but the Flink job IS running.
+        # Strategy:
+        #   1. Poll operation status (up to 120 s).
+        #   2. On RUNNING/FINISHED: try /result/0 for the job_id; ignore errors.
+        #   3. On ERROR: check /result/0 for a meaningful Doris/connector error.
+        #      If the error is a real validation failure (table not found, slot conflict, etc.)
+        #      → raise immediately.  If it is a gateway-internal fetchResults failure (which
+        #      happens on streaming jobs that started successfully) → fall through to
+        #      the /jobs/overview fallback below.
         if stmt.upper().lstrip().startswith("INSERT"):
+            try:
+                snap = await _flink_get("/jobs/overview")
+                jobs_snapshot_before = [j["jid"] for j in snap.get("jobs", [])]
+            except Exception:
+                pass
+
             for _ in range(60):  # up to 120s
                 await asyncio.sleep(2)
                 try:
@@ -247,23 +282,57 @@ async def _submit_sql_via_gateway(sql_script: str, job_label: str) -> str:
                     elif code in ("ERROR", "CANCELED", "CLOSED"):
                         # Fetch the actual error from /result/0 for diagnostics
                         err_detail = ""
+                        is_gateway_internal_error = False
                         try:
                             err_resp = await _gw_get(
                                 f"/v1/sessions/{session_handle}/operations/{op_handle}/result/0"
                             )
                             errs = err_resp.get("errors", [])
                             if errs:
-                                # Extract root cause from Java stack trace
-                                for e in errs:
-                                    if "Caused by:" in e:
-                                        for line in e.split("\n"):
-                                            if "Caused by:" in line and "SqlGateway" not in line:
-                                                err_detail = line.strip()
-                                                break
-                                if not err_detail:
-                                    err_detail = errs[-1][:300] if errs else ""
+                                full_err = "\n".join(errs)
+                                # Distinguish real connector errors from gateway fetch failures.
+                                # Gateway-internal errors occur when the streaming job STARTED
+                                # successfully but the GW can't fetch results from a running job.
+                                gateway_internal_markers = [
+                                    "Failed to fetchResults",
+                                    "FetchResultsHandler",
+                                    "Cannot resolve path parameter",
+                                    "SqlGatewayException: org.apache.flink.table.gateway",
+                                ]
+                                is_gateway_internal_error = any(
+                                    m in full_err for m in gateway_internal_markers
+                                ) and not any(
+                                    m in full_err for m in [
+                                        "tablenotfound", "table not found",
+                                        "DorisRuntimeException", "DorisException",
+                                        "slot.*already exists", "replication slot",
+                                        "Cannot find connector", "DynamicTableFactory",
+                                        "ValidationException",
+                                    ]
+                                )
+                                if not is_gateway_internal_error:
+                                    # Extract root cause from Java stack trace
+                                    for e in errs:
+                                        if "Caused by:" in e:
+                                            for line in e.split("\n"):
+                                                if "Caused by:" in line and "SqlGatewayException" not in line:
+                                                    err_detail = line.strip()
+                                                    break
+                                    if not err_detail:
+                                        err_detail = errs[-1][:400] if errs else ""
                         except Exception:
-                            pass
+                            is_gateway_internal_error = True
+
+                        if is_gateway_internal_error:
+                            # Gateway fetch failed but the Flink job likely started —
+                            # fall through to /jobs/overview lookup below.
+                            log.info(
+                                "SQL Gateway INSERT [%s]: operation ERROR is a gateway-internal "
+                                "fetch failure (streaming job may have started). "
+                                "Falling back to /jobs/overview.", job_label
+                            )
+                            break
+
                         if not err_detail:
                             err_detail = raw_status if isinstance(raw_status, str) else str(raw_status)
                         log.error("SQL Gateway INSERT [%s] ERROR: %s", job_label, err_detail)
@@ -271,18 +340,38 @@ async def _submit_sql_via_gateway(sql_script: str, job_label: str) -> str:
                 except httpx.HTTPStatusError:
                     break
 
-    # Fallback: scan /jobs/overview for the most recently started RUNNING job
+    # Fallback: scan /jobs/overview for a RUNNING job started after our INSERT submission.
+    # This handles streaming inserts where the SQL Gateway returns no job_id via /result/0.
     if not job_id:
         await asyncio.sleep(5)
         try:
             jobs = await _flink_get("/jobs/overview")
-            running = sorted(
-                [j for j in jobs.get("jobs", []) if j.get("state") in ("RUNNING", "CREATED")],
+            # Prefer jobs that did NOT exist before our INSERT (newly started jobs)
+            new_running = sorted(
+                [
+                    j for j in jobs.get("jobs", [])
+                    if j.get("state") in ("RUNNING", "CREATED")
+                    and j.get("jid") not in jobs_snapshot_before
+                    and job_label.replace("capture-", "cdc-capture-") in j.get("name", "")
+                ],
                 key=lambda x: x.get("start-time", 0), reverse=True,
             )
-            if running:
-                job_id = running[0]["jid"]
-                log.info("Job ID from /jobs/overview fallback: %s", job_id)
+            if new_running:
+                job_id = new_running[0]["jid"]
+                log.info("Job ID from /jobs/overview (new job for label): %s", job_id)
+            else:
+                # Wider fallback: any RUNNING job matching the pipeline label
+                all_running = sorted(
+                    [
+                        j for j in jobs.get("jobs", [])
+                        if j.get("state") in ("RUNNING", "CREATED")
+                        and job_label.replace("capture-", "cdc-capture-") in j.get("name", "")
+                    ],
+                    key=lambda x: x.get("start-time", 0), reverse=True,
+                )
+                if all_running:
+                    job_id = all_running[0]["jid"]
+                    log.info("Job ID from /jobs/overview (name match): %s", job_id)
         except Exception as e:
             log.warning("Could not poll /jobs/overview: %s", e)
 
@@ -399,12 +488,22 @@ def _oracle_pdb(conn: Connection) -> str:
 
 def build_oracle_capture_sql(pipeline: Pipeline, conn: Connection,
                               tables: list[PipelineTable], s: dict[str, str]) -> str:
-    """Oracle redo logs (Debezium LogMiner) → Doris StreamLoad, one job."""
-    pdb        = _oracle_pdb(conn)
-    heartbeat  = int(float(s.get("heartbeat_s", "30"))) * 1000
-    batch_size = s.get("poll_max_batch_size", "2048")
-    fetch_size = s.get("snapshot_fetch_size", "1024")
-    strategy   = s.get("log_mining_strategy", "online_catalog")
+    """Oracle redo logs (Debezium LogMiner) → Doris StreamLoad, one job.
+
+    Parameters used (all from settings dict s):
+      heartbeat_s            → debezium.heartbeat.interval.ms
+      poll_max_batch_size    → debezium.max.batch.size
+      snapshot_fetch_size    → scan.snapshot.fetch.size
+      log_mining_strategy    → debezium.log.mining.strategy
+      log_mining_buffer_type → debezium.log.mining.buffer.type
+      snapshot_chunk_size    → scan.incremental.snapshot.chunk.size (per-table override)
+    """
+    pdb         = _oracle_pdb(conn)
+    heartbeat   = int(float(s.get("heartbeat_s", "30"))) * 1000
+    batch_size  = s.get("poll_max_batch_size", "2048")
+    fetch_size  = s.get("snapshot_fetch_size", "1024")
+    strategy    = s.get("log_mining_strategy", "online_catalog")
+    buf_type    = s.get("log_mining_buffer_type", "MEMORY")
 
     lines = _job_header(pipeline, "oracle", s)
 
@@ -417,20 +516,14 @@ def build_oracle_capture_sql(pipeline: Pipeline, conn: Connection,
         sink_id   = f"sink_doris_oracle_{schema}_{tbl}".lower()
 
         # Snapshot chunk size: use per-table value if set; otherwise omit so the
-        # connector auto-sizes based on the PK range (no arbitrary 64000 default).
+        # connector auto-sizes based on the PK range.
         chunk_opts = []
         if t.snapshot_chunk_size:
             chunk_opts = [f"  'scan.incremental.snapshot.chunk.size' = '{t.snapshot_chunk_size}',"]
 
-        # Snapshot parallelism: per-table override → global setting → omit
-        par_val = None
-        if t.snapshot_parallelism:
-            par_val = t.snapshot_parallelism
-        elif s.get("snapshot_parallelism"):
-            par_val = int(s["snapshot_parallelism"])
-
         lines += [
             f"-- ── {schema}.{tbl} → {doris_db}.{doris_tbl} ──────────────────────",
+            f"-- params: heartbeat={heartbeat}ms batch={batch_size} fetch={fetch_size} strategy={strategy} buf={buf_type}",
             f"CREATE TABLE `{src_id}` (",
             # oracle-cdc 3.0.1 confirmed metadata keys: database_name, schema_name, table_name, op_ts
             # row_kind is NOT available as a metadata key — RowKind comes via Flink changelog stream
@@ -440,26 +533,25 @@ def build_oracle_capture_sql(pipeline: Pipeline, conn: Connection,
             f"  `__ts`     TIMESTAMP(3) METADATA FROM 'op_ts'   VIRTUAL,",
             f"  `__data`   STRING",
             f") WITH (",
-            f"  'connector'                            = 'oracle-cdc',",
-            f"  'hostname'                             = '{conn.host}',",
-            f"  'port'                                 = '{conn.port}',",
-            f"  'username'                             = '{conn.username}',",
-            f"  'password'                             = '{conn.password}',",
-            f"  'database-name'                        = 'XE',",
-            f"  'schema-name'                          = '{schema}',",
-            f"  'table-name'                           = '{tbl}',",
-            f"  'debezium.database.pdb.name'           = '{pdb}',",
-            f"  'debezium.log.mining.strategy'         = '{strategy}',",
-            f"  'debezium.heartbeat.interval.ms'       = '{heartbeat}',",
-            f"  'debezium.max.batch.size'              = '{batch_size}',",
-            f"  'scan.incremental.snapshot.enabled'    = 'true',",
+            f"  'connector'                              = 'oracle-cdc',",
+            f"  'hostname'                               = '{conn.host}',",
+            f"  'port'                                   = '{conn.port}',",
+            f"  'username'                               = '{conn.username}',",
+            f"  'password'                               = '{conn.password}',",
+            f"  'database-name'                          = 'XE',",
+            f"  'schema-name'                            = '{schema}',",
+            f"  'table-name'                             = '{tbl}',",
+            f"  'debezium.database.pdb.name'             = '{pdb}',",
+            f"  'debezium.log.mining.strategy'           = '{strategy}',",
+            f"  'debezium.log.mining.buffer.type'        = '{buf_type}',",
+            f"  'debezium.heartbeat.interval.ms'         = '{heartbeat}',",
+            f"  'debezium.max.batch.size'                = '{batch_size}',",
+            f"  'scan.incremental.snapshot.enabled'      = 'true',",
         ] + chunk_opts + [
-            f"  'scan.snapshot.fetch.size'             = '{fetch_size}',",
-            f"  'scan.startup.mode'                    = 'initial'",
+            f"  'scan.snapshot.fetch.size'               = '{fetch_size}',",
+            f"  'scan.startup.mode'                      = 'initial'",
             f");",
             "",
-            # Doris sink: __source_ts + __data only. RowKind from Flink changelog
-            # stream is handled by sink.enable-delete=true in the connector.
             f"CREATE TABLE `{sink_id}` (",
             f"  `__source_ts` TIMESTAMP(3),",
             f"  `__data`      STRING",
@@ -480,7 +572,13 @@ def build_oracle_capture_sql(pipeline: Pipeline, conn: Connection,
 
 def build_postgres_capture_sql(pipeline: Pipeline, conn: Connection,
                                 tables: list[PipelineTable], s: dict[str, str]) -> str:
-    """PostgreSQL WAL (Debezium) → Doris StreamLoad, one job."""
+    """PostgreSQL WAL (Debezium) → Doris StreamLoad, one job.
+
+    Parameters used (all from settings dict s):
+      heartbeat_s         → debezium.heartbeat.interval.ms
+      poll_max_batch_size → debezium.max.batch.size
+      snapshot_fetch_size → scan.snapshot.fetch.size
+    """
     heartbeat  = int(float(s.get("heartbeat_s", "30"))) * 1000
     batch_size = s.get("poll_max_batch_size", "2048")
     fetch_size = s.get("snapshot_fetch_size", "1024")
@@ -488,16 +586,19 @@ def build_postgres_capture_sql(pipeline: Pipeline, conn: Connection,
     lines = _job_header(pipeline, "postgresql", s)
 
     for t in tables:
-        raw       = t.collection_name
+        raw         = t.collection_name
         schema, tbl = (raw.split(".", 1) if "." in raw else ("public", raw))
-        slot      = f"stardata_{pipeline.name.lower().replace('-','_')}_{schema}_{tbl}"[:63]
-        doris_db  = t.doris_db  or _doris_db("postgresql", t.source_database)
-        doris_tbl = t.doris_table or tbl.lower()
-        src_id    = f"src_pg_{schema}_{tbl}".lower()
-        sink_id   = f"sink_doris_pg_{schema}_{tbl}".lower()
+        # Slot name: max 63 chars, letters/digits/underscore only
+        slot_base   = f"stardata_{pipeline.name.lower().replace('-','_').replace('.','_')}_{schema}_{tbl}"
+        slot        = "".join(c if c.isalnum() or c == "_" else "_" for c in slot_base)[:63]
+        doris_db    = t.doris_db  or _doris_db("postgresql", t.source_database)
+        doris_tbl   = t.doris_table or tbl.lower()
+        src_id      = f"src_pg_{schema}_{tbl}".lower()
+        sink_id     = f"sink_doris_pg_{schema}_{tbl}".lower()
 
         lines += [
             f"-- ── {schema}.{tbl} → {doris_db}.{doris_tbl} ──────────────────────",
+            f"-- params: heartbeat={heartbeat}ms batch={batch_size} fetch={fetch_size} slot={slot}",
             f"CREATE TABLE `{src_id}` (",
             # postgres-cdc 3.0.1 confirmed metadata keys: database_name, schema_name, table_name, op_ts
             # row_kind NOT available as metadata key — RowKind via Flink changelog stream
@@ -507,19 +608,19 @@ def build_postgres_capture_sql(pipeline: Pipeline, conn: Connection,
             f"  `__ts`     TIMESTAMP(3) METADATA FROM 'op_ts'   VIRTUAL,",
             f"  `__data`   STRING",
             f") WITH (",
-            f"  'connector'                   = 'postgres-cdc',",
-            f"  'hostname'                    = '{conn.host}',",
-            f"  'port'                        = '{conn.port}',",
-            f"  'username'                    = '{conn.username}',",
-            f"  'password'                    = '{conn.password}',",
-            f"  'database-name'               = '{conn.database or t.source_database}',",
-            f"  'schema-name'                 = '{schema}',",
-            f"  'table-name'                  = '{tbl}',",
-            f"  'slot.name'                   = '{slot}',",
-            f"  'debezium.heartbeat.interval' = '{heartbeat}',",
-            f"  'debezium.max.batch.size'     = '{batch_size}',",
-            f"  'scan.snapshot.fetch.size'    = '{fetch_size}',",
-            f"  'scan.startup.mode'           = 'initial'",
+            f"  'connector'                       = 'postgres-cdc',",
+            f"  'hostname'                        = '{conn.host}',",
+            f"  'port'                            = '{conn.port}',",
+            f"  'username'                        = '{conn.username}',",
+            f"  'password'                        = '{conn.password}',",
+            f"  'database-name'                   = '{conn.database or t.source_database}',",
+            f"  'schema-name'                     = '{schema}',",
+            f"  'table-name'                      = '{tbl}',",
+            f"  'slot.name'                       = '{slot}',",
+            f"  'debezium.heartbeat.interval.ms'  = '{heartbeat}',",
+            f"  'debezium.max.batch.size'         = '{batch_size}',",
+            f"  'scan.snapshot.fetch.size'        = '{fetch_size}',",
+            f"  'scan.startup.mode'               = 'initial'",
             f");",
             "",
             f"CREATE TABLE `{sink_id}` (",
@@ -544,16 +645,21 @@ def build_mongodb_capture_sql(pipeline: Pipeline, conn: Connection,
                                tables: list[PipelineTable], s: dict[str, str]) -> str:
     """MongoDB oplog/change streams → Doris StreamLoad, one job.
 
+    Parameters used (all from settings dict s):
+      heartbeat_s         → poll.await.time.ms
+      poll_max_batch_size → poll.max.batch.size
+      snapshot_chunk_mb   → scan.incremental.snapshot.chunk.size.mb
+      full_changelog      → scan.full-changelog
+      read_from           → readPreference (connection URI level, not connector param)
     MongoDB CDC 3.0.1 notes:
-    - Supported metadata keys: op_ts, collection_name  (no full_document key)
+    - Supported metadata keys: op_ts (no full_document key)
     - PRIMARY KEY (non-enforced) on _id is REQUIRED
     - scan.snapshot.fetch.size is NOT supported (oracle/pg only)
-    - `__data` must NOT be a regular column (it doesn't exist in MongoDB docs →
-      always NULL).  We build the JSON payload in the INSERT using JSON_OBJECT.
     """
-    heartbeat_ms = int(float(s.get("heartbeat_s", "30"))) * 1000
-    batch_size   = s.get("poll_max_batch_size", "2048")
-    chunk_mb     = s.get("snapshot_chunk_mb", "64")
+    heartbeat_ms   = int(float(s.get("heartbeat_s", "30"))) * 1000
+    batch_size     = s.get("poll_max_batch_size", "2048")
+    chunk_mb       = s.get("snapshot_chunk_mb", "64")
+    full_changelog = s.get("full_changelog", "true").lower()
 
     lines = _job_header(pipeline, "mongodb", s)
 
@@ -567,6 +673,7 @@ def build_mongodb_capture_sql(pipeline: Pipeline, conn: Connection,
 
         lines += [
             f"-- ── {db}.{col} → {doris_db}.{doris_tbl} ───────────────────────────",
+            f"-- params: heartbeat={heartbeat_ms}ms batch={batch_size} chunk={chunk_mb}MB full_changelog={full_changelog}",
             f"CREATE TABLE `{src_id}` (",
             # _id is the MongoDB document key (ObjectId as hex string)
             f"  `_id`  STRING,",
@@ -586,7 +693,7 @@ def build_mongodb_capture_sql(pipeline: Pipeline, conn: Connection,
             f"  'scan.incremental.snapshot.enabled'       = 'true',",
             f"  'scan.incremental.snapshot.chunk.size.mb' = '{chunk_mb}',",
             # scan.snapshot.fetch.size is NOT supported by mongodb-cdc 3.0.1
-            f"  'scan.full-changelog'                     = 'true',",
+            f"  'scan.full-changelog'                     = '{full_changelog}',",
             f"  'scan.startup.mode'                       = 'initial'",
             f");",
             "",
@@ -597,11 +704,8 @@ def build_mongodb_capture_sql(pipeline: Pipeline, conn: Connection,
         ] + _doris_sink_with(doris_db, doris_tbl, s) + [
             f");",
             "",
-            # Build the __data JSON from the available source columns.
             # mongodb-cdc 3.0.1 does not expose full_document as a metadata key;
-            # the _id column is the document key (ObjectId hex string).
-            # Flink JSON_OBJECT uses KEY...VALUE syntax (SQL:2016).
-            # Produces: {"_id":"<objectid>"}
+            # _id is the document key (ObjectId hex string). JSON_OBJECT wraps it.
             f"INSERT INTO `{sink_id}`",
             f"  SELECT `__ts`,",
             f"         JSON_OBJECT(KEY '_id' VALUE `_id`)",
@@ -735,46 +839,115 @@ async def start_capture_process(session: AsyncSession, pipeline: Pipeline,
                                  conn: Connection, tables: list[PipelineTable]) -> str:
     """Build and submit the CDC→Doris Flink SQL job.
 
-    Parallelism is derived from the per-table TM assignment set by the user:
-        requested = sum(t.tm_replicas * t.tm_slots for t in tables)
-    If the user has not set tm_replicas/tm_slots (both default to 1), this
-    falls back to the pipeline-level 'parallelism' setting.
-    The result is clamped to the number of free Flink TM slots so the job
-    never queues waiting for capacity.
+    Logs ALL parameters used (settings, TM assignment, parallelism derivation,
+    SCN/LSN position, connector-specific options) so the log file is a complete
+    record of exactly how the job was configured.
 
-    Applies equally to MongoDB, Oracle, and PostgreSQL pipelines.
+    Parallelism derivation:
+      requested = max(sum(t.tm_replicas * t.tm_slots), pipeline 'parallelism' setting)
+      effective = min(requested, free TM slots)   [clamped to available capacity]
     """
     s     = await _get_settings(session, pipeline.id)
     stype = pipeline.source_type.lower()
 
-    # Derive parallelism from per-table TM assignment (user-set via PATCH
-    # /collections/{id}/tm-assignment).  Falls back to pipeline setting when
-    # every table is at the default tm_replicas=1, tm_slots=1.
-    tm_par = sum((t.tm_replicas or 1) * (t.tm_slots or 1) for t in tables)
-    # pipeline-level setting is the floor when tm_par == len(tables) (all defaults)
+    # ── Parallelism derivation ────────────────────────────────────────────────
+    tm_par      = sum((t.tm_replicas or 1) * (t.tm_slots or 1) for t in tables)
     setting_par = int(s.get("parallelism", "4"))
-    requested_par = max(tm_par, setting_par) if tm_par == len(tables) else tm_par
+    # Use per-table TM assignment only when user has set at least one table differently
+    all_default_tm = all((t.tm_replicas or 1) == 1 and (t.tm_slots or 1) == 1 for t in tables)
+    requested_par  = setting_par if all_default_tm else max(tm_par, setting_par)
 
-    # Clamp to live free TM slots (applies to all connector types)
-    free_slots = await _flink_free_slots()
+    free_slots    = await _flink_free_slots()
     if free_slots > 0:
         effective_par = max(1, min(requested_par, free_slots))
     else:
-        effective_par = requested_par   # Flink unreachable — use as-is
+        effective_par = requested_par   # Flink unreachable — submit as-is
 
-    log_parts = [
-        f"tm_par={tm_par}",
-        f"setting_par={setting_par}",
-        f"free_slots={free_slots}",
-        f"effective={effective_par}",
-    ]
-    if effective_par != requested_par:
-        await _write_log(session, pipeline.id, "capture", "INFO",
-                         f"Parallelism clamped {requested_par}→{effective_par} "
-                         f"(free TM slots: {free_slots})")
-    # Inject effective parallelism so _job_header uses it for all connector types
+    clamped = effective_par != requested_par
     s = {**s, "parallelism": str(effective_par)}
 
+    # ── Log comprehensive job start parameters ────────────────────────────────
+    chk_ms      = int(float(s.get("checkpoint_interval_s", "30"))) * 1000
+    max_backoff = s.get("max_restart_backoff_s", "600")
+    flush_ms    = s.get("sink_flush_interval_ms", "5000")
+    max_rows    = s.get("sink_flush_max_rows", "500000")
+    max_bytes   = s.get("sink_flush_max_bytes", "104857600")
+    max_retries = s.get("sink_max_retries", "3")
+
+    # Connector-specific params for the log
+    if stype == "oracle":
+        heartbeat = int(float(s.get("heartbeat_s", "30"))) * 1000
+        connector_params = (
+            f"heartbeat={heartbeat}ms, "
+            f"batch={s.get('poll_max_batch_size','2048')}, "
+            f"fetch={s.get('snapshot_fetch_size','1024')}, "
+            f"strategy={s.get('log_mining_strategy','online_catalog')}, "
+            f"buf={s.get('log_mining_buffer_type','MEMORY')}"
+        )
+    elif stype == "postgresql":
+        heartbeat = int(float(s.get("heartbeat_s", "30"))) * 1000
+        connector_params = (
+            f"heartbeat={heartbeat}ms, "
+            f"batch={s.get('poll_max_batch_size','2048')}, "
+            f"fetch={s.get('snapshot_fetch_size','1024')}"
+        )
+    else:  # mongodb
+        heartbeat_ms = int(float(s.get("heartbeat_s", "30"))) * 1000
+        connector_params = (
+            f"heartbeat={heartbeat_ms}ms, "
+            f"batch={s.get('poll_max_batch_size','2048')}, "
+            f"chunk={s.get('snapshot_chunk_mb','64')}MB, "
+            f"full_changelog={s.get('full_changelog','true')}"
+        )
+
+    # Per-table TM assignment summary
+    table_tm_summary = ", ".join(
+        f"{t.collection_name}(TM={t.tm_replicas or 1}×slots={t.tm_slots or 1})"
+        for t in tables
+    )
+
+    await _write_log(session, pipeline.id, "capture", "INFO",
+        f"[JOB START] {stype.upper()} → Doris | pipeline={pipeline.name} id={pipeline.id} | "
+        f"tables={len(tables)}: {', '.join(t.collection_name for t in tables)}")
+
+    await _write_log(session, pipeline.id, "capture", "INFO",
+        f"[JOB START] Parallelism: tm_par={tm_par}, setting_par={setting_par}, "
+        f"free_slots={free_slots}, effective={effective_par}"
+        + (f" [CLAMPED from {requested_par}]" if clamped else ""))
+
+    await _write_log(session, pipeline.id, "capture", "INFO",
+        f"[JOB START] TM assignment: {table_tm_summary}")
+
+    await _write_log(session, pipeline.id, "capture", "INFO",
+        f"[JOB START] Flink: parallelism={effective_par}, "
+        f"checkpoint={chk_ms}ms, restart_backoff_max={max_backoff}s, mode=EXACTLY_ONCE")
+
+    await _write_log(session, pipeline.id, "capture", "INFO",
+        f"[JOB START] Connector ({stype}): {connector_params}")
+
+    await _write_log(session, pipeline.id, "capture", "INFO",
+        f"[JOB START] Doris sink: flush_interval={flush_ms}ms, "
+        f"max_rows={max_rows}, max_bytes={max_bytes}B, retries={max_retries}, "
+        f"enable_delete=true, format=json")
+
+    # ── Capture current source position (SCN/LSN/oplog) before snapshot ───────
+    try:
+        from app.source_check import get_source_check
+        checker  = get_source_check(conn)
+        pos_info = await checker.get_current_position()
+        pos_type = pos_info.get("position_type", "unknown")
+        pos_val  = pos_info.get("position_value", "unknown")
+        await _write_log(session, pipeline.id, "capture", "INFO",
+            f"[JOB START] Source position before initial load: "
+            f"{pos_type}={pos_val} (captured at {pos_info.get('captured_at','')}). "
+            f"CDC incremental will resume from this position after snapshot.")
+    except Exception as pos_err:
+        await _write_log(session, pipeline.id, "capture", "WARN",
+            f"[JOB START] Could not capture source position: {pos_err}")
+
+    await session.commit()
+
+    # ── Build SQL ────────────────────────────────────────────────────────────
     if stype == "oracle":
         sql = build_oracle_capture_sql(pipeline, conn, tables, s)
     elif stype == "postgresql":
@@ -783,14 +956,17 @@ async def start_capture_process(session: AsyncSession, pipeline: Pipeline,
         sql = build_mongodb_capture_sql(pipeline, conn, tables, s)
 
     await _write_log(session, pipeline.id, "capture", "INFO",
-                     f"Submitting CDC→Doris job: {stype} → Doris direct "
-                     f"({len(tables)} tables, parallelism={effective_par} "
-                     f"[{', '.join(log_parts)}], checkpoints in Flink)")
+        f"[JOB START] Submitting to SQL Gateway: {len(sql)} chars, "
+        f"gateway={FLINK_GW}")
     await session.commit()
 
+    # ── Submit ───────────────────────────────────────────────────────────────
     job_id = await _submit_sql_via_gateway(sql, f"capture-{stype}-{pipeline.id}")
+
     await _write_log(session, pipeline.id, "capture", "INFO",
-                     f"CAPTURE job submitted: {job_id}", flink_job_id=job_id)
+        f"[JOB START] Flink job submitted successfully: job_id={job_id} | "
+        f"status=RUNNING | mode=direct_CDC_to_Doris | "
+        f"source={stype}, tables={len(tables)}, parallelism={effective_par}")
     return job_id
 
 

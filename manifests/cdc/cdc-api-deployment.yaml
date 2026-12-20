@@ -82,7 +82,7 @@ spec:
         # MAIN: cdc-api  —  FastAPI CDC console backend
         # ════════════════════════════════════════════════════════════
         - name: cdc-api
-          image: 192.168.1.50:30500/cdc-api:v20261218-195309
+          image: 192.168.1.50:30500/cdc-api:v20261220-043303
           imagePullPolicy: Always
           ports:
             - containerPort: 8010
@@ -276,7 +276,7 @@ spec:
         # reach Flink at localhost:8081 via the same CDC Flink REST service.
         # ════════════════════════════════════════════════════════════
         - name: cdc-monitor
-          image: 192.168.1.50:30500/cdc-api:v20261218-195309
+          image: 192.168.1.50:30500/cdc-api:v20261220-043303
           imagePullPolicy: Always
           command:
             - python
