@@ -394,7 +394,6 @@ a:hover{color:#163BA6}
           <select class="inp" id="ct-src" onchange="filterCatalog()">
             <option value="all">All sources</option>
             <option value="warehouse">Warehouse</option>
-            <option value="polaris">Lakehouse</option>
             <option value="databricks">Databricks</option>
             <option value="postgres">PostgreSQL</option>
             <option value="oracle">Oracle</option>
@@ -936,10 +935,6 @@ a:hover{color:#163BA6}
 var CATALOG_TABLES = [
   { src:'warehouse', srcName:'Warehouse',  db:'mydb',          t:'events',       fmt:'Native',     cold:'After 1 day' },
   { src:'warehouse', srcName:'Warehouse',  db:'mydb',          t:'lookup_table', fmt:'Native',     cold:'After 1 day' },
-  { src:'polaris',   srcName:'Lakehouse',  db:'tpcds_sf10tcl', t:'store_sales',  fmt:'Iceberg',    cold:'Object storage' },
-  { src:'polaris',   srcName:'Lakehouse',  db:'tpcds_sf10tcl', t:'inventory',    fmt:'Iceberg',    cold:'Object storage' },
-  { src:'polaris',   srcName:'Lakehouse',  db:'tpcds_sf10tcl', t:'web_sales',    fmt:'Iceberg',    cold:'Object storage' },
-  { src:'polaris',   srcName:'Lakehouse',  db:'tpcds_sf10tcl', t:'web_returns',  fmt:'Iceberg',    cold:'Object storage' },
   { src:'databricks',srcName:'Databricks', db:'lakehouse_db',  t:'customers',    fmt:'Delta Lake', cold:'Object storage' },
   { src:'databricks',srcName:'Databricks', db:'lakehouse_db',  t:'product',      fmt:'Delta Lake', cold:'Object storage' },
   { src:'postgres',  srcName:'PostgreSQL', db:'public',        t:'customers',    fmt:'CDC (live)', cold:'Object storage' },
@@ -963,7 +958,6 @@ var CATALOG_TABLES = [
 ];
 
 var SOURCES = [
-  { id:'polaris',    name:'Lakehouse',  kind:'Iceberg tables',             canSync:true,  freshCycle:'Every 6 h · hot tables every 5 min', dbs:['tpcds_sf10tcl'] },
   { id:'databricks', name:'Databricks', kind:'Delta Lake tables via JDBC', canSync:true,  freshCycle:'Every 6 hours',                      dbs:['lakehouse_db'] },
   { id:'postgres',   name:'PostgreSQL', kind:'CDC via Debezium → Iceberg', canSync:true,  freshCycle:'Continuous (CDC stream)',             dbs:['public'] },
   { id:'oracle',     name:'Oracle',     kind:'CDC via Debezium → Iceberg', canSync:true,  freshCycle:'Continuous (CDC stream)',             dbs:['tpcds','CACHE_TESTING'] },
@@ -976,7 +970,7 @@ var state = {
   snapshots: [], freq: 'off', ret: 14,
   restoreTarget: null, restoreTs: null, restoreDb: null, restoreTables: null,
   bkPollerTimer: null,
-  selSrc: 'polaris', selDb: 'all', synced: {},
+  selSrc: 'databricks', selDb: 'all', synced: {},
   catalogSrc: 'all', catalogDb: 'all', catalogQ: '',
 };
 
