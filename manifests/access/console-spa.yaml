@@ -2,11 +2,13 @@
 # console-spa — serves the StarData console SPA on worker1.
 # Domain : console.stardatadb.com
 # Routes:
-#   /api/etl/*  → etl-api.prod.svc.cluster.local:8000  (ETL API proxy)
-#   /           → index.html   (home / ETL hub / StarData sub-pages SPA)
-#   /*.html     → served directly as independent pages (=404 if missing)
-#               etl-flink.html, etl-cdc.html, etl-sqlmesh.html, stargraph.html
-#               stardata.html — each loads independently, no cross-page fallback
+#   /api/etl/*   → etl-api.prod.svc.cluster.local:8000  (ETL API proxy)
+#   /api/cdc/*   → cdc-api.cdc.svc.cluster.local:8010   (CDC API proxy)
+#   /api/doris/* → stardata-fe.prod.svc.cluster.local:8030 (Doris FE proxy)
+#   /            → index.html   (home / ETL hub / StarData sub-pages SPA)
+#   /*.html      → served directly as independent pages (=404 if missing)
+#                etl-flink.html, etl-cdc.html, etl-sqlmesh.html, stargraph.html
+#                stardata.html — each loads independently, no cross-page fallback
 #
 # Exposed via ClusterIP service console-spa.access.svc.cluster.local:80
 # which webconsole-proxy → oauth2-proxy → spa-router route to.
@@ -57,6 +59,18 @@ data:
             add_header            Cache-Control "no-store" always;
         }
 
+        # Proxy /api/doris/<path> → Doris FE HTTP API in prod namespace
+        location /api/doris/ {
+            proxy_pass            http://stardata-fe.prod.svc.cluster.local:8030/;
+            proxy_set_header      Authorization "Basic cm9vdDo=";
+            proxy_set_header      Host          "stardata-fe.prod.svc.cluster.local";
+            proxy_set_header      X-Real-IP     $remote_addr;
+            proxy_http_version    1.1;
+            proxy_connect_timeout 5s;
+            proxy_read_timeout    120s;
+            add_header            Cache-Control "no-store" always;
+        }
+
         location / {
             try_files $uri /console.html;
         }
@@ -96,7 +110,7 @@ spec:
         kubernetes.io/hostname: worker1.local
       containers:
         - name: nginx
-          image: 192.168.1.50:30500/webconsole:v20261218-004546
+          image: 192.168.1.50:30500/webconsole:v20261220-014504
           imagePullPolicy: Always
           ports:
             - containerPort: 80

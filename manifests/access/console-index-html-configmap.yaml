@@ -19,26 +19,26 @@ data:
     body{background:#F4F6F9;font-family:Inter,system-ui,sans-serif;color:#14171C;min-height:100vh}
     a{color:#1F4FD8;text-decoration:none}
     a:hover{color:#163BA6}
-
+    
     /* ── sidebar nav (home page) ── */
     .nav{display:flex;align-items:center;gap:14px;min-height:48px;padding:0 14px;border-radius:10px;font:500 15px Inter,sans-serif;color:#2B313B;text-decoration:none;transition:background .12s}
     .nav:hover{background:#EEF1F5;color:#14171C}
     .navon{background:#E8EEFC;color:#1F3FB8;font-weight:600}
     .navon:hover{background:#E8EEFC;color:#1F3FB8}
     .sect{font:700 11px Inter,sans-serif;letter-spacing:.08em;text-transform:uppercase;color:#9AA3B0;padding:16px 14px 4px}
-
+    
     /* ── cards ── */
     .card{background:#FFFFFF;border:1px solid #E1E6ED;border-radius:14px;padding:24px;display:flex;flex-direction:column;gap:16px;min-width:0}
     .panel{background:#FFFFFF;border:1px solid #E1E6ED;border-radius:14px;padding:28px;display:flex;flex-direction:column;gap:18px}
     .kpi{background:#FFFFFF;border:1px solid #E1E6ED;border-radius:12px;padding:18px;display:flex;flex-direction:column;gap:6px}
-
+    
     /* ── typography ── */
     .lbl{font:600 13px Inter,sans-serif;color:#2B313B}
     .hint{font:400 13px/1.5 Inter,sans-serif;color:#4F5866}
     .mval{font:700 20px Inter,sans-serif;color:#14171C}
     .mlabel{font:400 13px Inter,sans-serif;color:#4F5866}
     .badge{padding:4px 10px;border-radius:999px;background:#E8EEFC;color:#1F3FB8;font:600 12px Inter,sans-serif;white-space:nowrap}
-
+    
     /* ── buttons ── */
     .btnp{display:inline-flex;align-items:center;justify-content:center;min-height:40px;padding:0 18px;border-radius:8px;border:1px solid #1F4FD8;background:#1F4FD8;color:#FFFFFF;font:600 14px Inter,sans-serif;cursor:pointer;text-decoration:none}
     .btnp:hover{background:#163BA6;border-color:#163BA6;color:#FFFFFF}
@@ -48,44 +48,44 @@ data:
     .btnd:hover{background:#FFF5F5}
     .btn{display:inline-flex;align-items:center;justify-content:center;min-height:40px;padding:0 16px;border-radius:8px;border:1px solid #C4CCD8;background:#FFFFFF;color:#14171C;font:600 14px Inter,sans-serif;cursor:pointer}
     .btn:hover{background:#EEF1F5}
-
+    
     /* ── forms ── */
     .inp{box-sizing:border-box;width:100%;height:40px;padding:0 12px;border:1px solid #C4CCD8;border-radius:8px;background:#FFFFFF;font:400 14px Inter,sans-serif;color:#14171C}
     .inp:focus{outline:2px solid #1F4FD8;outline-offset:1px;border-color:#1F4FD8}
-
+    
     /* ── table ── */
     .th{padding:10px 14px;text-align:left;font:600 11px Inter,sans-serif;color:#4F5866;text-transform:uppercase;letter-spacing:.06em;border-bottom:1px solid #E1E6ED;white-space:nowrap;background:#FAFBFD}
     .td{padding:11px 14px;border-bottom:1px solid #EEF1F5;font:400 14px Inter,sans-serif;color:#14171C}
     .empty{padding:28px 14px;text-align:center;font:400 14px Inter,sans-serif;color:#4F5866}
-
+    
     /* ── header tabs ── */
     .tab{display:inline-flex;align-items:center;min-height:44px;padding:0 18px;font:500 15px Inter,sans-serif;color:#4F5866;text-decoration:none;border-bottom:3px solid transparent;transition:color .12s}
     .tab:hover{color:#14171C}
     .tab-on{font-weight:600;color:#14171C;border-bottom:3px solid #1F4FD8}
-
+    
     /* ── sub-nav pills ── */
     .sub{display:inline-flex;align-items:center;min-height:36px;padding:0 14px;border-radius:8px;font:600 13px Inter,sans-serif;color:#2B313B;text-decoration:none;border:1px solid transparent}
     .sub:hover{background:#EEF1F5}
-
+    
     /* ── pill toggle ── */
     .pill-on{min-height:36px;padding:0 14px;border-radius:8px;cursor:pointer;font:600 14px Inter,sans-serif;border:1px solid #1F4FD8;background:#1F4FD8;color:#FFFFFF}
     .pill-off{min-height:36px;padding:0 14px;border-radius:8px;cursor:pointer;font:600 14px Inter,sans-serif;border:1px solid #C4CCD8;background:#FFFFFF;color:#14171C}
     .pill-on:hover{background:#163BA6;border-color:#163BA6}
     .pill-off:hover{background:#EEF1F5}
-
+    
     /* ── status dot ── */
     .dot-green{width:9px;height:9px;border-radius:50%;background:#17A34A;display:inline-block}
     .dot-orange{width:9px;height:9px;border-radius:50%;background:#D97706;display:inline-block}
     .dot-grey{width:9px;height:9px;border-radius:50%;background:#9AA3B0;display:inline-block}
     .dot-red{width:9px;height:9px;border-radius:50%;background:#B42318;display:inline-block}
-
+    
     /* ── pages ── */
     .page{display:none}
     .page-active{display:block}
-
+    
     /* ── avatar ── */
     .avatar{width:32px;height:32px;border-radius:50%;background:#DCE7F7;color:#163BA6;display:inline-flex;align-items:center;justify-content:center;font:700 12px Inter,sans-serif;flex-shrink:0}
-
+    
     /* ── code block ── */
     .code{margin:0;padding:12px 16px;background:#11151C;color:#DCE3EE;border-radius:0 0 10px 10px;font:400 12.5px/1.6 'JetBrains Mono',ui-monospace,monospace;white-space:pre;overflow-x:auto}
     .sc{border:1px solid #E1E6ED;border-radius:10px;background:#FAFBFD}
@@ -93,13 +93,13 @@ data:
     </style>
     </head>
     <body>
-
+    
     <!-- ================================================================
          PAGE: home  (sidebar layout, same as dashboard design)
          ================================================================ -->
     <div id="page-home" class="page page-active">
     <div style="display:flex;flex-wrap:wrap;min-height:100vh">
-
+    
       <!-- sidebar -->
       <aside style="flex:1 1 260px;max-width:300px;background:#FFFFFF;border-right:1px solid #E1E6ED;padding:20px 16px 32px;display:flex;flex-direction:column;gap:4px">
         <div style="display:flex;align-items:center;gap:10px;padding:4px 14px 18px">
@@ -110,7 +110,7 @@ data:
             <span style="font:400 12px Inter,sans-serif;color:#4F5866">Console</span>
           </div>
         </div>
-
+    
         <nav aria-label="Components" style="display:flex;flex-direction:column;gap:2px">
           <a class="nav navon" href="#" aria-current="page" data-nav="home" onclick="return false;">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z"/></svg>
@@ -149,7 +149,7 @@ data:
             QuerySpace
           </a>
         </nav>
-
+    
         <div class="sect">Access control</div>
         <nav aria-label="Access control" style="display:flex;flex-direction:column;gap:2px">
           <a class="nav" href="#" data-nav="members">
@@ -162,7 +162,7 @@ data:
             Access
           </a>
         </nav>
-
+    
         <!-- sign-out at bottom -->
         <div style="margin-top:auto;padding-top:16px;border-top:1px solid #E1E6ED">
           <a class="nav" href="#" style="color:#4F5866" onclick="alert('Signed out'); return false;">
@@ -171,15 +171,15 @@ data:
           </a>
         </div>
       </aside>
-
+    
       <!-- main content -->
       <main style="flex:999 1 640px;min-width:0;padding:40px 48px 64px;display:flex;flex-direction:column;gap:28px;max-width:1180px">
-
+    
         <div style="display:flex;flex-direction:column;gap:8px">
           <h1 style="margin:0;font:700 38px Inter,sans-serif;letter-spacing:-0.01em">Welcome back, John</h1>
           <span style="font:400 17px Inter,sans-serif;color:#4F5866">You see a tile for each component you have a role for.</span>
         </div>
-
+    
         <!-- pending members banner -->
         <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:16px;padding:18px 22px;background:#FDF3E7;border:1px solid #F0D3AE;border-radius:14px">
           <div style="display:flex;align-items:center;gap:14px;font:400 15px Inter,sans-serif;color:#5A2C00">
@@ -188,7 +188,7 @@ data:
           </div>
           <a href="#" class="btnout" style="border-color:#E0B07A;color:#8A2C05" onclick="return false;">Review requests</a>
         </div>
-
+    
         <!-- component tiles -->
         <section aria-labelledby="h-comp" style="display:flex;flex-direction:column;gap:14px">
           <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:8px">
@@ -281,7 +281,7 @@ data:
             </div>
           </div>
         </section>
-
+    
         <!-- access + activity cards -->
         <div style="display:flex;flex-wrap:wrap;gap:18px">
           <section aria-labelledby="h-acc" class="card" style="flex:1 1 400px">
@@ -302,17 +302,17 @@ data:
             <a href="#" style="font:500 14px Inter,sans-serif" onclick="return false;">See all activity in Access</a>
           </section>
         </div>
-
+    
       </main>
     </div>
     </div><!-- end page-home -->
-
-
+    
+    
     <!-- ================================================================
          PAGE: stardata  (top-nav layout: Warehouse + Data sources tabs)
          ================================================================ -->
     <div id="page-stardata" class="page">
-
+    
       <!-- top header -->
       <header style="background:#FFFFFF;border-bottom:1px solid #E1E6ED;position:sticky;top:0;z-index:100">
         <div style="max-width:1360px;margin:0 auto;padding:14px 32px 0;display:flex;flex-direction:column;gap:0">
@@ -344,17 +344,17 @@ data:
           </nav>
         </div>
       </header>
-
+    
       <!-- ── WAREHOUSE SUB-PAGE ── -->
       <div id="sub-warehouse" style="display:block">
       <main style="max-width:1360px;margin:0 auto;padding:24px 32px 64px;display:flex;flex-direction:column;gap:24px">
-
+    
         <nav aria-label="On this page" style="display:flex;flex-wrap:wrap;gap:6px">
           <a class="sub" href="#wh-overview">Overview</a>
           <a class="sub" href="#wh-catalog">Data catalog</a>
           <a class="sub" href="#wh-backup">Backup &amp; recovery</a>
         </nav>
-
+    
         <!-- Overview KPIs -->
         <section id="wh-overview" aria-labelledby="h-ov" style="display:flex;flex-direction:column;gap:14px">
           <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px">
@@ -384,7 +384,7 @@ data:
             </div>
           </div>
         </section>
-
+    
         <!-- Data catalog -->
         <section id="wh-catalog" aria-labelledby="h-cat" class="panel">
           <div style="display:flex;flex-direction:column;gap:6px">
@@ -433,14 +433,14 @@ data:
           </div>
           <span class="hint">Table names are examples. Last updated and size load when connected.</span>
         </section>
-
+    
         <!-- Backup & recovery -->
         <section id="wh-backup" aria-labelledby="h-bk" class="panel">
           <div style="display:flex;flex-direction:column;gap:6px">
             <h2 id="h-bk" style="margin:0;font:700 22px Inter,sans-serif">Backup &amp; recovery</h2>
             <span class="hint">Back up a database or chosen tables, keep snapshots on a schedule, and restore any snapshot.</span>
           </div>
-
+    
           <div style="display:flex;flex-wrap:wrap;gap:24px">
             <!-- Back up now -->
             <div style="flex:2 1 500px;min-width:0;display:flex;flex-direction:column;gap:14px">
@@ -471,7 +471,7 @@ data:
                 <span id="bk-msg" style="font:500 14px Inter,sans-serif"></span>
               </div>
             </div>
-
+    
             <!-- Auto backups -->
             <div style="flex:1 1 300px;min-width:0;display:flex;flex-direction:column;gap:14px;padding:20px;background:#F7F9FC;border:1px solid #E1E6ED;border-radius:12px">
               <span style="font:700 16px Inter,sans-serif">Automatic backups</span>
@@ -497,7 +497,7 @@ data:
               </div>
             </div>
           </div>
-
+    
           <!-- Snapshots table -->
           <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px">
             <span style="font:700 16px Inter,sans-serif">Snapshots</span>
@@ -520,7 +520,7 @@ data:
               </tbody>
             </table>
           </div>
-
+    
           <!-- Point-in-time Recovery (PITR) -->
           <div style="display:flex;flex-direction:column;gap:14px;padding:20px;background:#F7F9FC;border:1px solid #E1E6ED;border-radius:12px">
             <div style="display:flex;flex-direction:column;gap:4px">
@@ -556,7 +556,7 @@ data:
               <span id="pitr-msg" style="font:500 14px Inter,sans-serif"></span>
             </div>
           </div>
-
+    
           <!-- Restore confirm panel (shared by snapshot row + PITR) -->
           <div id="restore-panel" style="display:none;flex-direction:column;gap:12px;padding:20px;background:#FFF6F5;border:1px solid #F1C4BF;border-radius:12px">
             <div style="display:flex;flex-direction:column;gap:4px">
@@ -573,26 +573,26 @@ data:
             </div>
           </div>
         </section>
-
+    
       </main>
       </div><!-- end sub-warehouse -->
-
+    
       <!-- ── DATA SOURCES / LAKEHOUSE SUB-PAGE ── -->
       <div id="sub-lakehouse" style="display:none">
       <main style="max-width:1360px;margin:0 auto;padding:24px 32px 64px;display:flex;flex-direction:column;gap:24px">
-
+    
         <section aria-labelledby="h-src" style="display:flex;flex-direction:column;gap:14px">
           <div style="display:flex;flex-direction:column;gap:6px">
             <h1 id="h-src" style="margin:0;font:700 26px Inter,sans-serif">Connected sources</h1>
             <span class="hint">Lakehouse sources are copied into open Iceberg tables and kept fresh on a schedule. Snowflake is queried live.</span>
           </div>
-
+    
           <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:14px" id="sources-grid">
             <!-- Rendered by JS -->
           </div>
           <span id="src-msg" style="font:500 14px Inter,sans-serif;color:#17663A;display:none"></span>
         </section>
-
+    
         <!-- Tables panel for selected source -->
         <section aria-labelledby="h-tb" class="panel">
           <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-end;gap:16px">
@@ -625,107 +625,111 @@ data:
           </div>
           <span class="hint">Table names are examples. Last updated and size load when connected.</span>
         </section>
-
+    
       </main>
       </div><!-- end sub-lakehouse -->
-
+    
       <!-- ── LAKEHOUSE SYNC SUB-PAGE ── -->
       <div id="sub-lhsync" style="display:none">
       <main style="max-width:1360px;margin:0 auto;padding:24px 32px 64px;display:flex;flex-direction:column;gap:24px">
-
-        <section aria-labelledby="h-lhs" style="display:flex;flex-direction:column;gap:14px">
-          <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-end;gap:16px">
-            <div style="display:flex;flex-direction:column;gap:6px">
-              <h1 id="h-lhs" style="margin:0;font:700 26px Inter,sans-serif">Lakehouse tables</h1>
-              <span class="hint">Iceberg tables via JDBC · Every 6 h · hot tables every 5 min</span>
-            </div>
-            <button class="btnp" id="btn-create-iceberg" onclick="openCreateIceberg()">+ Create Iceberg Table</button>
+    
+        <!-- Header row -->
+        <div style="display:flex;flex-direction:column;gap:4px">
+          <h1 style="margin:0;font:700 26px Inter,sans-serif">Datalakehouse sync</h1>
+          <span class="hint">Iceberg tables via Polaris · Incremental sync via snap_id · Live Doris native &amp; Iceberg row counts</span>
+        </div>
+    
+        <!-- Filters row -->
+        <div style="display:flex;align-items:flex-end;gap:16px;flex-wrap:wrap">
+          <div style="display:flex;flex-direction:column;gap:4px">
+            <label class="lbl" for="lhs-db-filter">Source database</label>
+            <select class="inp" id="lhs-db-filter" style="min-width:200px" onchange="renderLhsTables()">
+              <option value="all">All source databases</option>
+            </select>
           </div>
-
-          <!-- Database filter -->
-          <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
-            <div style="display:flex;flex-direction:column;gap:4px">
-              <label class="lbl" for="lhs-db-filter">Database</label>
-              <select class="inp" id="lhs-db-filter" style="min-width:200px" onchange="renderLhsTables()">
-                <option value="all">All databases</option>
-              </select>
-            </div>
+          <div style="display:flex;flex-direction:column;gap:4px">
+            <label class="lbl" for="lhs-ice-filter">Iceberg database</label>
+            <select class="inp" id="lhs-ice-filter" style="min-width:220px" onchange="renderLhsTables()">
+              <option value="all">All Iceberg databases</option>
+            </select>
           </div>
-
-          <!-- Synced tables -->
+          <button class="btnout" onclick="loadLhsTables()" style="margin-top:auto" title="Refresh counts">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right:5px"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+            Refresh
+          </button>
+        </div>
+    
+        <!-- Synced tables list -->
+        <section class="panel" style="gap:12px">
           <div style="overflow-x:auto;border:1px solid #E1E6ED;border-radius:10px">
-            <table style="width:100%;border-collapse:collapse;min-width:960px">
-              <thead>
-                <tr>
-                  <th class="th">Table</th>
-                  <th class="th">Database</th>
-                  <th class="th">Format</th>
-                  <th class="th">Last updated</th>
-                  <th class="th">Size</th>
-                  <th class="th">Sync status</th>
-                  <th class="th" style="text-align:right;padding-right:16px">Actions</th>
-                </tr>
-              </thead>
+            <table style="width:100%;border-collapse:collapse;min-width:900px">
+              <thead><tr>
+                <th class="th">Table</th>
+                <th class="th">Source database</th>
+                <th class="th">Iceberg namespace</th>
+                <th class="th">Last synced</th>
+                <th class="th" style="text-align:right;padding-right:16px">Doris native rows</th>
+                <th class="th" style="text-align:right;padding-right:16px">Iceberg rows</th>
+                <th class="th">Sync status</th>
+              </tr></thead>
               <tbody id="lhs-tables-body">
-                <tr><td colspan="7" class="empty">No tables found for this source.</td></tr>
+                <tr><td colspan="7" class="empty">Loading…</td></tr>
               </tbody>
             </table>
           </div>
-          <span class="hint">Table names are examples. Last updated and size load when connected.</span>
+          <span class="hint">Row counts queried live from Doris · refreshes every 30 s</span>
         </section>
-
-        <!-- Per-table sync detail panel -->
-        <section id="lhs-detail-panel" class="panel" style="display:none">
+    
+        <!-- Per-table detail panel (shown on row click) -->
+        <section id="lhs-detail-panel" class="panel" style="display:none;gap:16px">
           <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-start;gap:12px">
-            <div style="display:flex;flex-direction:column;gap:4px">
+            <div style="display:flex;flex-direction:column;gap:3px">
               <span style="font:700 18px Inter,sans-serif" id="lhd-title">—</span>
               <span class="hint" id="lhd-target">—</span>
             </div>
             <button class="btn" onclick="closeLhsDetail()">Close</button>
           </div>
-
-          <!-- KPI row -->
-          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px">
+    
+          <!-- KPI strip -->
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px">
             <div class="kpi"><span class="lbl">Last snap_id</span><span id="lhd-snapid" style="font:700 20px Inter,sans-serif">—</span></div>
             <div class="kpi"><span class="lbl">Last batch</span><span id="lhd-lastbatch" style="font:700 20px Inter,sans-serif">—</span></div>
             <div class="kpi"><span class="lbl">Rows upserted</span><span id="lhd-upserted" style="font:700 20px Inter,sans-serif">—</span></div>
             <div class="kpi"><span class="lbl">Rows deleted</span><span id="lhd-deleted" style="font:700 20px Inter,sans-serif">—</span></div>
-            <div class="kpi"><span class="lbl">Status</span><span id="lhd-status" style="font:700 20px Inter,sans-serif">—</span></div>
+            <div class="kpi"><span class="lbl">Status</span><span id="lhd-status" style="font:700 18px Inter,sans-serif">—</span></div>
           </div>
-
-          <!-- Error / blocked banner -->
-          <div id="lhd-blocked-banner" style="display:none;padding:14px 18px;background:#FFF5F5;border:1px solid #F1C4BF;border-radius:10px;flex-direction:column;gap:8px">
-            <div style="display:flex;align-items:center;gap:10px">
-              <span style="display:inline-flex;align-items:center;gap:6px;font:700 14px Inter,sans-serif;color:#B42318">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
-                Blocked
-              </span>
-              <span id="lhd-blocked-msg" style="font:400 14px Inter,sans-serif;color:#3A414D"></span>
+    
+          <!-- Blocked banner -->
+          <div id="lhd-blocked-banner" style="display:none;padding:14px 18px;background:#FFF5F5;border:1px solid #F1C4BF;border-radius:10px;flex-direction:column;gap:10px">
+            <div style="display:flex;align-items:flex-start;gap:10px">
+              <svg style="flex-shrink:0;margin-top:1px" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#B42318" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+              <div style="display:flex;flex-direction:column;gap:4px">
+                <span style="font:700 14px Inter,sans-serif;color:#B42318">Sync blocked</span>
+                <span id="lhd-blocked-msg" style="font:400 14px Inter,sans-serif;color:#3A414D"></span>
+              </div>
             </div>
-            <div style="display:flex;gap:10px;flex-wrap:wrap">
+            <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
               <button class="btnd" onclick="clearSyncError()">Clear error and resume</button>
-              <span id="lhd-clear-msg" style="font:500 13px Inter,sans-serif;align-self:center"></span>
+              <span id="lhd-clear-msg" style="font:500 13px Inter,sans-serif"></span>
             </div>
           </div>
-
+    
           <!-- Batch history -->
           <div style="display:flex;flex-direction:column;gap:8px">
             <span style="font:700 15px Inter,sans-serif">Recent batches</span>
             <div style="overflow-x:auto;border:1px solid #E1E6ED;border-radius:10px">
               <table style="width:100%;border-collapse:collapse;min-width:900px">
-                <thead>
-                  <tr>
-                    <th class="th">Batch</th>
-                    <th class="th">Type</th>
-                    <th class="th">snap_id from → to</th>
-                    <th class="th">Rows</th>
-                    <th class="th">max(created_at)</th>
-                    <th class="th">max(updated_at)</th>
-                    <th class="th">Status</th>
-                    <th class="th">Started</th>
-                    <th class="th">Finished</th>
-                  </tr>
-                </thead>
+                <thead><tr>
+                  <th class="th">Batch</th>
+                  <th class="th">Type</th>
+                  <th class="th">snap_id from → to</th>
+                  <th class="th">Rows</th>
+                  <th class="th">max(created_at)</th>
+                  <th class="th">max(updated_at)</th>
+                  <th class="th">Status</th>
+                  <th class="th">Started</th>
+                  <th class="th">Finished</th>
+                </tr></thead>
                 <tbody id="lhd-batches-body">
                   <tr><td colspan="9" class="empty">No batches yet.</td></tr>
                 </tbody>
@@ -733,133 +737,18 @@ data:
             </div>
           </div>
         </section>
-
+    
       </main>
       </div><!-- end sub-lhsync -->
-
-      <!-- ═══════════════════════════════════════════════════════════
-           CREATE ICEBERG TABLE MODAL
-           ═══════════════════════════════════════════════════════════ -->
-      <div id="modal-backdrop" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:500;overflow-y:auto;padding:40px 20px" onclick="if(event.target===this)closeCreateIceberg()">
-        <div style="max-width:720px;margin:0 auto;background:#FFFFFF;border-radius:16px;padding:32px;display:flex;flex-direction:column;gap:22px" onclick="event.stopPropagation()">
-
-          <!-- Modal header -->
-          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px">
-            <div style="display:flex;flex-direction:column;gap:4px">
-              <span style="font:700 22px Inter,sans-serif">Create Iceberg Table</span>
-              <span class="hint">Select a Stardata table to publish to the Polaris Iceberg catalog. Only tables created with <code style="background:#F4F6F9;padding:1px 5px;border-radius:4px;font-size:12px">stardata.table_type=iceberg</code> appear here.</span>
-            </div>
-            <button onclick="closeCreateIceberg()" style="background:none;border:none;cursor:pointer;color:#4F5866;padding:4px;line-height:0">
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-            </button>
-          </div>
-
-          <!-- Step 1: table picker -->
-          <div id="cim-step1" style="display:flex;flex-direction:column;gap:14px">
-            <div style="display:flex;flex-direction:column;gap:6px">
-              <label class="lbl" for="cim-table-sel">Source table <span style="font-weight:400;color:#4F5866">(cache_system — iceberg-eligible only)</span></label>
-              <select class="inp" id="cim-table-sel" onchange="onCimTableChange()">
-                <option value="">Loading eligible tables…</option>
-              </select>
-              <span id="cim-table-hint" class="hint"></span>
-            </div>
-
-            <!-- DB disambiguation (shown when >1 app DB matches) -->
-            <div id="cim-db-picker" style="display:none;flex-direction:column;gap:6px">
-              <label class="lbl" for="cim-db-sel">Source database <span style="font-weight:400;color:#B42318">— more than one database has this table name. Pick the source:</span></label>
-              <select class="inp" id="cim-db-sel" onchange="onCimDbPick()">
-                <option value="">— select —</option>
-              </select>
-            </div>
-          </div>
-
-          <!-- Preview panel (shown after table resolved) -->
-          <div id="cim-preview" style="display:none;flex-direction:column;gap:16px">
-
-            <!-- Source / target summary -->
-            <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
-              <div style="padding:14px;background:#F7F9FC;border:1px solid #E1E6ED;border-radius:10px;display:flex;flex-direction:column;gap:4px">
-                <span class="lbl">Source (Stardata)</span>
-                <span id="cim-src-label" style="font:600 15px Inter,sans-serif;color:#14171C">—</span>
-              </div>
-              <div style="padding:14px;background:#F7F9FC;border:1px solid #E1E6ED;border-radius:10px;display:flex;flex-direction:column;gap:4px">
-                <span class="lbl">Target (Polaris Iceberg)</span>
-                <span id="cim-tgt-label" style="font:600 15px Inter,sans-serif;color:#1F4FD8">—</span>
-              </div>
-            </div>
-
-            <!-- Column checks -->
-            <div style="display:flex;flex-direction:column;gap:8px">
-              <span style="font:700 14px Inter,sans-serif">Required column checks</span>
-              <div id="cim-col-checks" style="display:flex;flex-wrap:wrap;gap:8px"></div>
-            </div>
-
-            <!-- Primary key -->
-            <div style="display:flex;flex-direction:column;gap:4px">
-              <span style="font:700 14px Inter,sans-serif">Primary key (merge identifier)</span>
-              <span id="cim-pk-label" class="hint">—</span>
-            </div>
-
-            <!-- Type mapping table -->
-            <div style="display:flex;flex-direction:column;gap:8px">
-              <span style="font:700 14px Inter,sans-serif">Column type mapping</span>
-              <div style="overflow-x:auto;border:1px solid #E1E6ED;border-radius:10px">
-                <table style="width:100%;border-collapse:collapse;min-width:460px">
-                  <thead>
-                    <tr>
-                      <th class="th">Column</th>
-                      <th class="th">Doris type</th>
-                      <th class="th">Iceberg type</th>
-                      <th class="th">Note</th>
-                    </tr>
-                  </thead>
-                  <tbody id="cim-col-map-body">
-                    <tr><td colspan="4" class="empty">Select a table above.</td></tr>
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            <!-- Validation error message -->
-            <div id="cim-validation-err" style="display:none;padding:12px 16px;background:#FFF5F5;border:1px solid #F1C4BF;border-radius:8px;font:500 14px Inter,sans-serif;color:#B42318"></div>
-
-            <!-- Iceberg already exists warning -->
-            <div id="cim-exists-warn" style="display:none;flex-direction:column;gap:8px;padding:12px 16px;background:#FDF3E7;border:1px solid #F0D3AE;border-radius:8px">
-              <span style="font:700 14px Inter,sans-serif;color:#8A4B00">&#9888; Iceberg table already exists</span>
-              <span id="cim-exists-msg" class="hint"></span>
-              <div style="display:flex;gap:8px">
-                <button class="btn" onclick="cimChooseReuse()">Reuse existing</button>
-                <button class="btnd" onclick="cimChooseDrop()">Drop and recreate</button>
-              </div>
-            </div>
-
-            <!-- Action buttons -->
-            <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding-top:4px;border-top:1px solid #EEF1F5">
-              <button class="btnp" id="cim-create-btn" onclick="doCreateIceberg()" disabled style="opacity:.5">Create and start sync</button>
-              <button class="btnout" onclick="closeCreateIceberg()">Cancel</button>
-              <span id="cim-create-msg" style="font:500 14px Inter,sans-serif"></span>
-            </div>
-          </div>
-
-          <!-- Progress / result (shown after Create clicked) -->
-          <div id="cim-progress" style="display:none;flex-direction:column;gap:14px">
-            <div id="cim-steps-list" style="display:flex;flex-direction:column;gap:8px"></div>
-            <div style="display:flex;gap:10px;flex-wrap:wrap;padding-top:8px">
-              <button class="btnout" id="cim-done-btn" onclick="closeCreateIceberg()" style="display:none">Done</button>
-            </div>
-          </div>
-
-        </div>
-      </div>
-
+    
     </div><!-- end page-stardata -->
-
-
+    
+    
     <!-- ================================================================
          PAGE: etl  (ETL Studio hub — links to 3 separate pages)
          ================================================================ -->
     <div id="page-etl" class="page">
-
+    
       <!-- top header -->
       <header style="background:#FFFFFF;border-bottom:1px solid #E1E6ED;position:sticky;top:0;z-index:100">
         <div style="max-width:1360px;margin:0 auto;padding:14px 32px 0;display:flex;flex-direction:column;gap:0">
@@ -881,15 +770,15 @@ data:
           </div>
         </div>
       </header>
-
+    
       <main style="max-width:1360px;margin:0 auto;padding:40px 32px 64px;display:flex;flex-direction:column;gap:32px">
-
+    
         <!-- Page heading -->
         <div style="display:flex;flex-direction:column;gap:6px">
           <h1 style="margin:0;font:700 32px Inter,sans-serif">ETL Studio</h1>
           <span style="font:400 16px/1.5 Inter,sans-serif;color:#4F5866">Three engines, one platform. Build real-time CDC pipelines, streaming Flink transformations, or batch SQLMesh models — all targeting your <strong>ODS_CACHING</strong> database in Doris.</span>
         </div>
-
+    
         <!-- ODS_CACHING setup notice -->
         <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:16px;padding:18px 22px;background:#EDF1FF;border:1px solid #A5B4FC;border-radius:14px">
           <div style="display:flex;align-items:center;gap:14px">
@@ -901,12 +790,12 @@ data:
           </div>
           <button class="btnout" style="border-color:#A5B4FC;color:#1F3FB8" onclick="etlEnsureOdsCaching()">Create ODS_CACHING in Doris</button>
         </div>
-
+    
         <!-- Three engine tiles -->
         <section style="display:flex;flex-direction:column;gap:14px">
           <h2 style="margin:0;font:700 22px Inter,sans-serif">Choose a pipeline engine</h2>
           <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:20px">
-
+    
             <!-- CDC tile -->
             <div class="card" style="gap:20px">
               <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px">
@@ -932,7 +821,7 @@ data:
                 <a class="btnout" href="etl-cdc.html#new" style="text-decoration:none">+ New pipeline</a>
               </div>
             </div>
-
+    
             <!-- Flink ETL tile -->
             <div class="card" style="gap:20px">
               <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px">
@@ -958,7 +847,7 @@ data:
                 <a class="btnout" href="etl-flink.html#new" style="text-decoration:none">+ New job</a>
               </div>
             </div>
-
+    
             <!-- SQLMesh tile -->
             <div class="card" style="gap:20px">
               <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px">
@@ -984,10 +873,10 @@ data:
                 <a class="btnout" href="etl-sqlmesh.html#new" style="text-decoration:none">+ New model</a>
               </div>
             </div>
-
+    
           </div>
         </section>
-
+    
         <!-- Source databases info panel -->
         <section class="panel" style="gap:18px">
           <div style="display:flex;flex-direction:column;gap:4px">
@@ -1039,14 +928,14 @@ data:
             </div>
           </div>
         </section>
-
+    
         <!-- ODS_CACHING creation result message -->
         <div id="etl-ods-msg" style="display:none;padding:14px 18px;border-radius:10px;font:500 14px Inter,sans-serif"></div>
-
+    
       </main>
     </div><!-- end page-etl -->
-
-
+    
+    
     <script>
     // ============================================================
     // DATA  — external catalog sources (Data sources tab)
@@ -1079,7 +968,7 @@ data:
       { src:'mongodb',   srcName:'MongoDB',    db:'cache_testing', t:'inventory_events', fmt:'CDC (live)', cold:'Object storage' },
       { src:'snowflake', srcName:'Snowflake',  db:'COMPUTE_WH',    t:'(live query — tables load on connect)', fmt:'Native JDBC', cold:'N/A (live)' },
     ];
-
+    
     var SOURCES = [
       { id:'polaris',    name:'Lakehouse',  kind:'Iceberg tables',             canSync:true,  freshCycle:'Every 6 h · hot tables every 5 min', dbs:['tpcds_sf10tcl'] },
       { id:'databricks', name:'Databricks', kind:'Delta Lake tables via JDBC', canSync:true,  freshCycle:'Every 6 hours',                      dbs:['lakehouse_db'] },
@@ -1088,7 +977,7 @@ data:
       { id:'mongodb',    name:'MongoDB',    kind:'CDC via Debezium → Iceberg', canSync:true,  freshCycle:'Continuous (CDC stream)',             dbs:['cache_testing'] },
       { id:'snowflake',  name:'Snowflake',  kind:'Live JDBC query (no copy)',   canSync:false, freshCycle:'Live — no local copy',               dbs:['COMPUTE_WH'] },
     ];
-
+    
     // App state
     var state = {
       snapshots: [], freq: 'off', ret: 14,
@@ -1097,12 +986,12 @@ data:
       selSrc: 'polaris', selDb: 'all', synced: {},
       catalogSrc: 'all', catalogDb: 'all', catalogQ: '',
     };
-
+    
     var SKIP_DBS = {
       'information_schema':1, 'mysql':1, 'performance_schema':1,
       '__internal_schema':1, 'cache_system':1,
     };
-
+    
     // ============================================================
     // HELPERS
     // ============================================================
@@ -1123,7 +1012,7 @@ data:
         return { rows: rows, idx: idx };
       });
     }
-
+    
     function fmtAgo(ts) {
       if (!ts) return '—';
       var d = new Date(ts); if (isNaN(d)) return ts;
@@ -1133,11 +1022,11 @@ data:
       if (s < 86400) return Math.floor(s / 3600) + 'h ago';
       return Math.floor(s / 86400) + 'd ago';
     }
-
+    
     function today() {
       return new Date().toISOString().slice(0, 10).replace(/-/g, '_');
     }
-
+    
     // ============================================================
     // NAVIGATION
     // ============================================================
@@ -1150,7 +1039,7 @@ data:
       var homeLink = document.querySelector('[data-nav="home"]');
       if (homeLink) homeLink.classList.add('navon');
     }
-
+    
     function goEtl() {
       document.getElementById('page-home').className = 'page';
       document.getElementById('page-stardata').className = 'page';
@@ -1160,7 +1049,7 @@ data:
       if (etlLink) etlLink.classList.add('navon');
       etlLoadStats();
     }
-
+    
     function etlEnsureOdsCaching() {
       var msg = document.getElementById('etl-ods-msg');
       msg.textContent = 'Creating ODS_CACHING…';
@@ -1183,7 +1072,7 @@ data:
           msg.style.color = '#7C4A00';
         });
     }
-
+    
     // ============================================================
     // ETL STATS — populate home-page ETL tile + hub engine badges
     // ============================================================
@@ -1195,7 +1084,7 @@ data:
           var cdc = d.cdc || {};
           var fl  = d.flink || {};
           var sm  = d.sqlmesh || {};
-
+    
           // ── Home page ETL tile ──────────────────────────────
           var runEl = document.getElementById('home-etl-running');
           var failEl = document.getElementById('home-etl-failed');
@@ -1203,7 +1092,7 @@ data:
           if (runEl)  runEl.textContent  = s.pipelines_running != null ? s.pipelines_running : '—';
           if (failEl) failEl.textContent = s.failed_24h != null ? s.failed_24h : '—';
           if (nextEl) nextEl.textContent = s.next_run || '—';
-
+    
           // ── CDC engine tile on ETL hub ──────────────────────
           var cdcBadge = document.getElementById('etl-cdc-badge');
           var cdcJobs  = document.getElementById('etl-cdc-jobs');
@@ -1214,7 +1103,7 @@ data:
             cdcBadge.style.color      = runCnt > 0 ? '#166534' : '#4F5866';
           }
           if (cdcJobs) cdcJobs.textContent = cdc.total != null ? cdc.total : '—';
-
+    
           // ── Flink ETL engine tile on ETL hub ────────────────
           var flBadge = document.getElementById('etl-flink-badge');
           var flJobs  = document.getElementById('etl-flink-jobs');
@@ -1225,7 +1114,7 @@ data:
             flBadge.style.color      = flRun > 0 ? '#1E40AF' : '#4F5866';
           }
           if (flJobs) flJobs.textContent = fl.total != null ? fl.total : '—';
-
+    
           // ── SQLMesh engine tile on ETL hub ──────────────────
           var smBadge  = document.getElementById('etl-sm-badge');
           var smModels = document.getElementById('etl-sm-models');
@@ -1240,7 +1129,7 @@ data:
           // Silently fail — API may not be reachable yet; leave '—' placeholders
         });
     }
-
+    
     function goStardata() {
       document.getElementById('page-home').className = 'page';
       document.getElementById('page-stardata').className = 'page page-active';
@@ -1249,7 +1138,7 @@ data:
       loadBackupHistory();
       loadSavedSchedule();
     }
-
+    
     function showTab(tab) {
       document.getElementById('sub-warehouse').style.display = tab === 'warehouse' ? 'block' : 'none';
       document.getElementById('sub-lakehouse').style.display = tab === 'lakehouse' ? 'block' : 'none';
@@ -1258,9 +1147,9 @@ data:
       document.getElementById('tab-lakehouse').className = tab === 'lakehouse' ? 'tab tab-on' : 'tab';
       document.getElementById('tab-lhsync').className    = tab === 'lhsync'    ? 'tab tab-on' : 'tab';
       if (tab === 'lakehouse') renderSources();
-      if (tab === 'lhsync')    initLhsync();
+      if (tab === 'lhsync')    loadLhsTables();
     }
-
+    
     // ============================================================
     // CATALOG
     // ============================================================
@@ -1269,7 +1158,7 @@ data:
       list.forEach(function(r) { if (!seen[r[key]]) { seen[r[key]] = 1; out.push(r[key]); } });
       return out;
     }
-
+    
     function filterCatalog() {
       state.catalogSrc = document.getElementById('ct-src').value;
       state.catalogQ   = document.getElementById('ct-q').value.trim().toLowerCase();
@@ -1285,7 +1174,7 @@ data:
       state.catalogDb = dbSel.value;
       renderCatalog();
     }
-
+    
     function renderCatalog() {
       var src = state.catalogSrc, db = state.catalogDb, q = state.catalogQ;
       var rows = CATALOG_TABLES.filter(function(r) {
@@ -1302,7 +1191,7 @@ data:
           '<td class="td">' + r.cold + '</td><td class="td" style="color:#9AA3B0">—</td></tr>';
       }).join('');
     }
-
+    
     // ============================================================
     // BACKUP — DATABASE LOADER
     // ============================================================
@@ -1328,13 +1217,13 @@ data:
         sel.disabled = false;
       });
     }
-
+    
     function autoFillSnapName() {
       var db = document.getElementById('bk-db').value;
       var lab = document.getElementById('bk-lab');
       if (!lab.value && db) lab.placeholder = db + '_' + today();
     }
-
+    
     // ============================================================
     // BACKUP — TABLE LOADER
     // ============================================================
@@ -1368,7 +1257,7 @@ data:
         sel.disabled = true;
       });
     }
-
+    
     // ============================================================
     // BACKUP — PILL TOGGLES
     // ============================================================
@@ -1379,7 +1268,7 @@ data:
       if (group === 'freq') state.freq = btn.dataset.freq;
       else state.ret = parseInt(btn.dataset.ret);
     }
-
+    
     // ============================================================
     // BACKUP — SAVE SCHEDULE
     // ============================================================
@@ -1389,7 +1278,7 @@ data:
       el.textContent = msg;
       el.style.color = isErr ? '#B42318' : '#17663A';
     }
-
+    
     function saveSched() {
       var freq = state.freq, ret = state.ret;
       setSchedMsg('Saving…', false);
@@ -1405,7 +1294,7 @@ data:
           setSchedMsg('Could not save schedule: ' + e.message, true);
         });
     }
-
+    
     function loadSavedSchedule() {
       dorisSQL('cache_system', "SELECT freq, retain_days FROM cache_system.backup_schedule WHERE id='1' LIMIT 1")
         .then(function(res) {
@@ -1421,13 +1310,13 @@ data:
           if (rb) rb.className = 'pill-on';
         }).catch(function() {});
     }
-
+    
     function showBkMsg(msg, isErr) {
       var el = document.getElementById('bk-msg');
       el.textContent = msg;
       el.style.color = isErr ? '#B42318' : '#17663A';
     }
-
+    
     // ============================================================
     // BACKUP — BACK UP NOW
     // ============================================================
@@ -1449,7 +1338,7 @@ data:
         startBkPoller();
       }).catch(function(e) { showBkMsg('Backup failed: ' + e.message, true); });
     }
-
+    
     // ============================================================
     // BACKUP — LOAD HISTORY
     // SHOW BACKUP is per-DB in Doris — returns empty from information_schema.
@@ -1463,17 +1352,17 @@ data:
         var dbs = dbRes.rows
           .map(function(r) { return r[0]; })
           .filter(function(db) { return !SKIP_DBS[db]; });
-
+    
         if (!dbs.length) { renderSnapshots(); return; }
-
+    
         var promises = dbs.map(function(db) {
           return dorisSQL(db, 'SHOW BACKUP', 200).catch(function() { return { rows: [], idx: {} }; });
         });
-
+    
         Promise.all(promises).then(function(results) {
           var allRows = [];
           var seen = {};
-
+    
           results.forEach(function(res) {
             var idx = res.idx;
             var jobCol   = idx['JobId']        != null ? idx['JobId']        : 0;
@@ -1483,12 +1372,12 @@ data:
             var objsCol  = idx['BackupObjs']   != null ? idx['BackupObjs']   : 4;
             var createCol= idx['CreateTime']   != null ? idx['CreateTime']   : 5;
             var finCol   = idx['FinishedTime'] != null ? idx['FinishedTime'] : 8;
-
+    
             res.rows.forEach(function(r) {
               var jobId = r[jobCol] || '';
               if (jobId && seen[jobId]) return;
               if (jobId) seen[jobId] = 1;
-
+    
               var rawState  = (r[stateCol] || '').trim();
               var createRaw = r[createCol] || '';
               var stLabel   = rawState === 'FINISHED'  ? 'Completed'
@@ -1509,11 +1398,11 @@ data:
               });
             });
           });
-
+    
           allRows.sort(function(a, b) {
             return (b.createTime || b.taken || '').localeCompare(a.createTime || a.taken || '');
           });
-
+    
           state.snapshots = allRows;
           renderSnapshots();
           updateKpisFromHistory();
@@ -1521,7 +1410,7 @@ data:
         });
       }).catch(function(e) { console.warn('loadBackupHistory failed:', e); });
     }
-
+    
     function startBkPoller() {
       if (state.bkPollerTimer) return;
       state.bkPollerTimer = setInterval(function() {
@@ -1532,7 +1421,7 @@ data:
         if (allDone) { clearInterval(state.bkPollerTimer); state.bkPollerTimer = null; }
       }, 5000);
     }
-
+    
     function renderSnapshots() {
       var tbody = document.getElementById('snapshots-body');
       if (!state.snapshots.length) {
@@ -1552,7 +1441,7 @@ data:
           '<td class="td" style="text-align:right">' + restoreBtn + '</td></tr>';
       }).join('');
     }
-
+    
     function updateKpisFromHistory() {
       var completed = state.snapshots.filter(function(s) { return s.status === 'Completed'; });
       if (!completed.length) return;
@@ -1560,7 +1449,7 @@ data:
       document.getElementById('kpi-last-backup').textContent = last.taken ? fmtAgo(last.taken) : last.label;
       document.getElementById('kpi-last-backup-hint').textContent = last.db + ' · ' + last.tables;
     }
-
+    
     // ============================================================
     // RESTORE — shared confirm panel
     // ============================================================
@@ -1583,19 +1472,19 @@ data:
       p.style.display = 'flex';
       p.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }
-
+    
     function startRestore(label, db, finishedTime, tablesStr) {
       var tables = (tablesStr && tablesStr.trim())
         ? tablesStr.split(',').map(function(t) { return t.trim(); }).filter(Boolean) : null;
       openRestorePanel(label, db, finishedTime, tables);
     }
-
+    
     function cancelRestore() {
       state.restoreTarget = null;
       document.getElementById('restore-panel').style.display = 'none';
       setPitrMsg('', false);
     }
-
+    
     function doRestore() {
       var cf = document.getElementById('rs-cf').value.trim();
       if (!state.restoreTarget || cf !== state.restoreTarget) { showBkMsg('Type the exact snapshot name to confirm.', true); return; }
@@ -1617,11 +1506,11 @@ data:
         startBkPoller();
       }).catch(function(e) { showBkMsg('Restore failed: ' + e.message, true); });
     }
-
+    
     // ============================================================
     // PITR — Point-in-time Recovery
     // ============================================================
-
+    
     // Populate the PITR database dropdown directly from Doris (internal catalog only).
     function initPitrDbDropdown() {
       var sel = document.getElementById('pitr-db');
@@ -1645,37 +1534,37 @@ data:
         }
       });
     }
-
+    
     // Called when user changes the PITR database dropdown.
     function onPitrDbChange() {
       var db = document.getElementById('pitr-db').value;
       var snapSel = document.getElementById('pitr-snap');
       var tablesSel = document.getElementById('pitr-tables-sel');
       var btn = document.getElementById('pitr-restore-btn');
-
+    
       snapSel.innerHTML = '<option value="">Loading…</option>';
       snapSel.disabled = true;
       tablesSel.innerHTML = '<option value="" disabled>Select a snapshot above…</option>';
       tablesSel.disabled = true;
       btn.disabled = true; btn.style.opacity = '.5';
       setPitrMsg('', false);
-
+    
       if (!db) {
         snapSel.innerHTML = '<option value="">— select a database first —</option>';
         return;
       }
-
+    
       var snaps = state.snapshots.filter(function(s) {
         return s.db === db && s.status === 'Completed';
       });
-
+    
       if (!snaps.length) {
         snapSel.innerHTML = '<option value="">No snapshots for ' + db + ' — take a backup first</option>';
         snapSel.disabled = true;
         setPitrMsg('No completed snapshots for ' + db + '. Take a backup first.', true);
         return;
       }
-
+    
       snapSel.innerHTML = '';
       snaps.forEach(function(s) {
         var o = document.createElement('option');
@@ -1689,24 +1578,24 @@ data:
       snapSel.selectedIndex = 0;
       onPitrSnapChange();
     }
-
+    
     // Called when user changes the PITR snapshot dropdown.
     function onPitrSnapChange() {
       var val = document.getElementById('pitr-snap').value;
       var db  = document.getElementById('pitr-db').value;
       var tablesSel = document.getElementById('pitr-tables-sel');
       var btn = document.getElementById('pitr-restore-btn');
-
+    
       if (!val) {
         tablesSel.innerHTML = '<option value="" disabled>Select a snapshot above…</option>';
         tablesSel.disabled = true;
         btn.disabled = true; btn.style.opacity = '.5';
         return;
       }
-
+    
       var parts     = val.split('|');
       var tablesRaw = parts[2] || '';
-
+    
       var fillSelect = function(tables) {
         tablesSel.innerHTML = '';
         if (!tables.length) {
@@ -1722,7 +1611,7 @@ data:
         btn.disabled = false; btn.style.opacity = '1';
         setPitrMsg('', false);
       };
-
+    
       if (tablesRaw) {
         fillSelect(tablesRaw.split(',').map(function(t) { return t.trim(); }).filter(Boolean));
       } else {
@@ -1737,7 +1626,7 @@ data:
         });
       }
     }
-
+    
     function startPitrRestore() {
       var db  = document.getElementById('pitr-db').value;
       var val = document.getElementById('pitr-snap').value;
@@ -1747,14 +1636,14 @@ data:
       var pickedTables = Array.from(tablesSel.selectedOptions).map(function(o) { return o.value; });
       openRestorePanel(parts[0] || '', db, parts[1] || '', pickedTables.length ? pickedTables : null);
     }
-
+    
     function setPitrMsg(msg, isErr) {
       var el = document.getElementById('pitr-msg');
       if (!el) return;
       el.textContent = msg;
       el.style.color = isErr ? '#B42318' : '#17663A';
     }
-
+    
     // ============================================================
     // KPI LOADER
     // ============================================================
@@ -1769,7 +1658,7 @@ data:
           document.getElementById('kpi-status-dot').className = 'dot-red';
           document.getElementById('kpi-status-val').textContent = 'Unreachable';
         });
-
+    
       fetch('/api/doris/api/show_proc?path=//backends')
         .then(function(r) { return r.json(); })
         .then(function(d) {
@@ -1784,7 +1673,7 @@ data:
             document.getElementById('kpi-storage-hint').textContent = 'Across ' + rows.length + ' backend node' + (rows.length !== 1 ? 's' : '');
           }
         }).catch(function() {});
-
+    
       dorisSQL('information_schema',
         "SELECT TABLE_SCHEMA, TABLE_NAME, UPDATE_TIME FROM information_schema.tables " +
         "WHERE TABLE_SCHEMA NOT IN ('information_schema','mysql','performance_schema','__internal_schema') " +
@@ -1795,7 +1684,7 @@ data:
         if (ts) document.getElementById('kpi-freshness').textContent = fmtAgo(ts);
       }).catch(function() {});
     }
-
+    
     // ============================================================
     // DATA SOURCES (LAKEHOUSE)
     // ============================================================
@@ -1820,9 +1709,9 @@ data:
       }).join('');
       renderSrcTables();
     }
-
+    
     function selectSource(id) { state.selSrc = id; state.selDb = 'all'; renderSources(); renderSrcTables(); }
-
+    
     function syncSource(id) {
       var now = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
       state.synced[id] = 'Just now (' + now + ')';
@@ -1832,9 +1721,9 @@ data:
       setTimeout(function() { el.style.display = 'none'; }, 4000);
       renderSources();
     }
-
+    
     function filterSrcTables() { state.selDb = document.getElementById('src-db').value; renderSrcTables(); }
-
+    
     function renderSrcTables() {
       var src = SOURCES.find(function(s) { return s.id === state.selSrc; });
       if (!src) return;
@@ -1854,443 +1743,353 @@ data:
           '<td class="td">' + r.fmt + '</td><td class="td" style="color:#9AA3B0">—</td><td class="td" style="color:#9AA3B0">—</td></tr>';
       }).join('');
     }
-
+    
     // ============================================================
-    // LAKEHOUSE SYNC — data
+    // LAKEHOUSE SYNC — live Doris data
     // ============================================================
-    // Mock data for synced tables. In production this comes from
-    // SELECT * FROM cache_system.<table_name> ORDER BY batch_id DESC.
-    var LHS_SYNCED_TABLES = [
-      {
-        tbl: 'orders', appDb: 'cache_testing', appTbl: 'orders',
-        target: 'stardata_iceberg.cache_testing_iceberg.orders',
-        lastSnapId: 4806, lastBatch: '2 min ago', upserted: 128430, deleted: 312,
-        status: 'completed upsert', blocked: false, blockedMsg: '',
-        batches: [
-          { id:4806, type:'UPSERT', from:0, to:0, rows:1024, maxCreated:'2026-12-02 23:50:07', maxUpdated:'2026-12-02 23:50:07', status:'completed upsert', started:'2026-12-02 23:49:53', finished:'2026-12-02 23:50:07' },
-          { id:4805, type:'UPSERT', from:0, to:0, rows:950,  maxCreated:'2026-12-02 23:49:00', maxUpdated:'2026-12-02 23:49:00', status:'completed upsert', started:'2026-12-02 23:48:46', finished:'2026-12-02 23:49:00' },
-          { id:4804, type:'UPSERT', from:0, to:0, rows:980,  maxCreated:'2026-12-02 23:47:53', maxUpdated:'2026-12-02 23:47:53', status:'completed upsert', started:'2026-12-02 23:47:39', finished:'2026-12-02 23:47:53' },
-        ]
-      },
-      {
-        tbl: 'customers', appDb: 'cache_testing', appTbl: 'customers',
-        target: 'stardata_iceberg.cache_testing_iceberg.customers',
-        lastSnapId: 4791, lastBatch: '6 h ago', upserted: 54210, deleted: 88,
-        status: 'completed upsert', blocked: false, blockedMsg: '',
-        batches: [
-          { id:4791, type:'UPSERT', from:0, to:0, rows:120, maxCreated:'2026-12-02 23:50:03', maxUpdated:'2026-12-02 23:50:03', status:'completed upsert', started:'2026-12-02 23:49:49', finished:'2026-12-02 23:50:03' },
-          { id:4790, type:'UPSERT', from:0, to:0, rows:88,  maxCreated:'2026-12-02 23:48:56', maxUpdated:'2026-12-02 23:48:56', status:'completed upsert', started:'2026-12-02 23:48:42', finished:'2026-12-02 23:48:56' },
-          { id:4789, type:'UPSERT', from:0, to:0, rows:95,  maxCreated:'2026-12-02 23:47:50', maxUpdated:'2026-12-02 23:47:50', status:'completed upsert', started:'2026-12-02 23:47:36', finished:'2026-12-02 23:47:50' },
-        ]
-      },
-      {
-        tbl: 'products', appDb: 'cache_testing', appTbl: 'products',
-        target: 'stardata_iceberg.cache_testing_iceberg.products',
-        lastSnapId: 4784, lastBatch: '12 h ago', upserted: 8800, deleted: 20,
-        status: 'completed upsert', blocked: false, blockedMsg: '',
-        batches: [
-          { id:4784, type:'UPSERT', from:0, to:0, rows:120, maxCreated:'2026-12-02 23:50:08', maxUpdated:'2026-12-02 23:50:08', status:'completed upsert', started:'2026-12-02 23:49:54', finished:'2026-12-02 23:50:08' },
-          { id:4783, type:'UPSERT', from:0, to:0, rows:88,  maxCreated:'2026-12-02 23:49:01', maxUpdated:'2026-12-02 23:49:01', status:'completed upsert', started:'2026-12-02 23:48:47', finished:'2026-12-02 23:49:01' },
-          { id:4782, type:'UPSERT', from:0, to:0, rows:95,  maxCreated:'2026-12-02 23:47:54', maxUpdated:'2026-12-02 23:47:54', status:'completed upsert', started:'2026-12-02 23:47:40', finished:'2026-12-02 23:47:54' },
-        ]
-      },
-    ];
-
-    // Mock eligible (not-yet-synced) tables from cache_system with iceberg property
-    var LHS_ELIGIBLE_TABLES = [
-      { cacheTable: 'events',        appDb: 'analytics', appTbl: 'events',
-        pk: ['snap_id'], cols: [
-          { name:'snap_id', doris:'BIGINT', ice:'long', note:'Auto-increment key' },
-          { name:'created_at', doris:'DATETIMEV2(0)', ice:'timestamp', note:'' },
-          { name:'updated_at', doris:'DATETIMEV2(0)', ice:'timestamp', note:'ON UPDATE' },
-          { name:'user_id', doris:'VARCHAR(64)', ice:'string', note:'' },
-          { name:'payload', doris:'JSON', ice:'string', note:'Stored as JSON text' },
-        ]
-      },
-      { cacheTable: 'store_sales',   appDb: 'tpcds', appTbl: 'store_sales',
-        pk: ['snap_id'], cols: [
-          { name:'snap_id', doris:'BIGINT', ice:'long', note:'Auto-increment key' },
-          { name:'created_at', doris:'DATETIMEV2(0)', ice:'timestamp', note:'' },
-          { name:'updated_at', doris:'DATETIMEV2(0)', ice:'timestamp', note:'ON UPDATE' },
-          { name:'ss_sold_date_sk', doris:'INT', ice:'int', note:'' },
-          { name:'ss_item_sk', doris:'BIGINT', ice:'long', note:'' },
-          { name:'ss_customer_sk', doris:'INT', ice:'int', note:'' },
-          { name:'ss_net_paid', doris:'DECIMAL(7,2)', ice:'decimal(7,2)', note:'' },
-        ]
-      },
-    ];
-
-    var lhsState = {
-      selTable: null,   // LHS_SYNCED_TABLES entry
-    };
-
-    // modal state
-    var cimState = {
-      selectedCacheTable: null,
-      resolvedAppDb: null,
-      resolvedAppTbl: null,
-      eligibleEntry: null,  // LHS_ELIGIBLE_TABLES entry
-      colsValid: false,
-      icebergExists: false,
-      reuseDrop: null,  // 'reuse'|'drop'|null
-    };
-
-    // ============================================================
-    // LAKEHOUSE SYNC — rendering
-    // ============================================================
-    function initLhsync() {
-      // Populate the DB filter from synced tables
-      var dbs = {};
-      LHS_SYNCED_TABLES.forEach(function(t) { dbs[t.appDb] = 1; });
-      var sel = document.getElementById('lhs-db-filter');
-      sel.innerHTML = '<option value="all">All databases</option>';
-      Object.keys(dbs).sort().forEach(function(db) {
-        var o = document.createElement('option'); o.value = db; o.textContent = db; sel.appendChild(o);
-      });
-      renderLhsTables();
+    // Never hardcoded: loadLhsActiveCatalog() queries Doris and picks the first
+    // working iceberg-type catalog.
+    var lhsActiveCatalog = null;
+    
+    function loadLhsActiveCatalog() {
+      return dorisSQL('information_schema', 'SHOW CATALOGS').then(function(res) {
+        var nameCol = res.idx['CatalogName'] != null ? res.idx['CatalogName'] : 1;
+        var typeCol = res.idx['Type']        != null ? res.idx['Type']        : 2;
+        var errCol  = res.idx['ErrorMsg']    != null ? res.idx['ErrorMsg']
+                    : res.idx['Comment']     != null ? res.idx['Comment']     : 7;
+        var chosen = null;
+        res.rows.forEach(function(r) {
+          if (chosen) return;
+          var name = (r[nameCol] || '').toLowerCase();
+          var type = (r[typeCol] || '').toLowerCase();
+          var err  = (r[errCol]  || '').toLowerCase();
+          if (name === 'internal') return;
+          if (type !== 'iceberg')  return;
+          if (err.length > 0)      return;
+          chosen = r[nameCol];
+        });
+        if (chosen) lhsActiveCatalog = chosen;
+        return lhsActiveCatalog;
+      }).catch(function() { return lhsActiveCatalog; });
     }
-
+    
+    var lhsState = { tables: [], selTable: null };
+    
+    // ============================================================
+    // LAKEHOUSE SYNC — load tables from live Doris queries
+    // ============================================================
+    function loadLhsTables() {
+      loadLhsActiveCatalog().then(function() {
+        dorisSQL('cache_system',
+          "SELECT TABLE_NAME FROM information_schema.TABLES " +
+          "WHERE TABLE_SCHEMA='cache_system' AND TABLE_NAME NOT LIKE '%\\_log' " +
+          "AND TABLE_NAME NOT LIKE '%\\_deletes' " +
+          "AND TABLE_NAME NOT IN ('backup_schedule','datetime_load_tracker','table_query_stats'," +
+          "'cache_eviction_log','table_cache_metrics','catalog_sync_log','query_block_log','lhs_schedule')" +
+          " ORDER BY TABLE_NAME"
+        ).then(function(res) {
+          var names = res.rows.map(function(r) { return r[0]; });
+          if (!names.length) { lhsState.tables = []; renderLhsTables(); return; }
+    
+          var promises = names.map(function(tbl) {
+            return dorisSQL('cache_system',
+              "SELECT batch_id, database_name, table_name, batch_type, snap_id_from, snap_id_to," +
+              " row_count, status, started_at, finished_at, max_created_at, max_updated_at" +
+              " FROM cache_system.`" + tbl + "`" +
+              " ORDER BY batch_id DESC LIMIT 20"
+            ).then(function(r) { return { tbl: tbl, res: r }; })
+             .catch(function() { return { tbl: tbl, res: { rows: [], idx: {} } }; });
+          });
+    
+          var logTblNames = names.map(function(n) { return "'" + n.replace(/'/g,"''") + "_log'"; }).join(',');
+          var logCheck = dorisSQL('cache_system',
+            "SELECT REPLACE(TABLE_NAME, '_log', '') AS base_tbl " +
+            "FROM information_schema.TABLES " +
+            "WHERE TABLE_SCHEMA='cache_system' AND TABLE_NAME IN (" + logTblNames + ") AND TABLE_ROWS > 0"
+          ).catch(function() { return { rows: [], idx: {} }; });
+    
+          Promise.all([Promise.all(promises), logCheck]).then(function(both) {
+            var results = both[0], logRes = both[1];
+            var logTables = {};
+            logRes.rows.forEach(function(r) { logTables[r[0]] = 1; });
+    
+            var noDataTbls = results.filter(function(item) { return !item.res.rows.length; }).map(function(item) { return item.tbl; });
+            var appDbLookup = {};
+            var lookupDone;
+            if (noDataTbls.length) {
+              var inList = noDataTbls.map(function(n) { return "'" + n.replace(/'/g,"''") + "'"; }).join(',');
+              lookupDone = dorisSQL('information_schema',
+                "SELECT TABLE_NAME, TABLE_SCHEMA FROM information_schema.TABLES " +
+                "WHERE TABLE_NAME IN (" + inList + ") " +
+                "AND TABLE_SCHEMA NOT IN ('information_schema','mysql','performance_schema'," +
+                "'__internal_schema','cache_system') AND TABLE_CATALOG='internal'"
+              ).then(function(r) { r.rows.forEach(function(row) { appDbLookup[row[0]] = row[1]; }); })
+               .catch(function() {});
+            } else { lookupDone = Promise.resolve(); }
+    
+            lookupDone.then(function() {
+              var preliminary = results.map(function(item) {
+                var rows = item.res.rows, idx = item.res.idx;
+                if (!rows.length) {
+                  var resolvedDb = appDbLookup[item.tbl] || '\u2014';
+                  var cat0 = lhsActiveCatalog || 'iceberg';
+                  return {
+                    tbl: item.tbl, appDb: resolvedDb, appTbl: item.tbl,
+                    target: resolvedDb !== '\u2014' ? cat0 + '.' + resolvedDb + '_iceberg.' + item.tbl : '\u2014',
+                    lastSnapId: 0, lastBatch: '\u2014', lastSyncedTs: '\u2014',
+                    upserted: 0, deleted: 0, status: 'no batches',
+                    sourceSnapId: null, sourceCount: null, icebergCount: null,
+                    blocked: !!logTables[item.tbl], blockedMsg: '', batches: []
+                  };
+                }
+                var col = function(name) { return idx[name] != null ? idx[name] : -1; };
+                var latest = rows[0];
+                var appDb  = latest[col('database_name')] || '\u2014';
+                var appTbl = latest[col('table_name')]    || item.tbl;
+                var status = latest[col('status')]        || '\u2014';
+                var snapTo = latest[col('snap_id_to')];
+                var upserted = 0, deleted = 0;
+                rows.forEach(function(r) {
+                  var rc = parseInt(r[col('row_count')]) || 0;
+                  if ((r[col('batch_type')] || '') === 'DELETE') deleted += rc; else upserted += rc;
+                });
+                var batches = rows.map(function(r) {
+                  return {
+                    id: r[col('batch_id')], type: r[col('batch_type')]   || '\u2014',
+                    from: r[col('snap_id_from')] || 0,  to: r[col('snap_id_to')] || 0,
+                    rows: parseInt(r[col('row_count')]) || 0,
+                    maxCreated: r[col('max_created_at')] || '\u2014',
+                    maxUpdated: r[col('max_updated_at')] || '\u2014',
+                    status: r[col('status')] || '\u2014',
+                    started: r[col('started_at')] || '\u2014', finished: r[col('finished_at')] || '\u2014',
+                  };
+                });
+                var latestFinished = null;
+                for (var bi = 0; bi < batches.length; bi++) {
+                  if (batches[bi].finished && batches[bi].finished !== '\u2014') { latestFinished = batches[bi].finished; break; }
+                }
+                var ns   = appDb !== '\u2014' ? appDb + '_iceberg' : '\u2014';
+                var cat1 = lhsActiveCatalog || 'iceberg';
+                return {
+                  tbl: item.tbl, appDb: appDb, appTbl: appTbl,
+                  target: appDb !== '\u2014' ? cat1 + '.' + ns + '.' + appTbl : '\u2014',
+                  lastSnapId: snapTo || 0,
+                  lastBatch: batches[0].finished !== '\u2014' ? fmtAgo(batches[0].finished) : '\u2014',
+                  lastSyncedTs: latestFinished || '\u2014',
+                  upserted: upserted, deleted: deleted, status: status,
+                  sourceSnapId: null, sourceCount: null, icebergCount: null,
+                  blocked: !!logTables[item.tbl],
+                  blockedMsg: logTables[item.tbl] ? 'Error in cache_system.' + item.tbl + '_log — clear to resume' : '',
+                  batches: batches,
+                };
+              });
+    
+              // Populate Source DB filter
+              var srcDbs = {};
+              preliminary.forEach(function(t) { if (t.appDb !== '\u2014') srcDbs[t.appDb] = 1; });
+              var srcSel = document.getElementById('lhs-db-filter');
+              var srcCur = srcSel.value;
+              srcSel.innerHTML = '<option value="all">All source databases</option>';
+              Object.keys(srcDbs).sort().forEach(function(db) {
+                var o = document.createElement('option'); o.value = db; o.textContent = db;
+                if (db === srcCur) o.selected = true;
+                srcSel.appendChild(o);
+              });
+    
+              // Populate Iceberg DB filter
+              var iceDbs = {};
+              preliminary.forEach(function(t) {
+                if (t.target !== '\u2014') { var parts = t.target.split('.'); if (parts.length >= 2) iceDbs[parts[1]] = 1; }
+              });
+              var iceSel = document.getElementById('lhs-ice-filter');
+              if (iceSel) {
+                var iceCur = iceSel.value;
+                iceSel.innerHTML = '<option value="all">All Iceberg databases</option>';
+                Object.keys(iceDbs).sort().forEach(function(db) {
+                  var o = document.createElement('option'); o.value = db; o.textContent = db;
+                  if (db === iceCur) o.selected = true;
+                  iceSel.appendChild(o);
+                });
+              }
+    
+              lhsState.tables = preliminary;
+              renderLhsTables();
+              lhsRefreshSourceCounts();
+              lhsRefreshIcebergCounts();
+            });
+          });
+        }).catch(function(e) {
+          console.warn('loadLhsTables failed:', e);
+          lhsState.tables = [];
+          renderLhsTables();
+        });
+      });
+    }
+    
+    function lhsRefreshSourceCounts() {
+      if (!lhsState.tables.length) return;
+      lhsState.tables.forEach(function(t) {
+        if (!t.appDb || t.appDb === '\u2014') return;
+        (function(entry) {
+          dorisSQL(entry.appDb,
+            'SELECT COUNT(*) FROM `' + entry.appDb.replace(/`/g,'') + '`.`' + entry.tbl.replace(/`/g,'') + '`'
+          ).then(function(r) { entry.sourceCount = parseInt((r.rows[0] || [0])[0]) || 0; renderLhsTables(); })
+           .catch(function() {});
+        })(t);
+      });
+    }
+    
+    function lhsRefreshIcebergCounts() {
+      if (!lhsState.tables.length) return;
+      lhsState.tables.forEach(function(t) {
+        if (!t.target || t.target === '\u2014') return;
+        var parts = t.target.split('.');
+        var iceDb = parts[1] || '', iceTbl = parts[2] || t.tbl, iceCat = lhsActiveCatalog || parts[0];
+        if (!iceDb || !iceTbl || !iceCat) return;
+        (function(entry, cat, db, tbl) {
+          dorisSQL('information_schema',
+            'SELECT COUNT(*) FROM `' + cat.replace(/`/g,'') + '`.`' + db.replace(/`/g,'') + '`.`' + tbl.replace(/`/g,'') + '`'
+          ).then(function(r) { entry.icebergCount = parseInt((r.rows[0] || [0])[0]) || 0; renderLhsTables(); })
+           .catch(function() {});
+        })(t, iceCat, iceDb, iceTbl);
+      });
+    }
+    
+    var LHS_STALE_MS = 30 * 60 * 1000;
+    
+    function lhsStatusLabel(t) {
+      if (t.blocked) return { label: 'errored', color: '#B42318',
+        badge: ' <span style="padding:3px 10px;border-radius:999px;background:#FFF5F5;border:1px solid #F1C4BF;color:#B42318;font:700 12px Inter,sans-serif">Errored</span>' };
+      var s = t.status || '';
+      if (s === 'running' || s === 'delete_pending') {
+        var startedAt = t.batches && t.batches[0] ? t.batches[0].started : '\u2014';
+        var isStale = false;
+        if (startedAt && startedAt !== '\u2014') {
+          var d = new Date(startedAt.replace(' ', 'T'));
+          if (!isNaN(d.getTime())) isStale = (Date.now() - d.getTime()) > LHS_STALE_MS;
+        }
+        if (isStale) return { label: 'stale', color: '#D97706',
+          badge: ' <span style="padding:3px 10px;border-radius:999px;background:#FFFBEB;border:1px solid #F59E0B;color:#D97706;font:700 12px Inter,sans-serif">Stale</span>' };
+        return { label: 'syncing', color: '#1F4FD8', badge: '' };
+      }
+      if (s === 'completed upsert' || s === 'deleted') {
+        var srcCnt = (t.sourceCount  !== null && t.sourceCount  !== undefined) ? t.sourceCount  : null;
+        var iceCnt = (t.icebergCount !== null && t.icebergCount !== undefined) ? t.icebergCount : null;
+        if (srcCnt !== null && iceCnt !== null) {
+          if (srcCnt === iceCnt) return { label: 'synced', color: '#17663A', badge: '' };
+          return { label: 'behind', color: '#0891B2',
+            badge: ' <span style="padding:3px 10px;border-radius:999px;background:#ECFEFF;border:1px solid #67E8F9;color:#0891B2;font:700 12px Inter,sans-serif">Behind</span>' };
+        }
+        var synced_to  = parseInt(t.lastSnapId) || 0;
+        var source_max = (t.sourceSnapId !== null) ? parseInt(t.sourceSnapId) : null;
+        if (source_max !== null && source_max > synced_to) return { label: 'behind', color: '#0891B2',
+          badge: ' <span style="padding:3px 10px;border-radius:999px;background:#ECFEFF;border:1px solid #67E8F9;color:#0891B2;font:700 12px Inter,sans-serif">Behind</span>' };
+        return { label: 'synced', color: '#17663A', badge: '' };
+      }
+      if (s === 'failed') return { label: 'failed', color: '#B42318', badge: '' };
+      return { label: 'never synced', color: '#9AA3B0', badge: '' };
+    }
+    
+    
     function renderLhsTables() {
-      var filterDb = document.getElementById('lhs-db-filter').value;
-      var rows = LHS_SYNCED_TABLES.filter(function(t) {
-        return filterDb === 'all' || t.appDb === filterDb;
+      var filterDb  = document.getElementById('lhs-db-filter').value;
+      var iceEl     = document.getElementById('lhs-ice-filter');
+      var filterIce = iceEl ? iceEl.value : 'all';
+      var rows = lhsState.tables.filter(function(t) {
+        var srcOk = filterDb === 'all' || t.appDb === filterDb;
+        var iceDbName = t.target !== '\u2014' ? t.target.split('.')[1] : '\u2014';
+        return srcOk && (filterIce === 'all' || iceDbName === filterIce);
       });
       var tbody = document.getElementById('lhs-tables-body');
       if (!rows.length) {
-        tbody.innerHTML = '<tr><td colspan="7" class="empty">No tables found for this source.</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="7" class="empty">No Iceberg tables found for the selected filters.</td></tr>';
         return;
       }
       tbody.innerHTML = rows.map(function(t) {
-        var statusColor = t.blocked ? '#B42318'
-          : t.status === 'completed upsert' ? '#17663A'
-          : t.status === 'deleted'          ? '#17663A'
-          : t.status === 'running'          ? '#1F4FD8'
-          : '#D97706';
-        var blockedBadge = t.blocked
-          ? '<span style="margin-left:8px;padding:2px 8px;border-radius:999px;background:#FFF5F5;border:1px solid #F1C4BF;color:#B42318;font:700 11px Inter,sans-serif">Blocked</span>'
-          : '';
-        return '<tr>' +
+        var sl  = lhsStatusLabel(t);
+        var srcCnt = (t.sourceCount  !== null && t.sourceCount  !== undefined) ? Number(t.sourceCount).toLocaleString()  : '<span style="color:#9AA3B0">\u2014</span>';
+        var iceCnt = (t.icebergCount !== null && t.icebergCount !== undefined) ? Number(t.icebergCount).toLocaleString() : '<span style="color:#9AA3B0">\u2014</span>';
+        var iceNs  = t.target !== '\u2014' ? t.target : '<span style="color:#9AA3B0">\u2014</span>';
+        return '<tr data-tbl="' + t.tbl + '" style="cursor:pointer" onclick="openLhsDetail(\'' + t.tbl + '\')">' +
           '<td class="td" style="font-weight:600">' + t.tbl + '</td>' +
-          '<td class="td">' + t.appDb + '</td>' +
-          '<td class="td">Iceberg</td>' +
-          '<td class="td">' + t.lastBatch + '</td>' +
-          '<td class="td" style="color:#9AA3B0">—</td>' +
-          '<td class="td"><span style="color:' + statusColor + ';font-weight:600">' + t.status + '</span>' + blockedBadge + '</td>' +
-          '<td class="td" style="text-align:right"><button class="btn" onclick="openLhsDetail(\'' + t.tbl + '\')">Details</button></td>' +
+          '<td class="td">' + (t.appDb !== '\u2014' ? t.appDb : '<span style="color:#9AA3B0">\u2014</span>') + '</td>' +
+          '<td class="td" style="font:400 13px ui-monospace,monospace;color:#1F4FD8">' + iceNs + '</td>' +
+          '<td class="td" style="color:#4F5866;white-space:nowrap">' + (t.lastSyncedTs || '\u2014') + '</td>' +
+          '<td class="td" style="text-align:right;padding-right:16px;font-variant-numeric:tabular-nums">' + srcCnt + '</td>' +
+          '<td class="td" style="text-align:right;padding-right:16px;font-variant-numeric:tabular-nums">' + iceCnt + '</td>' +
+          '<td class="td"><span style="font-weight:600;color:' + sl.color + '">' + sl.label + '</span>' + sl.badge + '</td>' +
           '</tr>';
       }).join('');
     }
-
+    
     function openLhsDetail(tblName) {
-      var t = LHS_SYNCED_TABLES.find(function(x) { return x.tbl === tblName; });
+      var t = lhsState.tables.find(function(x) { return x.tbl === tblName; });
       if (!t) return;
       lhsState.selTable = t;
-
-      document.getElementById('lhd-title').textContent = t.appDb + '.' + t.appTbl + ' → ' + t.target;
-      document.getElementById('lhd-target').textContent = 'Target: ' + t.target;
-      document.getElementById('lhd-snapid').textContent = t.lastSnapId.toLocaleString();
+    
+      document.getElementById('lhd-title').textContent   = t.appDb + '.' + t.appTbl + '  \u2192  ' + t.target;
+      document.getElementById('lhd-target').textContent  = 'Source: ' + t.appDb + '.' + t.appTbl + '  \u00b7  Target: ' + t.target;
+      document.getElementById('lhd-snapid').textContent   = t.lastSnapId.toLocaleString();
       document.getElementById('lhd-lastbatch').textContent = t.lastBatch;
-      document.getElementById('lhd-upserted').textContent = t.upserted.toLocaleString();
-      document.getElementById('lhd-deleted').textContent = t.deleted.toLocaleString();
-
-      var statusColor = t.blocked ? '#B42318'
-        : t.status === 'completed upsert' ? '#17663A'
-        : t.status === 'running' ? '#1F4FD8' : '#D97706';
-      document.getElementById('lhd-status').style.color = statusColor;
-      document.getElementById('lhd-status').textContent = t.blocked ? 'Blocked' : t.status;
-
-      // Blocked banner
+      document.getElementById('lhd-upserted').textContent  = t.upserted.toLocaleString();
+      document.getElementById('lhd-deleted').textContent   = t.deleted.toLocaleString();
+    
+      var sl2 = lhsStatusLabel(t);
+      document.getElementById('lhd-status').style.color = sl2.color;
+      document.getElementById('lhd-status').textContent  = sl2.label;
+    
       var banner = document.getElementById('lhd-blocked-banner');
-      if (t.blocked) {
-        banner.style.display = 'flex';
-        document.getElementById('lhd-blocked-msg').textContent = t.blockedMsg;
-      } else {
-        banner.style.display = 'none';
-      }
+      if (t.blocked) { banner.style.display = 'flex'; document.getElementById('lhd-blocked-msg').textContent = t.blockedMsg; }
+      else { banner.style.display = 'none'; }
       document.getElementById('lhd-clear-msg').textContent = '';
-
-      // Batch history
-      var batchBody = document.getElementById('lhd-batches-body');
-      if (!t.batches || !t.batches.length) {
-        batchBody.innerHTML = '<tr><td colspan="9" class="empty">No batches yet.</td></tr>';
+    
+      var bBody = document.getElementById('lhd-batches-body');
+      if (!t.batches.length) {
+        bBody.innerHTML = '<tr><td colspan="9" class="empty">No batches yet.</td></tr>';
       } else {
-        batchBody.innerHTML = t.batches.map(function(b) {
-          var sc = b.status === 'completed upsert' ? '#17663A'
-                 : b.status === 'deleted'           ? '#17663A'
-                 : b.status === 'running'            ? '#1F4FD8'
-                 : b.status === 'failed'             ? '#B42318' : '#D97706';
+        bBody.innerHTML = t.batches.map(function(b) {
+          var bs = b.status === 'completed upsert' ? '#17663A' : b.status === 'deleted' ? '#17663A'
+                 : b.status === 'running' ? '#1F4FD8' : b.status === 'failed' ? '#B42318'
+                 : b.status === 'delete_pending' ? '#D97706' : '#9AA3B0';
           return '<tr>' +
             '<td class="td">#' + b.id + '</td>' +
             '<td class="td"><span style="padding:2px 8px;border-radius:6px;font:600 12px Inter,sans-serif;background:#E8EEFC;color:#1F3FB8">' + b.type + '</span></td>' +
-            '<td class="td" style="font:400 13px ui-monospace,monospace">' + b.from.toLocaleString() + ' → ' + b.to.toLocaleString() + '</td>' +
-            '<td class="td">' + b.rows.toLocaleString() + '</td>' +
-            '<td class="td" style="color:#4F5866">' + (b.maxCreated||'—') + '</td>' +
-            '<td class="td" style="color:#4F5866">' + (b.maxUpdated||'—') + '</td>' +
-            '<td class="td" style="color:' + sc + ';font-weight:600">' + b.status + '</td>' +
-            '<td class="td" style="color:#9AA3B0">' + (b.started||'—') + '</td>' +
-            '<td class="td" style="color:#9AA3B0">' + (b.finished||'—') + '</td>' +
+            '<td class="td" style="font:400 13px ui-monospace,monospace">' + Number(b.from).toLocaleString() + ' \u2192 ' + Number(b.to).toLocaleString() + '</td>' +
+            '<td class="td">' + Number(b.rows).toLocaleString() + '</td>' +
+            '<td class="td" style="color:#4F5866">' + b.maxCreated + '</td>' +
+            '<td class="td" style="color:#4F5866">' + b.maxUpdated + '</td>' +
+            '<td class="td" style="font-weight:600;color:' + bs + '">' + b.status + '</td>' +
+            '<td class="td" style="color:#9AA3B0;font-size:12px">' + b.started + '</td>' +
+            '<td class="td" style="color:#9AA3B0;font-size:12px">' + b.finished + '</td>' +
             '</tr>';
         }).join('');
       }
-
-      var panel = document.getElementById('lhs-detail-panel');
-      panel.style.display = 'flex';
-      panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      document.getElementById('lhs-detail-panel').style.display = 'flex';
+      document.getElementById('lhs-detail-panel').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }
-
+    
     function closeLhsDetail() {
       document.getElementById('lhs-detail-panel').style.display = 'none';
       lhsState.selTable = null;
     }
-
+    
     function clearSyncError() {
-      if (!lhsState.selTable) return;
-      // In production: TRUNCATE TABLE cache_system.<tbl>_log
-      lhsState.selTable.blocked = false;
-      lhsState.selTable.blockedMsg = '';
-      lhsState.selTable.status = 'completed upsert';
-      document.getElementById('lhd-clear-msg').textContent = 'Log cleared. Sync will resume on next run.';
-      document.getElementById('lhd-clear-msg').style.color = '#17663A';
-      document.getElementById('lhd-blocked-banner').style.display = 'none';
-      document.getElementById('lhd-status').textContent = 'completed upsert';
-      document.getElementById('lhd-status').style.color = '#17663A';
-      renderLhsTables();
+      var t = lhsState.selTable;
+      if (!t) return;
+      var msgEl = document.getElementById('lhd-clear-msg');
+      msgEl.style.color = '#4F5866'; msgEl.textContent = 'Clearing\u2026';
+      dorisSQL('cache_system', 'TRUNCATE TABLE cache_system.`' + t.tbl.replace(/`/g,'') + '_log`')
+        .then(function() {
+          msgEl.textContent = 'Log cleared. Sync will resume on next run.'; msgEl.style.color = '#17663A';
+          document.getElementById('lhd-blocked-banner').style.display = 'none';
+          t.blocked = false; t.blockedMsg = ''; t.status = 'completed upsert';
+          document.getElementById('lhd-status').textContent = 'completed upsert';
+          document.getElementById('lhd-status').style.color = '#17663A';
+          renderLhsTables();
+        })
+        .catch(function(e) { msgEl.textContent = 'Could not clear log: ' + e.message; msgEl.style.color = '#B42318'; });
     }
-
-    // ============================================================
-    // CREATE ICEBERG TABLE — modal
-    // ============================================================
-    function openCreateIceberg() {
-      // Reset state
-      cimState = { selectedCacheTable:null, resolvedAppDb:null, resolvedAppTbl:null, eligibleEntry:null, colsValid:false, icebergExists:false, reuseDrop:null };
-
-      // Determine which tables are already synced
-      var alreadySynced = {};
-      LHS_SYNCED_TABLES.forEach(function(t) { alreadySynced[t.tbl] = 1; });
-
-      var eligible = LHS_ELIGIBLE_TABLES.filter(function(e) { return !alreadySynced[e.cacheTable]; });
-
-      var sel = document.getElementById('cim-table-sel');
-      sel.innerHTML = '<option value="">— select a table —</option>';
-      if (!eligible.length) {
-        sel.innerHTML = '<option value="" disabled>All eligible tables are already synced</option>';
-      } else {
-        eligible.forEach(function(e) {
-          var o = document.createElement('option');
-          o.value = e.cacheTable;
-          o.textContent = 'cache_system.' + e.cacheTable + '  →  ' + e.appDb + '.' + e.appTbl;
-          sel.appendChild(o);
-        });
-      }
-
-      document.getElementById('cim-table-hint').textContent = '';
-      document.getElementById('cim-db-picker').style.display = 'none';
-      document.getElementById('cim-preview').style.display = 'none';
-      document.getElementById('cim-progress').style.display = 'none';
-      document.getElementById('cim-step1').style.display = 'flex';
-      document.getElementById('cim-create-msg').textContent = '';
-
-      document.getElementById('modal-backdrop').style.display = 'block';
-    }
-
-    function closeCreateIceberg() {
-      document.getElementById('modal-backdrop').style.display = 'none';
-    }
-
-    function onCimTableChange() {
-      var val = document.getElementById('cim-table-sel').value;
-      document.getElementById('cim-preview').style.display = 'none';
-      document.getElementById('cim-db-picker').style.display = 'none';
-      document.getElementById('cim-table-hint').textContent = '';
-      cimState.reuseDrop = null;
-
-      if (!val) return;
-
-      // Find the eligible entry
-      var entry = LHS_ELIGIBLE_TABLES.find(function(e) { return e.cacheTable === val; });
-      if (!entry) {
-        document.getElementById('cim-table-hint').textContent = 'Table not found in eligibility list.';
-        return;
-      }
-
-      // Simulate: check if more than one app db has this table name
-      // For the demo, each entry has exactly one appDb — single match.
-      cimState.selectedCacheTable = val;
-      cimState.eligibleEntry = entry;
-      cimState.resolvedAppDb  = entry.appDb;
-      cimState.resolvedAppTbl = entry.appTbl;
-
-      document.getElementById('cim-table-hint').textContent = 'Resolved: ' + entry.appDb + '.' + entry.appTbl;
-      renderCimPreview();
-    }
-
-    function onCimDbPick() {
-      var db = document.getElementById('cim-db-sel').value;
-      if (!db || !cimState.eligibleEntry) return;
-      cimState.resolvedAppDb = db;
-      renderCimPreview();
-    }
-
-    function renderCimPreview() {
-      var entry = cimState.eligibleEntry;
-      if (!entry) return;
-
-      var appDb  = cimState.resolvedAppDb;
-      var appTbl = cimState.resolvedAppTbl;
-      var nsName = appDb + '_iceberg';
-      var target = 'polaris.' + nsName + '.' + appTbl;
-
-      document.getElementById('cim-src-label').textContent = appDb + '.' + appTbl;
-      document.getElementById('cim-tgt-label').textContent = target;
-      document.getElementById('cim-pk-label').textContent  = entry.pk.join(', ');
-
-      // Required column checks
-      var reqCols = ['snap_id', 'created_at', 'updated_at'];
-      var presentCols = entry.cols.map(function(c) { return c.name.toLowerCase(); });
-      var allPresent = true;
-      var checksHtml = reqCols.map(function(col) {
-        var ok = presentCols.indexOf(col) >= 0;
-        if (!ok) allPresent = false;
-        return '<span style="display:inline-flex;align-items:center;gap:5px;padding:4px 10px;border-radius:6px;font:600 13px Inter,sans-serif;background:' +
-          (ok ? '#ECFDF5' : '#FFF5F5') + ';border:1px solid ' + (ok ? '#A7F3D0' : '#F1C4BF') + ';color:' + (ok ? '#065F46' : '#B42318') + '">' +
-          '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">' +
-          (ok ? '<polyline points="20 6 9 17 4 12"/>' : '<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>') +
-          '</svg>' + col + '</span>';
-      }).join('');
-      document.getElementById('cim-col-checks').innerHTML = checksHtml;
-      cimState.colsValid = allPresent;
-
-      // Type mapping table
-      var DORIS_TO_ICE = {
-        'BOOLEAN':'boolean', 'TINYINT':'int', 'SMALLINT':'int', 'INT':'int',
-        'BIGINT':'long', 'LARGEINT':'decimal(38,0)', 'FLOAT':'float', 'DOUBLE':'double',
-        'DATE':'date', 'DATETIMEV2':'timestamp', 'DATETIME':'timestamp',
-        'CHAR':'string', 'VARCHAR':'string', 'STRING':'string',
-        'JSON':'string', 'VARIANT':'string', 'IPV4':'string', 'IPV6':'string',
-      };
-      var UNSUPPORTED = ['HLL','BITMAP','QUANTILE_STATE','AGG_STATE'];
-      var mapRows = entry.cols.map(function(c) {
-        var baseType = c.doris.replace(/\(.*$/, '').toUpperCase();
-        var iceType = c.ice || DORIS_TO_ICE[baseType] || '—';
-        var unsup = UNSUPPORTED.indexOf(baseType) >= 0;
-        var noteHtml = unsup
-          ? '<span style="color:#B42318;font-weight:600">Not supported — column will block creation</span>'
-          : (c.note ? '<span style="color:#4F5866">' + c.note + '</span>' : '—');
-        return '<tr>' +
-          '<td class="td" style="font-weight:600">' + c.name + '</td>' +
-          '<td class="td" style="font:400 13px ui-monospace,monospace">' + c.doris + '</td>' +
-          '<td class="td" style="font:400 13px ui-monospace,monospace;color:#1F4FD8">' + iceType + '</td>' +
-          '<td class="td">' + noteHtml + '</td></tr>';
-      }).join('');
-      document.getElementById('cim-col-map-body').innerHTML = mapRows ||
-        '<tr><td colspan="4" class="empty">No columns.</td></tr>';
-
-      // Validation error
-      var errEl = document.getElementById('cim-validation-err');
-      if (!allPresent) {
-        errEl.style.display = 'block';
-        errEl.textContent = 'Required columns snap_id, created_at and updated_at must all be present. Table cannot be created until they are added.';
-      } else {
-        errEl.style.display = 'none';
-      }
-
-      // Iceberg exists check (simulated: false for demo)
-      cimState.icebergExists = false;
-      document.getElementById('cim-exists-warn').style.display = 'none';
-
-      // Enable/disable create button
-      var btn = document.getElementById('cim-create-btn');
-      var canCreate = allPresent && (!cimState.icebergExists || cimState.reuseDrop !== null);
-      btn.disabled = !canCreate;
-      btn.style.opacity = canCreate ? '1' : '.5';
-
-      document.getElementById('cim-preview').style.display = 'flex';
-    }
-
-    function cimChooseReuse() {
-      cimState.reuseDrop = 'reuse';
-      document.getElementById('cim-exists-warn').style.display = 'none';
-      var btn = document.getElementById('cim-create-btn');
-      btn.disabled = !cimState.colsValid;
-      btn.style.opacity = cimState.colsValid ? '1' : '.5';
-    }
-    function cimChooseDrop() {
-      cimState.reuseDrop = 'drop';
-      document.getElementById('cim-exists-warn').style.display = 'none';
-      var btn = document.getElementById('cim-create-btn');
-      btn.disabled = !cimState.colsValid;
-      btn.style.opacity = cimState.colsValid ? '1' : '.5';
-    }
-
-    function doCreateIceberg() {
-      if (!cimState.colsValid || !cimState.eligibleEntry) return;
-      var entry  = cimState.eligibleEntry;
-      var appDb  = cimState.resolvedAppDb;
-      var appTbl = cimState.resolvedAppTbl;
-      var target = 'polaris.' + appDb + '_iceberg.' + appTbl;
-
-      // Show progress panel
-      document.getElementById('cim-step1').style.display = 'none';
-      document.getElementById('cim-preview').style.display = 'none';
-      document.getElementById('cim-progress').style.display = 'flex';
-
-      var steps = [
-        { label: 'Resolve source table (' + appDb + '.' + appTbl + ')',         ok: true,  delay: 300  },
-        { label: 'Check eligibility (stardata.table_type=iceberg)',              ok: true,  delay: 500  },
-        { label: 'Validate columns (snap_id, created_at, updated_at, MOW)',      ok: true,  delay: 700  },
-        { label: 'Create namespace polaris.' + appDb + '_iceberg',               ok: true,  delay: 1200 },
-        { label: 'Build Iceberg schema (type mapping)',                          ok: true,  delay: 1600 },
-        { label: 'CREATE TABLE ' + target + ' (format v2, identifier fields)',   ok: true,  delay: 2200 },
-        { label: 'Initialise cache_system.' + appTbl + ' control table',         ok: true,  delay: 2800 },
-        { label: 'Start INITIAL batch (snap_id 0 → ' + entry.cols[0].name + ')', ok: true,  delay: 3600 },
-      ];
-
-      var list = document.getElementById('cim-steps-list');
-      list.innerHTML = steps.map(function(s, i) {
-        return '<div id="cim-step-' + i + '" style="display:flex;align-items:center;gap:10px;font:400 14px Inter,sans-serif;color:#9AA3B0">' +
-          '<span id="cim-step-icon-' + i + '" style="flex-shrink:0;width:20px;height:20px;border-radius:50%;background:#EEF1F5;display:inline-flex;align-items:center;justify-content:center"></span>' +
-          '<span>' + s.label + '</span></div>';
-      }).join('');
-
-      function runStep(i) {
-        if (i >= steps.length) {
-          // All done — add to synced list
-          var newEntry = {
-            tbl: appTbl, appDb: appDb, appTbl: appTbl,
-            target: target,
-            lastSnapId: 0, lastBatch: 'Just started', upserted: 0, deleted: 0,
-            status: 'running', blocked: false, blockedMsg: '',
-            batches: [{ id:1, type:'INITIAL', from:0, to:0, rows:0, maxCreated:'—', maxUpdated:'—', status:'running', started: new Date().toISOString().replace('T',' ').slice(0,19), finished:'—' }]
-          };
-          LHS_SYNCED_TABLES.unshift(newEntry);
-          document.getElementById('cim-done-btn').style.display = 'inline-flex';
-          document.getElementById('cim-create-msg').textContent = '✓ Iceberg table created and initial sync started.';
-          document.getElementById('cim-create-msg').style.color = '#17663A';
-          return;
-        }
-        var s = steps[i];
-        var iconEl = document.getElementById('cim-step-icon-' + i);
-        var rowEl  = document.getElementById('cim-step-' + i);
-        // Show spinner
-        iconEl.style.background = '#E8EEFC';
-        iconEl.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#1F4FD8" stroke-width="3" stroke-linecap="round"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/></svg>';
-        rowEl.style.color = '#14171C';
-        setTimeout(function() {
-          iconEl.style.background = s.ok ? '#ECFDF5' : '#FFF5F5';
-          iconEl.innerHTML = s.ok
-            ? '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#065F46" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>'
-            : '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#B42318" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
-          rowEl.style.color = s.ok ? '#14171C' : '#B42318';
-          if (!s.ok) {
-            document.getElementById('cim-done-btn').style.display = 'inline-flex';
-            return;
-          }
-          runStep(i + 1);
-        }, i === 0 ? steps[0].delay : steps[i].delay - steps[i-1].delay);
-      }
-      runStep(0);
-    }
-
+    
     // ============================================================
     // BOOT
     // ============================================================
@@ -2301,12 +2100,20 @@ data:
       etlLoadStats();
       setInterval(function() { loadWarehouseKpis(); loadBackupHistory(); }, 30000);
       setInterval(etlLoadStats, 60000);
+      // Auto-refresh lhsync counts when the tab is visible
+      setInterval(function() {
+        if (document.getElementById('sub-lhsync').style.display !== 'none') {
+          lhsRefreshSourceCounts();
+        }
+      }, 30000);
+      setInterval(function() {
+        if (document.getElementById('sub-lhsync').style.display !== 'none') {
+          lhsRefreshIcebergCounts();
+        }
+      }, 3600000);
     })();
     </script>
-
+    
     </body>
     </html>
-kind: ConfigMap
-metadata:
-  creationTimestamp: null
-  name: console-index-html
+    
