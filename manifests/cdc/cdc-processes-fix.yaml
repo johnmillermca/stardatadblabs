@@ -89,6 +89,9 @@ data:
         # Takes precedence over pk_column for the tables it names.
         pk_columns:           Optional[dict[str, str]] = None
         timestamp_column:     Optional[str] = None
+        # Per-table timestamp column: {collection_name: column}. "" = clear. Wins over timestamp_column.
+        timestamp_columns:    Optional[dict[str, str]] = None
+
         tm_replicas:          Optional[int] = None
         tm_slots:             Optional[int] = None
 
@@ -787,6 +790,17 @@ data:
                 checks_run.append({"ok": False, "warn": True,
                                    "text": f"Prerequisite check skipped: {e}"})
 
+        # ── Validate user-chosen chunk / timestamp columns against the real source ──
+        # None = not sent (keep stored value); "" = Auto / unset (clear); else must be a
+        # real column (timestamp must also be a date/time type) → 422 otherwise.
+        resolved_pk = resolved_ts = None
+        if body.pk_column is not None:
+            resolved_pk = await _resolve_pk_column(
+                conn, p.source_type, body.source_database, body.collection_name, body.pk_column)
+        if body.timestamp_column is not None:
+            resolved_ts = await _resolve_ts_column(
+                conn, p.source_type, body.source_database, body.collection_name, body.timestamp_column)
+
         # ── Handle re-add of a paused record ─────────────────────────────────────
         action = "started" if start_configured else "unpaused"
 
@@ -794,9 +808,9 @@ data:
             # existing is paused (re-add) or 'configured' (start_configured)
             existing.paused = False
             existing.status = "configured"   # promoted to 'running' only on Start (resume_only) below
-            if body.pk_column:            existing.pk_column             = body.pk_column
+            if body.pk_column is not None:        existing.pk_column         = resolved_pk
             if body.snapshot_chunk_size:  existing.snapshot_chunk_size  = body.snapshot_chunk_size
-            if body.timestamp_column:     existing.timestamp_column      = body.timestamp_column
+            if body.timestamp_column is not None: existing.timestamp_column  = resolved_ts
             if body.snapshot_parallelism: existing.snapshot_parallelism  = body.snapshot_parallelism
             tbl = existing
         else:
@@ -809,7 +823,7 @@ data:
                 )
             action = "added"
             # Determine effective PK column (detected or user-supplied)
-            pk_col = body.pk_column or body.unique_column or None
+            pk_col = resolved_pk or body.unique_column or None
             tbl = PipelineTable(
                 pipeline_id=source_id,
                 source_database=body.source_database,
@@ -823,7 +837,7 @@ data:
                 pk_column=pk_col,
                 snapshot_chunk_size=body.snapshot_chunk_size,
                 snapshot_parallelism=body.snapshot_parallelism,
-                timestamp_column=body.timestamp_column,
+                timestamp_column=resolved_ts,
             )
             session.add(tbl)
             # Ensure Doris target table exists for brand-new additions
@@ -1217,14 +1231,17 @@ data:
         tm_slots:             Optional[int] = None
 
 
-    async def _resolve_pk_column(conn, source_type: str, source_database: str,
-                                 collection_name: str, requested: str) -> Optional[str]:
-        """Validate a user-chosen chunk/PK column against the real source table.
+    async def _resolve_source_column(conn, source_type: str, source_database: str,
+                                     collection_name: str, requested: str,
+                                     field: str = "pk_column",
+                                     temporal_only: bool = False) -> Optional[str]:
+        """Validate a user-chosen column against the real source table.
 
         Returns the column name exactly as the source spells it (Oracle is upper-case,
-        PostgreSQL lower-case), or None when ``requested`` is blank (= auto-detect).
-        Raises HTTP 422 when the column does not exist on the source table, so a bad
-        value can never reach the Flink job.
+        PostgreSQL lower-case), or None when ``requested`` is blank (= auto / unset).
+        Raises HTTP 422 when the column does not exist on the source table (or, with
+        ``temporal_only``, is not a date/time column), so a bad value can never be
+        stored or reach the Flink job.
         """
         requested = (requested or "").strip()
         if not requested:
@@ -1236,14 +1253,34 @@ data:
             cols = await get_source_check(conn).sample_collection(db, collection_name)
         except Exception as e:
             raise HTTPException(502, f"Could not read columns of {source_database}.{collection_name} "
-                                     f"to validate pk_column '{requested}': {e}")
+                                     f"to validate {field} '{requested}': {e}")
         names = [c.get("field_name") or c.get("name") or "" for c in cols]
-        for n in names:
+        for c in cols:
+            n = c.get("field_name") or c.get("name") or ""
             if n.lower() == requested.lower():
+                if temporal_only:
+                    typ = str(c.get("bson_types") or c.get("type") or "").lower()
+                    if "date" not in typ and "time" not in typ:
+                        raise HTTPException(422,
+                            f"{field} '{n}' of {source_database}.{collection_name} is type "
+                            f"'{typ}', not a date/timestamp column.")
                 return n
         raise HTTPException(422,
-            f"pk_column '{requested}' is not a column of {source_database}.{collection_name}. "
+            f"{field} '{requested}' is not a column of {source_database}.{collection_name}. "
             f"Available: {', '.join(names)}")
+
+
+    async def _resolve_pk_column(conn, source_type: str, source_database: str,
+                                 collection_name: str, requested: str) -> Optional[str]:
+        return await _resolve_source_column(conn, source_type, source_database,
+                                            collection_name, requested, "pk_column")
+
+
+    async def _resolve_ts_column(conn, source_type: str, source_database: str,
+                                 collection_name: str, requested: str) -> Optional[str]:
+        return await _resolve_source_column(conn, source_type, source_database,
+                                            collection_name, requested, "timestamp_column",
+                                            temporal_only=True)
 
 
     @router.post("/{source_id}/tables/refresh")
@@ -1310,8 +1347,10 @@ data:
             tbl.snapshot_chunk_size = body.snapshot_chunk_size
         if body.snapshot_parallelism:
             tbl.snapshot_parallelism = body.snapshot_parallelism
-        if body.timestamp_column:
-            tbl.timestamp_column = body.timestamp_column
+        if body.timestamp_column is not None:   # "" = clear
+            tbl.timestamp_column = await _resolve_ts_column(
+                conn, p.source_type, body.source_database, body.collection_name,
+                body.timestamp_column)
         if body.tm_replicas:
             tbl.tm_replicas = body.tm_replicas
         if body.tm_slots:
@@ -1841,7 +1880,17 @@ data:
                     continue
             if body.snapshot_chunk_size:  tbl.snapshot_chunk_size  = body.snapshot_chunk_size
             if body.snapshot_parallelism: tbl.snapshot_parallelism = body.snapshot_parallelism
-            if body.timestamp_column:     tbl.timestamp_column     = body.timestamp_column
+            wanted_ts = (body.timestamp_columns or {}).get(tbl_name, body.timestamp_column)
+            if wanted_ts is not None:
+                try:
+                    tbl.timestamp_column = await _resolve_ts_column(
+                        conn, p.source_type, body.source_database, tbl_name, wanted_ts)
+                except HTTPException as he:
+                    table_results.append({"table": tbl_name, "ok": False, "error": he.detail})
+                    await _write_log(session, source_id, "capture", "WARN",
+                        f"[BULK REFRESH] {body.source_database}.{tbl_name} skipped: {he.detail}")
+                    await session.commit()
+                    continue
             if body.tm_replicas:          tbl.tm_replicas          = body.tm_replicas
             if body.tm_slots:             tbl.tm_slots             = body.tm_slots
             tbl.status = "snapshotting"

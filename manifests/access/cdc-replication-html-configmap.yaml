@@ -712,25 +712,24 @@ data:
     14px;font-size:12.5px;margin-bottom:10px\">\n        <b>Snapshot batching</b>
     — the table is split into chunks and each chunk is processed independently. Two
     strategies are supported; you can combine them.\n      </div>\n      <div class=\"f\">\n
-    \       <label>PK column name <span class=\"sub\">(for PK-based chunking)</span></label>\n
-    \       <input class=\"inp\" id=\"tbl-start-pk-col\" placeholder=\"e.g. ID, order_id,
-    customer_id\">\n        <div class=\"fh\">The connector will split the PK range
-    into equal sub-ranges of <i>chunk size</i> rows and process each in parallel.
-    Leave blank to let the connector auto-detect the PK.</div>\n      </div>\n      <div
-    class=\"f\">\n        <label>Chunk size (rows per batch)</label>\n        <input
-    class=\"inp\" id=\"tbl-start-chunk\" type=\"number\" value=\"50000\" min=\"100\"
-    max=\"2000000\">\n        <div class=\"fh\">Each chunk becomes one independent
-    Flink task. Smaller = more parallelism &amp; less memory per task; larger = fewer
-    round-trips. Default 50 000 is a good starting point.</div>\n      </div>\n      <div
-    class=\"f\">\n        <label>Timestamp column <span class=\"sub\">(for time-range
-    batching, optional)</span></label>\n        <input class=\"inp\" id=\"tbl-start-ts-col\"
-    placeholder=\"e.g. CREATED_AT, updated_at, event_time\">\n        <div class=\"fh\">When
-    set the snapshot is also chunked by time ranges on this column in addition to
-    PK ranges. Useful for very large historical tables where rows are mostly append-only.</div>\n
-    \     </div>\n      <div class=\"f\">\n        <label>Parallelism (snapshot threads)</label>\n
-    \       <input class=\"inp\" id=\"tbl-start-parallel\" type=\"number\" value=\"2\"
-    min=\"1\" max=\"32\">\n        <div class=\"fh\">How many chunk tasks run simultaneously.
-    Keep ≤ available TM slots.</div>\n      </div>\n    </div>\n\n    <div id=\"tbl-start-status\"
+    \       <label>PK / Unique column for chunking <span class=\"sub\">(auto-detected
+    if \"Auto\")</span></label>\n        <div id=\"tbl-start-pk-wrap\"></div>\n        <div
+    class=\"fh\" id=\"tbl-start-pk-hint\">Columns are read live from the source table.
+    The connector splits the key range into sub-ranges of <i>chunk size</i> rows and
+    processes each in parallel. \"Auto\" uses the detected primary key.</div>\n      </div>\n
+    \     <div class=\"f\">\n        <label>Chunk size (rows per batch)</label>\n
+    \       <input class=\"inp\" id=\"tbl-start-chunk\" type=\"number\" value=\"50000\"
+    min=\"100\" max=\"2000000\">\n        <div class=\"fh\">Each chunk becomes one
+    independent Flink task. Smaller = more parallelism &amp; less memory per task;
+    larger = fewer round-trips. Default 50 000 is a good starting point.</div>\n      </div>\n
+    \     <div class=\"f\">\n        <label>Timestamp column <span class=\"sub\">(optional)</span></label>\n
+    \       <div id=\"tbl-start-ts-wrap\"></div>\n        <div class=\"fh\" id=\"tbl-start-ts-hint\">Only
+    date / timestamp columns of the source table are listed (read live). Saved with
+    the table's snapshot settings.</div>\n      </div>\n      <div class=\"f\">\n
+    \       <label>Parallelism (snapshot threads)</label>\n        <input class=\"inp\"
+    id=\"tbl-start-parallel\" type=\"number\" value=\"2\" min=\"1\" max=\"32\">\n
+    \       <div class=\"fh\">How many chunk tasks run simultaneously. Keep ≤ available
+    TM slots.</div>\n      </div>\n    </div>\n\n    <div id=\"tbl-start-status\"
     style=\"margin-top:8px;font-size:12.5px\"></div>\n    <div class=\"modal-foot\">\n
     \     <button class=\"btn\" onclick=\"closeModal('tbl-start-modal')\">Cancel</button>\n
     \     <button class=\"btn p\" id=\"tbl-start-btn\" onclick=\"execTableStart()\">Start</button>\n
@@ -908,12 +907,11 @@ data:
     -->\n    <details style=\"margin-bottom:12px;border:1px solid var(--line);border-radius:8px;padding:0\">\n
     \     <summary style=\"cursor:pointer;font-size:13px;padding:9px 14px;color:var(--mute)\">▶
     Advanced: timestamp column</summary>\n      <div style=\"padding:10px 14px\">\n
-    \       <div class=\"f\">\n          <label>Timestamp column</label>\n          <input
-    class=\"inp\" id=\"dr-ts-col\" type=\"text\" placeholder=\"e.g. CREATED_AT, updated_at\">\n
-    \         <div class=\"fh\">Optional. When set the snapshot is also chunked by
-    time ranges in addition to PK ranges — useful for large historical tables where
-    rows are mostly append-only.</div>\n        </div>\n      </div>\n    </details>\n\n
-    \   <div id=\"dr-status\" style=\"font-size:12.5px;margin-bottom:8px\"></div>\n
+    \       <div class=\"f\">\n          <label>Timestamp column</label>\n          <div
+    id=\"dr-ts-wrap\"></div>\n          <div class=\"fh\" id=\"dr-ts-hint\">Optional.
+    Only date / timestamp columns of the source table are listed (read live). The
+    choice is saved with the table's snapshot settings.</div>\n        </div>\n      </div>\n
+    \   </details>\n\n    <div id=\"dr-status\" style=\"font-size:12.5px;margin-bottom:8px\"></div>\n
     \   <div class=\"modal-foot\">\n      <button class=\"btn\" onclick=\"closeModal('data-refresh-modal')\">Cancel</button>\n
     \     <button class=\"btn p\" id=\"dr-start-btn\" onclick=\"execDataRefresh()\">Start
     data refresh</button>\n    </div>\n  </div>\n</div>\n\n<!-- ══════════════════════════════════════════════════════════\n
@@ -1856,12 +1854,20 @@ data:
     .opt').forEach(function(o){ o.classList.remove('on'); });\n  var first = document.querySelector('#tbl-start-from-og
     .opt[data-val=\"checkpoint\"]');\n  if(first) first.classList.add('on');\n  _onTblStartChange();\n
     \ // Reset fields\n  document.getElementById('tbl-start-time-val').value = '';\n
-    \ document.getElementById('tbl-start-pk-col').value   = '';\n  document.getElementById('tbl-start-chunk').value
-    \   = '50000';\n  document.getElementById('tbl-start-ts-col').value   = '';\n
+    \ document.getElementById('tbl-start-chunk').value    = '50000';\n  _tblStartLoadColumns();\n
     \ document.getElementById('tbl-start-parallel').value = '2';\n  var btn = document.getElementById('tbl-start-btn');
-    if(btn){ btn.disabled=false; btn.textContent='Start'; }\n  document.getElementById('tbl-start-modal').classList.add('open');\n}\n\nfunction
-    _onTblStartChange(){\n  var sel = document.querySelector('#tbl-start-from-og .opt.on');\n
-    \ var val = sel ? (sel.dataset.val||'') : 'checkpoint';\n  document.getElementById('tbl-start-time-wrap').style.display
+    if(btn){ btn.disabled=false; btn.textContent='Start'; }\n  document.getElementById('tbl-start-modal').classList.add('open');\n}\n\n//
+    PK + timestamp dropdowns for the Full-snapshot option — filled live from the source\n//
+    table (same loader as Data Refresh), stored choices pre-selected.\nfunction _tblStartLoadColumns(){\n
+    \ _drColCache = {};   // always re-read the source table's current columns\n  var
+    wanted = _tblActId;\n  _loadKeyAndTsSelects({\n    pkWrap: document.getElementById('tbl-start-pk-wrap'),
+    tsWrap: document.getElementById('tbl-start-ts-wrap'),\n    pkHint: document.getElementById('tbl-start-pk-hint'),
+    tsHint: document.getElementById('tbl-start-ts-hint'),\n    colls: [{ id: wanted,
+    name: _tblActName, src: _tblActSrc }], multi: false,\n    srcDb: function(c){
+    return c.src; },\n    stored: function(c){\n      var r = (_srcColls||[]).find(function(x){
+    return x.id == c.id; }) || {};\n      return { pk: r.pk_column || '', ts: r.timestamp_column
+    || '' };\n    }\n  });\n}\n\nfunction _onTblStartChange(){\n  var sel = document.querySelector('#tbl-start-from-og
+    .opt.on');\n  var val = sel ? (sel.dataset.val||'') : 'checkpoint';\n  document.getElementById('tbl-start-time-wrap').style.display
     \    = val==='time'     ? '' : 'none';\n  document.getElementById('tbl-start-snapshot-wrap').style.display
     = val==='snapshot' ? '' : 'none';\n}\n\nfunction execTableStart(){\n  if(!_tblActId
     || !_curSrcId){ toast('⚠ No table selected'); return; }\n  var sel  = document.querySelector('#tbl-start-from-og
@@ -1876,26 +1882,29 @@ data:
     \   if(!tv){ statusEl.innerHTML='<span style=\"color:var(--err)\">⚠ Please enter
     a start time.</span>'; btn.disabled=false; btn.textContent='Start'; return; }\n
     \   body.start_time = tv;\n  } else if(from === 'snapshot'){\n    body.start_mode
-    = 'initial';\n    var pkCol   = (document.getElementById('tbl-start-pk-col').value||'').trim();\n
-    \   var chunk   = parseInt(document.getElementById('tbl-start-chunk').value||'50000',
-    10);\n    var tsCol   = (document.getElementById('tbl-start-ts-col').value||'').trim();\n
-    \   var threads = parseInt(document.getElementById('tbl-start-parallel').value||'2',
-    10);\n    if(pkCol)   body.pk_column            = pkCol;\n    if(chunk)   body.snapshot_chunk_size
-    \ = chunk;\n    if(tsCol)   body.timestamp_column     = tsCol;\n    if(threads)
-    body.snapshot_parallelism = threads;\n  } else {\n    // checkpoint — resume from
-    last saved position\n    body.start_mode = 'continue';\n  }\n\n  apiPost('/process/'+_curSrcId+'/tables/add',
-    body, function(r){\n    var note = r.note || 'Table started';\n    statusEl.innerHTML
-    = '<span style=\"color:var(--ok)\">✓ '+esc(note)+'</span>';\n    toast('Table
-    started ✓');\n    // Show any Flink-level error in the modal so the user knows
-    if the job failed to boot\n    if(note.indexOf('capture start failed') !== -1
-    || note.indexOf('failed') !== -1){\n      statusEl.innerHTML += '<div style=\"color:var(--err);margin-top:6px;font-size:12px\">⚠
-    Flink job start failed — table is registered but not yet streaming. Check Flink
-    logs.</div>';\n    }\n    // Close modal then refresh table list, process status,
-    and capture logs\n    setTimeout(function(){\n      closeModal('tbl-start-modal');\n
-    \     _loadCollectionsForSource(_curSrcId);\n      loadProcStatus(_curSrcId);\n
-    \     loadCaptureLogs(_curSrcId);\n    }, 1200);\n  }, function(e){\n    statusEl.innerHTML
-    = '<span style=\"color:var(--err)\">⚠ '+(e.message||String(e))+'</span>';\n    if(btn){
-    btn.disabled=false; btn.textContent='Start'; }\n  });\n}\n\n// ═══════════════════════════════════════════════════════════\n//
+    = 'initial';\n    var pkChoices = _collectSelectChoices(document.getElementById('tbl-start-pk-wrap'),
+    'kt-pk-sel');\n    var tsChoices = _collectSelectChoices(document.getElementById('tbl-start-ts-wrap'),
+    'kt-ts-sel');\n    var chunk   = parseInt(document.getElementById('tbl-start-chunk').value||'50000',
+    10);\n    var threads = parseInt(document.getElementById('tbl-start-parallel').value||'2',
+    10);\n    // \"\" = Auto / None (clears the stored value); sent only once the
+    dropdown has loaded\n    if(_tblActName in pkChoices) body.pk_column        =
+    pkChoices[_tblActName];\n    if(_tblActName in tsChoices) body.timestamp_column
+    = tsChoices[_tblActName];\n    if(chunk)   body.snapshot_chunk_size  = chunk;\n
+    \   if(threads) body.snapshot_parallelism = threads;\n  } else {\n    // checkpoint
+    — resume from last saved position\n    body.start_mode = 'continue';\n  }\n\n
+    \ apiPost('/process/'+_curSrcId+'/tables/add', body, function(r){\n    var note
+    = r.note || 'Table started';\n    statusEl.innerHTML = '<span style=\"color:var(--ok)\">✓
+    '+esc(note)+'</span>';\n    toast('Table started ✓');\n    // Show any Flink-level
+    error in the modal so the user knows if the job failed to boot\n    if(note.indexOf('capture
+    start failed') !== -1 || note.indexOf('failed') !== -1){\n      statusEl.innerHTML
+    += '<div style=\"color:var(--err);margin-top:6px;font-size:12px\">⚠ Flink job
+    start failed — table is registered but not yet streaming. Check Flink logs.</div>';\n
+    \   }\n    // Close modal then refresh table list, process status, and capture
+    logs\n    setTimeout(function(){\n      closeModal('tbl-start-modal');\n      _loadCollectionsForSource(_curSrcId);\n
+    \     loadProcStatus(_curSrcId);\n      loadCaptureLogs(_curSrcId);\n    }, 1200);\n
+    \ }, function(e){\n    statusEl.innerHTML = '<span style=\"color:var(--err)\">⚠
+    '+(e.message||String(e))+'</span>';\n    if(btn){ btn.disabled=false; btn.textContent='Start';
+    }\n  });\n}\n\n// ═══════════════════════════════════════════════════════════\n//
     TABLE STOP MODAL\n// ═══════════════════════════════════════════════════════════\n\nfunction
     openTableStopModal(colId, colName){\n  var coll = _srcColls.find(function(c){
     return c.id==colId; }) || {};\n  _tblActId   = colId;\n  _tblActName = colName;\n
@@ -2998,7 +3007,7 @@ data:
     then fresh snapshot started.';\n    if(multi) multi.style.display='';\n    if(mlbl)
     \ mlbl.textContent = colls.length+' tables will be refreshed:';\n    if(mlist)
     mlist.textContent = colls.map(function(c){ return c.name; }).join(', ');\n  }\n\n
-    \ // Reset fields\n  var ids = ['dr-chunk','dr-parallel','dr-tm-replicas','dr-tm-slots','dr-ts-col'];\n
+    \ // Reset fields\n  var ids = ['dr-chunk','dr-parallel','dr-tm-replicas','dr-tm-slots'];\n
     \ ids.forEach(function(id){ var el=document.getElementById(id); if(el) el.value='';
     });\n  drLoadPkColumns(colls);\n  document.getElementById('dr-status').innerHTML
     = '';\n  document.getElementById('dr-parallel-summary').textContent = '';\n  var
@@ -3013,12 +3022,65 @@ data:
     ── PK / chunk column dropdown (Data Refresh) ─────────────────────────────────\n//
     One <select> per table, options come from GET /connections/{id}/columns for\n//
     that exact source table — nothing is hard-coded. The column the table was\n//
-    last refreshed with (collections API → pk_column) is pre-selected.\nvar _drColCache
-    = {};   // \"connId|db|schema|table\" → [{name,type,key}]\n\nfunction _drColumnsUrl(connId,
-    srcType, sourceDb, collName){\n  var t = String(collName||''), schema = '', db
-    = sourceDb||'';\n  if(srcType === 'postgresql'){\n    var i = t.indexOf('.');\n
-    \   if(i > 0){ schema = t.slice(0,i); t = t.slice(i+1); } else { schema = 'public';
-    }\n    return '/api/cdc/connections/'+connId+'/columns?table='+encodeURIComponent(t)+\n
+    last refreshed with (collections API → pk_column) is pre-selected.\n// The cache
+    holds in-flight/finished fetch promises and is reset every time a modal\n// opens,
+    so the dropdowns always reflect the source table as it is right now.\nvar _drColCache
+    = {};   // columns-url → Promise<[{name,type,key}]>\n\nfunction _drFetchCols(url){\n
+    \ if(_drColCache[url]) return _drColCache[url];\n  var p = fetch(url).then(function(r){\n
+    \   return r.ok ? r.json() : r.text().then(function(t){ throw new Error('HTTP
+    '+r.status+' '+t.slice(0,160)); });\n  });\n  p.catch(function(){ delete _drColCache[url];
+    });\n  _drColCache[url] = p;\n  return p;\n}\n\n// A column is offered as a \"timestamp
+    column\" when its source type is a date/time type\n// (Oracle DATE / TIMESTAMP(6)
+    WITH TIME ZONE, PostgreSQL date / timestamp*, Mongo date).\nfunction _isTemporalType(t){\n
+    \ t = String(t||'').toLowerCase();\n  return t.indexOf('date') >= 0 || t.indexOf('time')
+    >= 0;\n}\n\nfunction _drFillTsSelect(sel, cols, current){\n  var ts = (cols||[]).filter(function(c){
+    return _isTemporalType(c.type); });\n  if(!ts.length){\n    sel.innerHTML = '<option
+    value=\"\">None — '+((cols||[]).length ? 'no date/timestamp columns on this table'
+    : 'no columns returned (table not found on source?)')+'</option>';\n    sel.disabled
+    = false;\n    return;\n  }\n  sel.innerHTML = '<option value=\"\">None — no timestamp
+    column</option>' + ts.map(function(c){\n    return '<option value=\"'+esc(c.name)+'\">'+esc(c.name)+'
+    \ ·  '+esc(c.type||'')+'</option>';\n  }).join('');\n  sel.disabled = false;\n
+    \ if(current){\n    var m = ts.find(function(c){ return c.name.toLowerCase() ===
+    String(current).toLowerCase(); });\n    if(m) sel.value = m.name;\n  }\n}\n\n//
+    Renders one PK select + one timestamp select per table into the given wrappers
+    and fills\n// them live from the source. opts: {pkWrap, tsWrap, pkHint, tsHint,
+    colls:[{name,src}],\n// srcDb(coll)->database, stored(coll)->{pk,ts}, multi}\nfunction
+    _loadKeyAndTsSelects(o){\n  var src = _sources.find(function(s){ return s.id ==
+    _curSrcId; }) || {};\n  var connId = src.connection_id, srcType = (src.source_type||'').toLowerCase();\n
+    \ function shell(cls, c, i){\n    return '<div style=\"display:flex;align-items:center;gap:10px;'+(i?'margin-top:6px':'')+'\">'+\n
+    \     (o.multi ? '<span style=\"flex:0 0 38%;font-family:var(--mono);font-size:12px;overflow:hidden;text-overflow:ellipsis\"
+    title=\"'+esc(c.name)+'\">'+esc(c.name)+'</span>' : '')+\n      '<select class=\"sel
+    '+cls+'\" data-coll=\"'+esc(c.name)+'\" disabled style=\"flex:1;font-family:var(--mono)\">'+\n
+    \     '<option value=\"\">Loading columns…</option></select></div>';\n  }\n  o.pkWrap.innerHTML
+    = o.colls.map(function(c,i){ return shell('kt-pk-sel', c, i); }).join('');\n  o.tsWrap.innerHTML
+    = o.colls.map(function(c,i){ return shell('kt-ts-sel', c, i); }).join('');\n  if(o.pkHint){\n
+    \   o.pkHint.innerHTML = (srcType === 'oracle')\n      ? 'Columns are read live
+    from the source table. <b>Note:</b> the Oracle CDC connector in use (3.0.1) always
+    splits ranges by ROWID, so the chosen column is saved and sent but does not change
+    how Oracle is chunked; the chunk size is honoured.'\n      : 'Columns are read
+    live from the source table. Used to split the snapshot into ranges. \"Auto\" uses
+    the detected primary key.';\n  }\n  o.colls.forEach(function(c){\n    var pkSel
+    = o.pkWrap.querySelector('.kt-pk-sel[data-coll=\"'+c.name.replace(/\"/g,'\\\\\"')+'\"]');\n
+    \   var tsSel = o.tsWrap.querySelector('.kt-ts-sel[data-coll=\"'+c.name.replace(/\"/g,'\\\\\"')+'\"]');\n
+    \   var st = o.stored(c) || {};\n    if(srcType === 'mongodb' && pkSel){\n      pkSel.innerHTML
+    = '<option value=\"\">Not applicable — MongoDB always chunks by _id</option>';\n
+    \   }\n    _drFetchCols(_drColumnsUrl(connId, srcType, o.srcDb(c), c.name)).then(function(cols){\n
+    \     if(pkSel && srcType !== 'mongodb') _drFillSelect(pkSel, cols||[], st.pk);\n
+    \     if(tsSel) _drFillTsSelect(tsSel, cols||[], st.ts);\n    }).catch(function(e){\n
+    \     if(pkSel && srcType !== 'mongodb'){ pkSel.innerHTML = '<option value=\"\">Auto
+    (could not load columns)</option>'; pkSel.disabled = false; }\n      if(tsSel){
+    tsSel.innerHTML = '<option value=\"\">None (could not load columns)</option>';
+    tsSel.disabled = false; }\n      var h = o.tsHint || o.pkHint;\n      if(h) h.innerHTML
+    = '<span style=\"color:var(--warn)\">⚠ Could not read source columns for '+esc(c.name)+':
+    '+esc(e.message||String(e))+'</span>';\n    });\n  });\n}\n\n// {collection: value}
+    for every loaded (enabled) select of the class; \"\" = Auto / None.\n// Loading
+    / not-applicable (disabled) selects are skipped so a stored value is never cleared
+    by accident.\nfunction _collectSelectChoices(wrap, cls){\n  var out = {};\n  wrap.querySelectorAll('.'+cls).forEach(function(sel){\n
+    \   if(!sel.disabled) out[sel.getAttribute('data-coll')] = sel.value || '';\n
+    \ });\n  return out;\n}\n\nfunction _drColumnsUrl(connId, srcType, sourceDb, collName){\n
+    \ var t = String(collName||''), schema = '', db = sourceDb||'';\n  if(srcType
+    === 'postgresql'){\n    var i = t.indexOf('.');\n    if(i > 0){ schema = t.slice(0,i);
+    t = t.slice(i+1); } else { schema = 'public'; }\n    return '/api/cdc/connections/'+connId+'/columns?table='+encodeURIComponent(t)+\n
     \          '&schema='+encodeURIComponent(schema)+'&database='+encodeURIComponent(db);\n
     \ }\n  if(srcType === 'oracle'){\n    return '/api/cdc/connections/'+connId+'/columns?table='+encodeURIComponent(t)+\n
     \          '&schema='+encodeURIComponent(db)+'&database='+encodeURIComponent(db);\n
@@ -3040,45 +3102,17 @@ data:
     \ if(current){\n    var m = cols.find(function(c){ return c.name.toLowerCase()
     === String(current).toLowerCase(); });\n    if(m) sel.value = m.name;\n  }\n}\n\nfunction
     drLoadPkColumns(colls){\n  var wrap = document.getElementById('dr-pk-wrap');\n
-    \ if(!wrap) return;\n  var src = _sources.find(function(s){ return s.id == _curSrcId;
-    }) || {};\n  var connId = src.connection_id, srcType = (src.source_type||'').toLowerCase();\n
-    \ var multi = colls.length > 1;\n  wrap.innerHTML = colls.map(function(c, i){\n
-    \   return '<div style=\"display:flex;align-items:center;gap:10px;'+(i?'margin-top:6px':'')+'\">'+\n
-    \     (multi ? '<span style=\"flex:0 0 38%;font-family:var(--mono);font-size:12px;overflow:hidden;text-overflow:ellipsis\"
-    title=\"'+esc(c.name)+'\">'+esc(c.name)+'</span>' : '')+\n      '<select class=\"sel
-    dr-pk-sel\" data-coll=\"'+esc(c.name)+'\" disabled style=\"flex:1;font-family:var(--mono)\">'+\n
-    \     '<option value=\"\">Loading columns…</option></select></div>';\n  }).join('');\n
-    \ var hint = document.getElementById('dr-pk-hint');\n  if(hint){\n    // Verified
-    against the live cluster: oracle-cdc 3.0.1 splits on ROWID whatever\n    // chunk.key-column
-    says (chunk size IS honoured). The choice is still stored and\n    // sent so
-    it takes effect on connector versions that support it.\n    hint.innerHTML = (srcType
-    === 'oracle')\n      ? 'Columns are read live from the source table. <b>Note:</b>
-    the Oracle CDC connector in use (3.0.1) always splits ranges by ROWID, so the
-    chosen column is saved and sent but does not change how Oracle is chunked; the
-    chunk size above is honoured.'\n      : 'Columns are read live from the source
-    table. Used to split the snapshot into ranges. \"Auto\" uses the detected primary
-    key.';\n  }\n  if(srcType === 'mongodb'){\n    // mongodb-cdc has no chunk key-column
-    option: it always splits on _id.\n    wrap.querySelectorAll('.dr-pk-sel').forEach(function(sel){\n
-    \     sel.innerHTML = '<option value=\"\">Not applicable — MongoDB always chunks
-    by _id</option>';\n    });\n    return;\n  }\n  wrap.querySelectorAll('.dr-pk-sel').forEach(function(sel){\n
-    \   var coll = colls.find(function(c){ return c.name === sel.getAttribute('data-coll');
-    }) || {};\n    var stored = ((_srcColls||[]).find(function(x){ return x.id ==
-    coll.id; })||{}).pk_column || '';\n    var url = _drColumnsUrl(connId, srcType,
-    _drSourceDb || coll.src, coll.name);\n    var cached = _drColCache[url];\n    var
-    p = cached ? Promise.resolve(cached)\n      : fetch(url).then(function(r){ return
-    r.ok ? r.json() : r.text().then(function(t){ throw new Error('HTTP '+r.status+'
-    '+t.slice(0,160)); }); })\n          .then(function(cols){ _drColCache[url] =
-    cols; return cols; });\n    p.then(function(cols){\n      _drFillSelect(sel, cols||[],
-    stored);\n    }).catch(function(e){\n      sel.innerHTML = '<option value=\"\">Auto
-    (could not load columns)</option>';\n      sel.disabled = false;\n      if(hint)
-    hint.innerHTML = '<span style=\"color:var(--warn)\">⚠ Could not read source columns
-    for '+esc(coll.name)+': '+esc(e.message||String(e))+'</span>';\n    });\n  });\n}\n\n//
-    Returns {collectionName: column} (\"\"= Auto) for every table whose dropdown has\n//
-    loaded. Still-loading / not-applicable (disabled) selects are skipped so a stored\n//
-    value is never cleared by accident.\nfunction drCollectPkChoices(){\n  var out
-    = {};\n  document.querySelectorAll('#dr-pk-wrap .dr-pk-sel').forEach(function(sel){\n
-    \   if(!sel.disabled) out[sel.getAttribute('data-coll')] = sel.value || '';\n
-    \ });\n  return out;\n}\n\nfunction drRecomputeParallel(){\n  var r = parseInt((document.getElementById('dr-tm-replicas').value||'1'),10)||1;\n
+    \ if(!wrap) return;\n  _drColCache = {};   // always re-read the source table's
+    current columns\n  _loadKeyAndTsSelects({\n    pkWrap: wrap, tsWrap: document.getElementById('dr-ts-wrap'),\n
+    \   pkHint: document.getElementById('dr-pk-hint'), tsHint: document.getElementById('dr-ts-hint'),\n
+    \   colls: colls, multi: colls.length > 1,\n    srcDb: function(c){ return _drSourceDb
+    || c.src; },\n    stored: function(c){\n      var r = (_srcColls||[]).find(function(x){
+    return x.id == c.id; }) || {};\n      return { pk: r.pk_column || '', ts: r.timestamp_column
+    || '' };\n    }\n  });\n}\n\n// {collectionName: column} (\"\"= Auto) for every
+    table whose dropdown has loaded.\nfunction drCollectPkChoices(){ return _collectSelectChoices(document.getElementById('dr-pk-wrap'),
+    'kt-pk-sel'); }\n// {collectionName: column} (\"\"= None) for every table whose
+    timestamp dropdown has loaded.\nfunction drCollectTsChoices(){ return _collectSelectChoices(document.getElementById('dr-ts-wrap'),
+    'kt-ts-sel'); }\n\nfunction drRecomputeParallel(){\n  var r = parseInt((document.getElementById('dr-tm-replicas').value||'1'),10)||1;\n
     \ var s = parseInt((document.getElementById('dr-tm-slots').value||'1'),10)||1;\n
     \ var p = parseInt((document.getElementById('dr-parallel').value||'0'),10);\n
     \ if(!p) document.getElementById('dr-parallel').value = String(r * s);\n  document.getElementById('dr-parallel-summary').textContent
@@ -3089,23 +3123,24 @@ data:
     \ var pkChoices = drCollectPkChoices();\n  var parallel= parseInt((document.getElementById('dr-parallel').value||'0'),10)||null;\n
     \ var tmRepl  = parseInt((document.getElementById('dr-tm-replicas').value||'0'),10)||null;\n
     \ var tmSlots = parseInt((document.getElementById('dr-tm-slots').value||'0'),10)||null;\n
-    \ var tsCol   = (document.getElementById('dr-ts-col').value||'').trim();\n\n  var
-    statusEl = document.getElementById('dr-status');\n  var btn      = document.getElementById('dr-start-btn');\n
-    \ if(btn){ btn.disabled=true; btn.textContent='Starting…'; }\n\n  // ── Single
-    table ──────────────────────────────────────────────────────────\n  if(_drCollIds.length
-    === 1){\n    statusEl.innerHTML = '<span class=\"sub\">Truncating Doris table
-    and starting snapshot…</span>';\n    var c = _drCollIds[0];\n    var body = {
-    collection_name: c.name, source_database: _drSourceDb };\n    if(chunk)   body.snapshot_chunk_size
-    \ = chunk;\n    // \"\" = Auto-detect (clears any previously stored column); sent
-    only once the dropdown has loaded\n    if(c.name in pkChoices) body.pk_column
-    = pkChoices[c.name];\n    if(parallel)body.snapshot_parallelism = parallel;\n
-    \   if(tmRepl)  body.tm_replicas          = tmRepl;\n    if(tmSlots) body.tm_slots
-    \            = tmSlots;\n    if(tsCol)   body.timestamp_column     = tsCol;\n\n
-    \   apiPost('/process/'+_curSrcId+'/tables/refresh', body, function(r){\n      var
-    pos    = (r.source_position||{});\n      var posStr = pos.position_value ? pos.position_type+'='+pos.position_value
-    : '(not captured)';\n      var trunc  = r.truncate || {};\n      var colChk =
-    trunc.column_check || '';\n      var colOk  = colChk === 'ok';\n      statusEl.innerHTML
-    =\n        '<span style=\"color:var(--ok)\">✓ Doris table truncated ('+(trunc.rows_before||0)+'
+    \ var tsChoices = drCollectTsChoices();\n\n  var statusEl = document.getElementById('dr-status');\n
+    \ var btn      = document.getElementById('dr-start-btn');\n  if(btn){ btn.disabled=true;
+    btn.textContent='Starting…'; }\n\n  // ── Single table ──────────────────────────────────────────────────────────\n
+    \ if(_drCollIds.length === 1){\n    statusEl.innerHTML = '<span class=\"sub\">Truncating
+    Doris table and starting snapshot…</span>';\n    var c = _drCollIds[0];\n    var
+    body = { collection_name: c.name, source_database: _drSourceDb };\n    if(chunk)
+    \  body.snapshot_chunk_size  = chunk;\n    // \"\" = Auto-detect (clears any previously
+    stored column); sent only once the dropdown has loaded\n    if(c.name in pkChoices)
+    body.pk_column = pkChoices[c.name];\n    if(parallel)body.snapshot_parallelism
+    = parallel;\n    if(tmRepl)  body.tm_replicas          = tmRepl;\n    if(tmSlots)
+    body.tm_slots             = tmSlots;\n    // \"\" = None (clears stored value);
+    sent only once the dropdown has loaded\n    if(c.name in tsChoices) body.timestamp_column
+    = tsChoices[c.name];\n\n    apiPost('/process/'+_curSrcId+'/tables/refresh', body,
+    function(r){\n      var pos    = (r.source_position||{});\n      var posStr =
+    pos.position_value ? pos.position_type+'='+pos.position_value : '(not captured)';\n
+    \     var trunc  = r.truncate || {};\n      var colChk = trunc.column_check ||
+    '';\n      var colOk  = colChk === 'ok';\n      statusEl.innerHTML =\n        '<span
+    style=\"color:var(--ok)\">✓ Doris table truncated ('+(trunc.rows_before||0)+'
     rows removed)</span>'+\n        '<div style=\"margin-top:3px;font-size:12px;color:'+(colOk?'var(--ok)':'var(--warn)')+'\">'+\n
     \         'Column check: '+esc(colChk)+'</div>'+\n        '<div style=\"margin-top:3px;font-size:12px;color:var(--ok)\">Snapshot
     started — Flink job: <code>'+esc((r.flink_job_id||'').substring(0,12))+'</code></div>'+\n
@@ -3123,10 +3158,11 @@ data:
     \ = chunk;\n  bulkBody.pk_columns = pkChoices;   // per-table chunk column; \"\"
     = Auto\n  if(parallel)bulkBody.snapshot_parallelism = parallel;\n  if(tmRepl)
     \ bulkBody.tm_replicas          = tmRepl;\n  if(tmSlots) bulkBody.tm_slots             =
-    tmSlots;\n  if(tsCol)   bulkBody.timestamp_column     = tsCol;\n\n  apiPost('/process/'+_curSrcId+'/tables/refresh-bulk',
-    bulkBody, function(r){\n    var pos       = (r.source_position||{});\n    var
-    posStr    = pos.position_value ? pos.position_type+'='+pos.position_value : '(not
-    captured)';\n    var succeeded = r.succeeded||0;\n    var total     = r.total||_drCollIds.length;\n
+    tmSlots;\n  bulkBody.timestamp_columns = tsChoices;   // per-table timestamp column;
+    \"\" = None\n\n  apiPost('/process/'+_curSrcId+'/tables/refresh-bulk', bulkBody,
+    function(r){\n    var pos       = (r.source_position||{});\n    var posStr    =
+    pos.position_value ? pos.position_type+'='+pos.position_value : '(not captured)';\n
+    \   var succeeded = r.succeeded||0;\n    var total     = r.total||_drCollIds.length;\n
     \   var color     = r.failed > 0 ? 'var(--warn)' : 'var(--ok)';\n    statusEl.innerHTML
     =\n      '<span style=\"color:'+color+'\">'+(r.failed>0?'⚠':'✓')+' '+succeeded+'/'+total+'
     tables truncated &amp; verified</span>'+\n      '<div style=\"margin-top:4px;font-size:12px;color:var(--ok)\">Snapshot

@@ -98,6 +98,7 @@ async def list_collections(
             "snapshot_parallelism": r.snapshot_parallelism,
             # Initial-load chunking (Data Refresh dialog pre-selects these)
             "pk_column":            r.pk_column,
+            "timestamp_column":     r.timestamp_column,
             "snapshot_chunk_size":  r.snapshot_chunk_size,
         })
     return result
