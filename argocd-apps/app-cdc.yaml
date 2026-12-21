@@ -98,6 +98,8 @@ spec:
         - .spec.taskManager.replicas
         - .spec.taskManager.resource.memory
         - '.spec.flinkConfiguration["taskmanager.numberOfTaskSlots"]'
+        # Max Task Managers ceiling (UI: "Max Task Managers") — also patched live
+        - '.spec.flinkConfiguration["slotmanager.number-of-slots.max"]'
     # Operator-created ephemeral PVCs for TaskManagers
     - group: ""
       kind: PersistentVolumeClaim

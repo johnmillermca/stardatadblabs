@@ -33,6 +33,16 @@ spec:
     # 4 slots per TM — each CDC source job uses parallelism=4 by default
     taskmanager.numberOfTaskSlots: "4"
 
+    # ── Hard ceiling on Task Manager pods ─────────────────────────────
+    # Native-K8s mode: Flink's ResourceManager creates TM pods on demand and,
+    # with no ceiling, keeps requesting more whenever jobs ask for more slots
+    # than exist (pods pile up Pending when the node is full).
+    # max Task Managers = number-of-slots.max / numberOfTaskSlots  (8 / 4 = 2).
+    # Changed live from the console ("Max Task Managers"); ArgoCD ignores this
+    # key (app-cdc.yaml ignoreDifferences) so UI changes survive selfHeal — this
+    # value is only the default for a freshly-created cluster.
+    slotmanager.number-of-slots.max: "8"
+
     # ── Checkpointing ─────────────────────────────────────────────────
     # 60 s checkpoint interval; aligns with the monitor's 30 s poll cycle
     execution.checkpointing.interval: "60000"

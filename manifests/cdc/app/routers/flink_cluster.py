@@ -170,6 +170,26 @@ def _fd_slots(fd: dict) -> int:
     return int(cfg.get("taskmanager.numberOfTaskSlots", "4"))
 
 
+# Hard ceiling on total task slots the Flink ResourceManager may ever request from
+# Kubernetes (native-K8s mode creates TM pods on demand — without this it keeps
+# requesting pods whenever jobs ask for more slots than exist).
+#   max Task Managers = slotmanager.number-of-slots.max / taskmanager.numberOfTaskSlots
+_CAP_KEY = "slotmanager.number-of-slots.max"
+
+
+def _fd_cap_slots(fd: dict) -> Optional[int]:
+    v = fd.get("spec", {}).get("flinkConfiguration", {}).get(_CAP_KEY)
+    try:
+        return int(v) if v not in (None, "") else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _fd_max_tms(fd: dict) -> Optional[int]:
+    cap = _fd_cap_slots(fd)
+    return max(1, cap // max(1, _fd_slots(fd))) if cap else None
+
+
 def _fd_memory(fd: dict) -> str:
     return fd.get("spec", {}).get("taskManager", {}).get("resource", {}).get("memory", "4096m")
 
@@ -214,12 +234,16 @@ async def _build_cluster_summary(table_assignments: Optional[list] = None) -> di
     fd_replicas = 1
     fd_slots    = 4
     fd_memory   = "4096m"
+    fd_max_tms: Optional[int] = None
+    fd_cap:     Optional[int] = None
     fd_ok       = False
     try:
         fd = await _get_fd()
         fd_replicas = _fd_replicas(fd)
         fd_slots    = _fd_slots(fd)
         fd_memory   = _fd_memory(fd)
+        fd_max_tms  = _fd_max_tms(fd)
+        fd_cap      = _fd_cap_slots(fd)
         fd_ok       = True
     except Exception as e:
         log.warning("Could not read FlinkDeployment: %s", e)
@@ -357,6 +381,9 @@ async def _build_cluster_summary(table_assignments: Optional[list] = None) -> di
 
     return {
         "replicas":            fd_replicas,
+        "max_task_managers":   fd_max_tms,      # None = no cap configured
+        "max_slots":           fd_cap,
+        "live_task_managers":  len(pods) if k8s_tm_pods else 0,
         "slots":               fd_slots,
         "memory":              fd_memory,
         "memory_mb":           fd_memory_mb,
@@ -402,6 +429,9 @@ def _parse_k8s_mem(mem_str: str) -> Optional[int]:
 
 class ScaleIn(BaseModel):
     replicas: int
+
+class MaxTMIn(BaseModel):
+    max_task_managers: int      # 1–16: ceiling on TM pods Flink may ever create
 
 class SlotsIn(BaseModel):
     slots: int
@@ -463,7 +493,7 @@ async def _ensure_capacity(assignments: list[dict]) -> dict | None:
             # Need to increase replicas (keep slots/TM constant)
             fd_slots = _fd_slots(fd)
             needed_replicas = -(-demanded // fd_slots)  # ceiling division
-            needed_replicas = min(needed_replicas, 16)
+            needed_replicas = min(needed_replicas, 16, _fd_max_tms(fd) or 16)  # never above the max-TM cap
             patch = {"spec": {"taskManager": {"replicas": needed_replicas}}}
             await _patch_fd(patch)
             log.info(
@@ -523,8 +553,15 @@ async def scale_taskmanagers(source_id: int, body: ScaleIn):
     """
     n = max(1, min(body.replicas, 16))
     try:
+        max_tms = _fd_max_tms(await _get_fd())
+        if max_tms and n > max_tms:
+            raise HTTPException(422,
+                f"Cannot scale to {n} Task Managers: the cluster maximum is {max_tms}. "
+                f"Raise 'Max Task Managers' first.")
         await _patch_fd({"spec": {"taskManager": {"replicas": n}}})
         log.info("Scaled CDC Flink TMs → %d replicas (source=%d)", n, source_id)
+    except HTTPException:
+        raise
     except Exception as e:
         log.error("TM scale failed: %s", e)
         raise HTTPException(500, f"Failed to scale Task Managers: {e}")
@@ -533,6 +570,43 @@ async def scale_taskmanagers(source_id: int, body: ScaleIn):
         "ok":      True,
         "replicas": n,
         "note":    "FlinkDeployment patched — Flink Operator is reconciling",
+    }
+
+
+# ─── POST /api/cdc/sources/{source_id}/taskmanagers/max ──────────────────────
+
+@sources_router.post("/{source_id}/taskmanagers/max")
+async def set_max_taskmanagers(source_id: int, body: MaxTMIn):
+    """
+    Set the maximum number of Task Manager pods the Flink cluster may ever run.
+
+    Writes flinkConfiguration[slotmanager.number-of-slots.max] =
+    max_task_managers × taskmanager.numberOfTaskSlots on the FlinkDeployment
+    (permanent; the key is in the cdc-flink-cluster ArgoCD ignoreDifferences so
+    selfHeal does not revert it).  Flink's ResourceManager stops requesting new
+    TM pods once this many slots exist.  Range 1–16.
+    The Operator restarts the JobManager to apply it.
+    """
+    n = max(1, min(body.max_task_managers, 16))
+    try:
+        fd = await _get_fd()
+        slots = _fd_slots(fd)
+        patch: dict = {"flinkConfiguration": {_CAP_KEY: str(n * slots)}}
+        spec: dict = {"flinkConfiguration": patch["flinkConfiguration"]}
+        if _fd_replicas(fd) > n:           # keep replicas <= max
+            spec["taskManager"] = {"replicas": n}
+        await _patch_fd({"spec": spec})
+        log.info("Max CDC Flink TMs → %d (cap %d slots = %d × %d, source=%d)",
+                 n, n * slots, n, slots, source_id)
+    except Exception as e:
+        log.error("Max TM update failed: %s", e)
+        raise HTTPException(500, f"Failed to set max Task Managers: {e}")
+    return {
+        "ok":                True,
+        "max_task_managers": n,
+        "max_slots":         n * slots,
+        "note": "FlinkDeployment patched — Flink Operator is applying the new ceiling "
+                "(JobManager restarts; capture jobs may need to be restarted).",
     }
 
 
@@ -552,13 +626,12 @@ async def scale_tm_slots(source_id: int, body: SlotsIn):
     """
     n = max(1, min(body.slots, 16))
     try:
-        await _patch_fd({
-            "spec": {
-                "flinkConfiguration": {
-                    "taskmanager.numberOfTaskSlots": str(n)
-                }
-            }
-        })
+        cfg_patch = {"taskmanager.numberOfTaskSlots": str(n)}
+        fd = await _get_fd()
+        max_tms = _fd_max_tms(fd)          # keep "max Task Managers" constant
+        if max_tms:
+            cfg_patch[_CAP_KEY] = str(max_tms * n)
+        await _patch_fd({"spec": {"flinkConfiguration": cfg_patch}})
         log.info("Updated CDC Flink slots/TM → %d (source=%d)", n, source_id)
     except Exception as e:
         log.error("TM slots update failed: %s", e)

@@ -193,7 +193,7 @@ data:
     \       <button class=\"btn sm\" onclick=\"loadTMStatus(_curSrcId)\">↻ Refresh</button>\n
     \       <button class=\"btn sm\" id=\"tm-isolate-btn\" onclick=\"toggleTMIsolation()\"
     style=\"display:none\">Isolate TM</button>\n      </div>\n    </div>\n    <!--
-    ── KPI row: TM replicas / slots / memory / running jobs ── -->\n    <div style=\"display:grid;grid-template-columns:repeat(4,1fr);gap:0;border-bottom:1px
+    ── KPI row: TM replicas / slots / memory / running jobs ── -->\n    <div style=\"display:grid;grid-template-columns:repeat(5,1fr);gap:0;border-bottom:1px
     solid var(--line)\">\n      <div style=\"padding:12px 16px;border-right:1px solid
     var(--line2)\">\n        <div class=\"sub\" style=\"font-size:12px;margin-bottom:3px\">Task
     Managers</div>\n        <div style=\"display:flex;align-items:center;gap:8px\">\n
@@ -205,6 +205,16 @@ data:
     Task Manager\" style=\"padding:1px 7px;font-size:13px;line-height:1.4\">－</button>\n
     \         </div>\n        </div>\n        <div class=\"sub\" style=\"font-size:11px;margin-top:3px\"
     id=\"tm-replicas-hint\">loading…</div>\n      </div>\n      <div style=\"padding:12px
+    16px;border-right:1px solid var(--line2)\">\n        <div class=\"sub\" style=\"font-size:12px;margin-bottom:3px\"
+    title=\"Hard ceiling on Task Manager pods Flink may ever create (slotmanager.number-of-slots.max
+    ÷ slots per TM)\">Max Task Managers</div>\n        <div style=\"display:flex;align-items:center;gap:8px\">\n
+    \         <b style=\"font-size:20px\" id=\"tm-max\">—</b>\n          <div style=\"display:flex;flex-direction:column;gap:3px\">\n
+    \           <button class=\"btn sm\" id=\"tm-max-up\"   onclick=\"setMaxTM(+1)\"
+    title=\"Raise the Task Manager ceiling by one\"  style=\"padding:1px 7px;font-size:13px;line-height:1.4\">＋</button>\n
+    \           <button class=\"btn sm\" id=\"tm-max-down\" onclick=\"setMaxTM(-1)\"
+    title=\"Lower the Task Manager ceiling by one\" style=\"padding:1px 7px;font-size:13px;line-height:1.4\">－</button>\n
+    \         </div>\n        </div>\n        <div class=\"sub\" style=\"font-size:11px;margin-top:3px\"
+    id=\"tm-max-hint\">loading…</div>\n      </div>\n      <div style=\"padding:12px
     16px;border-right:1px solid var(--line2)\">\n        <div class=\"sub\" style=\"font-size:12px;margin-bottom:3px\">Slots
     / TM</div>\n        <div style=\"display:flex;align-items:center;gap:8px\">\n
     \         <b style=\"font-size:20px\" id=\"tm-slots\">—</b>\n          <div style=\"display:flex;flex-direction:column;gap:3px\">\n
@@ -1486,7 +1496,7 @@ data:
     TASK MANAGER  — live status + dynamic scale + per-table assignment\n// ═══════════════════════════════════════════════════════════\nvar
     _tmState       = {};   // cached TM cluster info for the current source\nvar _tmAssignments
     = [];   // per-table draft assignment edits (pending save)\n\nfunction loadTMStatus(srcId){\n
-    \ if(!srcId) return;\n  // Reset KPI display while loading\n  ['tm-replicas','tm-slots','tm-memory','tm-jobs'].forEach(function(id){\n
+    \ if(!srcId) return;\n  // Reset KPI display while loading\n  ['tm-replicas','tm-max','tm-slots','tm-memory','tm-jobs'].forEach(function(id){\n
     \   var el=document.getElementById(id); if(el) el.textContent='—';\n  });\n  document.getElementById('tm-replicas-hint').textContent
     = 'loading…';\n  document.getElementById('tm-pods-tbody').innerHTML = '<tr><td
     colspan=\"8\" class=\"empty\">Loading…</td></tr>';\n  document.getElementById('tm-assign-tbody').innerHTML
@@ -1507,7 +1517,19 @@ data:
     \ var jobs        = d.jobs        != null ? d.jobs        : '—';\n  var isolated
     \   = !!d.isolated;\n  var maxReplicas = d.max_replicas || 16;\n  var minReplicas
     = d.min_replicas || 1;\n\n  document.getElementById('tm-replicas').textContent
-    = replicas;\n  document.getElementById('tm-slots').textContent    = slots;\n  document.getElementById('tm-memory').textContent
+    = replicas;\n\n  // Max Task Managers (hard ceiling Flink may ever create). null
+    = no ceiling set.\n  var maxTm     = d.max_task_managers;\n  var liveTm    = d.live_task_managers;\n
+    \ var maxEl     = document.getElementById('tm-max');\n  var maxHint   = document.getElementById('tm-max-hint');\n
+    \ var maxUp     = document.getElementById('tm-max-up');\n  var maxDown   = document.getElementById('tm-max-down');\n
+    \ maxEl.textContent = (maxTm != null) ? maxTm : 'none';\n  maxEl.style.color =
+    (maxTm != null) ? '' : 'var(--warn)';\n  if(maxTm == null){\n    maxHint.innerHTML
+    = '<span style=\"color:var(--warn)\">no ceiling — Flink may keep adding pods</span>';\n
+    \ } else {\n    var over = (typeof liveTm === 'number' && liveTm > maxTm);\n    maxHint.textContent
+    = (d.max_slots != null ? d.max_slots+' slots max' : '') +\n      (typeof liveTm
+    === 'number' ? ' · '+liveTm+' pod'+(liveTm!==1?'s':'')+' now'+(over?' (draining)':'')
+    : '');\n  }\n  if(maxUp)   maxUp.disabled   = (typeof maxTm === 'number' && maxTm
+    >= 16);\n  if(maxDown) maxDown.disabled = (typeof maxTm === 'number' && maxTm
+    <= 1);\n\n  document.getElementById('tm-slots').textContent    = slots;\n  document.getElementById('tm-memory').textContent
     \  = memoryLabel;\n  document.getElementById('tm-jobs').textContent     = jobs;\n\n
     \ // Store memory_mb for the ±512 buttons\n  _tmState.memory_mb = memoryMb;\n\n
     \ // Mode chip: dedicated vs shared\n  var chip = document.getElementById('tm-mode-chip');\n
@@ -1650,11 +1672,23 @@ data:
     \   _tmState.replicas = next;\n    _renderTMStatus(_tmState);\n    setTimeout(function(){
     loadTMStatus(_curSrcId); }, 4000);\n  }, function(e){\n    toast('⚠ Scale failed:
     '+(e.message||e));\n    if(btn){ btn.disabled=false; btn.textContent = delta>0?'＋':'－';
-    }\n  });\n}\n\nfunction scaleTMSlots(delta){\n  if(!_curSrcId) return;\n  var
-    cur = parseInt(document.getElementById('tm-slots').textContent, 10);\n  if(isNaN(cur))
-    return;\n  var next = Math.max(1, Math.min(cur + delta, 16));\n  if(next === cur)
-    return;\n  var btn = delta > 0 ? document.getElementById('tm-slots-up') : document.getElementById('tm-slots-down');\n
-    \ if(btn){ btn.disabled=true; btn.textContent = delta>0?'…＋':'…－'; }\n  apiPost('/sources/'+_curSrcId+'/taskmanagers/slots',
+    }\n  });\n}\n\nfunction setMaxTM(delta){\n  if(!_curSrcId) return;\n  var cur
+    = _tmState.max_task_managers;\n  // No ceiling yet: the first click sets it to
+    the configured Task Manager count.\n  var next = (cur == null) ? (_tmState.replicas
+    || 1) : cur + delta;\n  next = Math.max(1, Math.min(next, 16));\n  if(next ===
+    cur) return;\n  var btn = delta > 0 ? document.getElementById('tm-max-up') : document.getElementById('tm-max-down');\n
+    \ if(btn){ btn.disabled=true; btn.textContent = delta>0?'…＋':'…－'; }\n  apiPost('/sources/'+_curSrcId+'/taskmanagers/max',
+    {max_task_managers: next}, function(r){\n    toast('Max Task Managers → '+r.max_task_managers+'
+    ('+r.max_slots+' slots) — applying…');\n    _tmState.max_task_managers = r.max_task_managers;\n
+    \   _tmState.max_slots = r.max_slots;\n    _renderTMStatus(_tmState);\n    if(btn)
+    btn.textContent = delta>0?'＋':'－';\n    setTimeout(function(){ loadTMStatus(_curSrcId);
+    }, 6000);\n  }, function(e){\n    toast('⚠ Max Task Managers update failed: '+(e.message||e));\n
+    \   if(btn){ btn.disabled=false; btn.textContent = delta>0?'＋':'－'; }\n  });\n}\n\nfunction
+    scaleTMSlots(delta){\n  if(!_curSrcId) return;\n  var cur = parseInt(document.getElementById('tm-slots').textContent,
+    10);\n  if(isNaN(cur)) return;\n  var next = Math.max(1, Math.min(cur + delta,
+    16));\n  if(next === cur) return;\n  var btn = delta > 0 ? document.getElementById('tm-slots-up')
+    : document.getElementById('tm-slots-down');\n  if(btn){ btn.disabled=true; btn.textContent
+    = delta>0?'…＋':'…－'; }\n  apiPost('/sources/'+_curSrcId+'/taskmanagers/slots',
     {slots: next}, function(){\n    toast('Updating to '+next+' slot'+(next!==1?'s':'')+'
     per TM — requires TM restart…');\n    _tmState.slots = next;\n    _renderTMStatus(_tmState);\n
     \   setTimeout(function(){ loadTMStatus(_curSrcId); }, 5000);\n  }, function(e){\n
@@ -3014,11 +3048,19 @@ data:
     title=\"'+esc(c.name)+'\">'+esc(c.name)+'</span>' : '')+\n      '<select class=\"sel
     dr-pk-sel\" data-coll=\"'+esc(c.name)+'\" disabled style=\"flex:1;font-family:var(--mono)\">'+\n
     \     '<option value=\"\">Loading columns…</option></select></div>';\n  }).join('');\n
-    \ var hint = document.getElementById('dr-pk-hint');\n  if(srcType === 'mongodb'){\n
-    \   // mongodb-cdc has no chunk key-column option: it always splits on _id.\n
-    \   wrap.querySelectorAll('.dr-pk-sel').forEach(function(sel){\n      sel.innerHTML
-    = '<option value=\"\">Not applicable — MongoDB always chunks by _id</option>';\n
-    \   });\n    return;\n  }\n  wrap.querySelectorAll('.dr-pk-sel').forEach(function(sel){\n
+    \ var hint = document.getElementById('dr-pk-hint');\n  if(hint){\n    // Verified
+    against the live cluster: oracle-cdc 3.0.1 splits on ROWID whatever\n    // chunk.key-column
+    says (chunk size IS honoured). The choice is still stored and\n    // sent so
+    it takes effect on connector versions that support it.\n    hint.innerHTML = (srcType
+    === 'oracle')\n      ? 'Columns are read live from the source table. <b>Note:</b>
+    the Oracle CDC connector in use (3.0.1) always splits ranges by ROWID, so the
+    chosen column is saved and sent but does not change how Oracle is chunked; the
+    chunk size above is honoured.'\n      : 'Columns are read live from the source
+    table. Used to split the snapshot into ranges. \"Auto\" uses the detected primary
+    key.';\n  }\n  if(srcType === 'mongodb'){\n    // mongodb-cdc has no chunk key-column
+    option: it always splits on _id.\n    wrap.querySelectorAll('.dr-pk-sel').forEach(function(sel){\n
+    \     sel.innerHTML = '<option value=\"\">Not applicable — MongoDB always chunks
+    by _id</option>';\n    });\n    return;\n  }\n  wrap.querySelectorAll('.dr-pk-sel').forEach(function(sel){\n
     \   var coll = colls.find(function(c){ return c.name === sel.getAttribute('data-coll');
     }) || {};\n    var stored = ((_srcColls||[]).find(function(x){ return x.id ==
     coll.id; })||{}).pk_column || '';\n    var url = _drColumnsUrl(connId, srcType,

@@ -324,7 +324,7 @@ table.t tbody tr:hover td{background:#fafbfc;cursor:pointer}
       </div>
     </div>
     <!-- ── KPI row: TM replicas / slots / memory / running jobs ── -->
-    <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:0;border-bottom:1px solid var(--line)">
+    <div style="display:grid;grid-template-columns:repeat(5,1fr);gap:0;border-bottom:1px solid var(--line)">
       <div style="padding:12px 16px;border-right:1px solid var(--line2)">
         <div class="sub" style="font-size:12px;margin-bottom:3px">Task Managers</div>
         <div style="display:flex;align-items:center;gap:8px">
@@ -335,6 +335,17 @@ table.t tbody tr:hover td{background:#fafbfc;cursor:pointer}
           </div>
         </div>
         <div class="sub" style="font-size:11px;margin-top:3px" id="tm-replicas-hint">loading…</div>
+      </div>
+      <div style="padding:12px 16px;border-right:1px solid var(--line2)">
+        <div class="sub" style="font-size:12px;margin-bottom:3px" title="Hard ceiling on Task Manager pods Flink may ever create (slotmanager.number-of-slots.max ÷ slots per TM)">Max Task Managers</div>
+        <div style="display:flex;align-items:center;gap:8px">
+          <b style="font-size:20px" id="tm-max">—</b>
+          <div style="display:flex;flex-direction:column;gap:3px">
+            <button class="btn sm" id="tm-max-up"   onclick="setMaxTM(+1)" title="Raise the Task Manager ceiling by one"  style="padding:1px 7px;font-size:13px;line-height:1.4">＋</button>
+            <button class="btn sm" id="tm-max-down" onclick="setMaxTM(-1)" title="Lower the Task Manager ceiling by one" style="padding:1px 7px;font-size:13px;line-height:1.4">－</button>
+          </div>
+        </div>
+        <div class="sub" style="font-size:11px;margin-top:3px" id="tm-max-hint">loading…</div>
       </div>
       <div style="padding:12px 16px;border-right:1px solid var(--line2)">
         <div class="sub" style="font-size:12px;margin-bottom:3px">Slots / TM</div>
@@ -2366,7 +2377,7 @@ var _tmAssignments = [];   // per-table draft assignment edits (pending save)
 function loadTMStatus(srcId){
   if(!srcId) return;
   // Reset KPI display while loading
-  ['tm-replicas','tm-slots','tm-memory','tm-jobs'].forEach(function(id){
+  ['tm-replicas','tm-max','tm-slots','tm-memory','tm-jobs'].forEach(function(id){
     var el=document.getElementById(id); if(el) el.textContent='—';
   });
   document.getElementById('tm-replicas-hint').textContent = 'loading…';
@@ -2405,6 +2416,26 @@ function _renderTMStatus(d){
   var minReplicas = d.min_replicas || 1;
 
   document.getElementById('tm-replicas').textContent = replicas;
+
+  // Max Task Managers (hard ceiling Flink may ever create). null = no ceiling set.
+  var maxTm     = d.max_task_managers;
+  var liveTm    = d.live_task_managers;
+  var maxEl     = document.getElementById('tm-max');
+  var maxHint   = document.getElementById('tm-max-hint');
+  var maxUp     = document.getElementById('tm-max-up');
+  var maxDown   = document.getElementById('tm-max-down');
+  maxEl.textContent = (maxTm != null) ? maxTm : 'none';
+  maxEl.style.color = (maxTm != null) ? '' : 'var(--warn)';
+  if(maxTm == null){
+    maxHint.innerHTML = '<span style="color:var(--warn)">no ceiling — Flink may keep adding pods</span>';
+  } else {
+    var over = (typeof liveTm === 'number' && liveTm > maxTm);
+    maxHint.textContent = (d.max_slots != null ? d.max_slots+' slots max' : '') +
+      (typeof liveTm === 'number' ? ' · '+liveTm+' pod'+(liveTm!==1?'s':'')+' now'+(over?' (draining)':'') : '');
+  }
+  if(maxUp)   maxUp.disabled   = (typeof maxTm === 'number' && maxTm >= 16);
+  if(maxDown) maxDown.disabled = (typeof maxTm === 'number' && maxTm <= 1);
+
   document.getElementById('tm-slots').textContent    = slots;
   document.getElementById('tm-memory').textContent   = memoryLabel;
   document.getElementById('tm-jobs').textContent     = jobs;
@@ -2669,6 +2700,28 @@ function scaleTM(delta){
     setTimeout(function(){ loadTMStatus(_curSrcId); }, 4000);
   }, function(e){
     toast('⚠ Scale failed: '+(e.message||e));
+    if(btn){ btn.disabled=false; btn.textContent = delta>0?'＋':'－'; }
+  });
+}
+
+function setMaxTM(delta){
+  if(!_curSrcId) return;
+  var cur = _tmState.max_task_managers;
+  // No ceiling yet: the first click sets it to the configured Task Manager count.
+  var next = (cur == null) ? (_tmState.replicas || 1) : cur + delta;
+  next = Math.max(1, Math.min(next, 16));
+  if(next === cur) return;
+  var btn = delta > 0 ? document.getElementById('tm-max-up') : document.getElementById('tm-max-down');
+  if(btn){ btn.disabled=true; btn.textContent = delta>0?'…＋':'…－'; }
+  apiPost('/sources/'+_curSrcId+'/taskmanagers/max', {max_task_managers: next}, function(r){
+    toast('Max Task Managers → '+r.max_task_managers+' ('+r.max_slots+' slots) — applying…');
+    _tmState.max_task_managers = r.max_task_managers;
+    _tmState.max_slots = r.max_slots;
+    _renderTMStatus(_tmState);
+    if(btn) btn.textContent = delta>0?'＋':'－';
+    setTimeout(function(){ loadTMStatus(_curSrcId); }, 6000);
+  }, function(e){
+    toast('⚠ Max Task Managers update failed: '+(e.message||e));
     if(btn){ btn.disabled=false; btn.textContent = delta>0?'＋':'－'; }
   });
 }
@@ -5142,6 +5195,14 @@ function drLoadPkColumns(colls){
       '<option value="">Loading columns…</option></select></div>';
   }).join('');
   var hint = document.getElementById('dr-pk-hint');
+  if(hint){
+    // Verified against the live cluster: oracle-cdc 3.0.1 splits on ROWID whatever
+    // chunk.key-column says (chunk size IS honoured). The choice is still stored and
+    // sent so it takes effect on connector versions that support it.
+    hint.innerHTML = (srcType === 'oracle')
+      ? 'Columns are read live from the source table. <b>Note:</b> the Oracle CDC connector in use (3.0.1) always splits ranges by ROWID, so the chosen column is saved and sent but does not change how Oracle is chunked; the chunk size above is honoured.'
+      : 'Columns are read live from the source table. Used to split the snapshot into ranges. "Auto" uses the detected primary key.';
+  }
   if(srcType === 'mongodb'){
     // mongodb-cdc has no chunk key-column option: it always splits on _id.
     wrap.querySelectorAll('.dr-pk-sel').forEach(function(sel){

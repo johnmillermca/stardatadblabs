@@ -65,7 +65,7 @@ data:
     from typing import Optional
 
     import httpx
-    from sqlalchemy import select
+    from sqlalchemy import func, select
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from app.models import (
@@ -560,7 +560,10 @@ data:
                 f"  'port'                                   = '{conn.port}',",
                 f"  'username'                               = '{conn.username}',",
                 f"  'password'                               = '{conn.password}',",
-                f"  'database-name'                          = 'XE',",
+                # Tables live in the PDB, so the connector must be pointed at the PDB
+                # (conn.database / extra_opts.pdb), not the CDB root 'XE': against 'XE' it
+                # discovers no tables, skips the snapshot and fails with "db history topic missing".
+                f"  'database-name'                          = '{pdb}',",
                 f"  'schema-name'                            = '{schema}',",
                 f"  'table-name'                             = '{tbl}',",
                 f"  'debezium.database.pdb.name'             = '{pdb}',",
@@ -568,10 +571,10 @@ data:
                 f"  'debezium.log.mining.buffer.type'        = '{buf_type}',",
                 f"  'debezium.heartbeat.interval.ms'         = '{heartbeat}',",
                 f"  'debezium.max.batch.size'                = '{batch_size}',",
-                # Use in-memory schema history — eliminates Kafka topic dependency and
-                # the "db history topic missing" restart loop.  Safe for Flink SQL CDC
-                # because the schema is fully declared in the CREATE TABLE DDL above.
-                f"  'debezium.database.history'              = 'io.debezium.relational.history.MemoryDatabaseHistory',",
+                # NOTE: do NOT override debezium.database.history here. The incremental-snapshot
+                # source registers its own EmbeddedFlinkDatabaseHistory; forcing
+                # MemoryDatabaseHistory makes validateAndLoadDatabaseHistory() throw
+                # "db history topic missing" on every attempt (verified on Flink CDC 3.0.1).
                 f"  'scan.incremental.snapshot.enabled'      = 'true',",
             ] + chunk_opts + [
                 f"  'scan.snapshot.fetch.size'               = '{fetch_size}',",
@@ -863,6 +866,22 @@ data:
             return 0
 
 
+    async def _flink_slot_cap() -> Optional[int]:
+        """Cluster-wide ceiling on task slots (slotmanager.number-of-slots.max), read live
+        from the JobManager config. None = no cap configured / Flink unreachable.
+
+        Flink native-K8s creates TM pods on demand, so a job that asks for more slots
+        than the cluster may ever have makes the ResourceManager keep requesting pods.
+        """
+        try:
+            cfg = await _flink_get("/jobmanager/config")
+            cap = next((int(c["value"]) for c in cfg
+                        if c.get("key") == "slotmanager.number-of-slots.max"), None)
+            return cap or None
+        except Exception:
+            return None
+
+
     async def start_capture_process(session: AsyncSession, pipeline: Pipeline,
                                      conn: Connection, tables: list[PipelineTable]) -> str:
         """Build and submit the CDC→Doris Flink SQL job.
@@ -886,7 +905,22 @@ data:
         requested_par  = setting_par if all_default_tm else max(tm_par, setting_par)
 
         free_slots    = await _flink_free_slots()
-        if free_slots > 0:
+        slot_cap      = await _flink_slot_cap()         # None = no max-slots cap configured
+        if slot_cap is not None:
+            # Capped cluster: every active table runs as its own Flink job, so the cap is
+            # shared fairly across ALL active tables of ALL sources (not just this one);
+            # otherwise one source could take every slot and starve the rest, or ask for
+            # more than can exist (NoResourceAvailableException → Flink keeps requesting
+            # TM pods).  Each job still gets at least 1 slot.
+            n_active = (await session.execute(
+                select(func.count()).select_from(PipelineTable).where(
+                    PipelineTable.paused == False,
+                    PipelineTable.status != "configured",
+                ))).scalar() or 0
+            n_active      = max(n_active, len(tables))
+            fair_share    = max(1, slot_cap // max(1, n_active))
+            effective_par = max(1, min(requested_par, fair_share))
+        elif free_slots > 0:
             effective_par = max(1, min(requested_par, free_slots))
         else:
             effective_par = requested_par   # Flink unreachable — submit as-is
