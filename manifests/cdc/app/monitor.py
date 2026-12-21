@@ -153,14 +153,39 @@ _TM_KEEP = [
     "DorisCommitter", "DorisStreamLoad", "stream load",
     "SplitFetcher", "SourceReaderBase", "IncrementalSourceReader",
     "MongoDBStreamFetchTask", "MongoUtils",
-    "cdc-capture", "snapshot", "commit txn", "load result",
+    "snapshot", "commit txn", "load result",
     "Successfully submitted", "Finished reading", "Adding split", "stream-split",
+    "Split enumerator", "Checkpoint barrier", "checkpoint completed",
+    "DorisException", "DorisRuntimeException",
 ]
 _TM_SKIP = [
+    # Flink job lifecycle noise — these lines appear hundreds of times on each restart
+    "switched from state",           # e.g. "Job cdc-capture-oracle-3 ... switched from state RUNNING to RESTARTING"
+    "StandaloneDispatcher",          # job submission internals
+    "JobMaster",                     # job master lifecycle noise
+    "Submitting job",                # submission internals
+    "Received JobGraph",             # submission internals
+    "Using restart back off",        # restart strategy log
+    "failover strategy",             # Flink failover log
+    "Initializing job",              # init log
+    "Starting execution",            # start log
+    "ResourceManager",               # RM registration noise
+    "Registering TaskManager",       # TM registration
+    "Connecting to ResourceManager", # connection noise
+    "LeaderRetrievalService",        # Pekko/ZK leader noise
+    "AkkaRpcService",                # Akka internals
+    "RpcEndpoint",                   # RPC internals
+    "HeartbeatManager",              # heartbeat internal
+    "Heartbeat of ResourceManager",  # heartbeat internal
+    # Metric / GC noise
     "Name collision", "pendingCommittables",
     "Received heartbeat", "NioEventLoop", "netty",
     "GCMetrics", "GarbageCollector", "MetricGroup",
     "deprecated configuration key",
+    # Checkpoint internals (verbose, not useful at this level)
+    "Registering checkpoint",
+    "Acknowledged checkpoint",
+    "Received ack",
 ]
 
 _tm_seen: dict[int, set] = {}
@@ -192,7 +217,7 @@ async def _fetch_and_log_tm_lines(pipeline_id: int, job_name: str) -> None:
                 lf        = sorted(log_files, key=lambda x: x.get("size", 0), reverse=True)[0]
                 log_name  = lf["name"]
                 log_size  = lf.get("size", 0)
-                fetch_bytes = min(log_size, 300 * 1024)
+                fetch_bytes = min(log_size, 64 * 1024)   # 64 KB per TM — prevents OOM (was 300 KB)
                 start_byte  = log_size - fetch_bytes
                 chunk_r = await client.get(
                     f"{FLINK_REST}/taskmanagers/{tm_id}/logs/{log_name}",
@@ -209,7 +234,7 @@ async def _fetch_and_log_tm_lines(pipeline_id: int, job_name: str) -> None:
                 jlf      = sorted(jm_log_files, key=lambda x: x.get("size", 0), reverse=True)[0]
                 jl_name  = jlf["name"]
                 jl_size  = jlf.get("size", 0)
-                jl_start = jl_size - min(jl_size, 100 * 1024)
+                jl_start = jl_size - min(jl_size, 64 * 1024)   # 64 KB for JM too (was 100 KB)
                 jm_r = await client.get(
                     f"{FLINK_REST}/jobmanager/logs/{jl_name}",
                     headers={"Range": f"bytes={jl_start}-"},
@@ -217,6 +242,8 @@ async def _fetch_and_log_tm_lines(pipeline_id: int, job_name: str) -> None:
                 jm_raw = jm_r.text if jm_r.status_code in (200, 206) else ""
 
         combined = raw + "\n" + jm_raw
+        raw = ""       # release immediately — don't hold all TM text in memory
+        jm_raw = ""
         for line in combined.splitlines():
             if not line.strip():
                 continue

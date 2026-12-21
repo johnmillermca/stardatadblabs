@@ -3,7 +3,7 @@
 # Namespace   : cdc
 # Flink ver   : 1.20.1  — same image as the ETL cluster, all CDC connectors
 #               included (mongodb-cdc, postgres-cdc, oracle-cdc, doris)
-# Topology    : 1 JobManager + 2 TaskManagers  →  worker8.local only
+# Topology    : 1 JobManager (worker8) + 2 TaskManagers (worker7 + worker8)
 # Purpose     : Dedicated session cluster for CDC streaming jobs.
 #               Keeps CDC jobs isolated from ETL/SQLMesh jobs on worker5-7.
 #
@@ -136,7 +136,8 @@ spec:
               claimName: cdc-flink-jm-state
 
   # ── TaskManagers ─────────────────────────────────────────────────────
-  # 2 replicas on worker8.local — 2×4 slots = 8 concurrent CDC source jobs
+  # 2 replicas spread across worker7+worker8 — 2×4 slots = 8 slots total
+  # worker7: 30 GB / 16 vCPU, only 13% mem used — ideal for TM offload
   taskManager:
     replicas: 2
     resource:
@@ -154,17 +155,16 @@ spec:
                       operator: In
                       values:
                         - worker8.local
+                        - worker7.local
           podAntiAffinity:
-            # Spread TMs across different pods for fault isolation;
-            # both can land on worker8 since it has 16 CPUs
-            preferredDuringSchedulingIgnoredDuringExecution:
-              - weight: 100
-                podAffinityTerm:
-                  labelSelector:
-                    matchLabels:
-                      component: taskmanager
-                      app: cdc-flink-cluster
-                  topologyKey: kubernetes.io/hostname
+            # Hard spread: force each TM onto a different node (worker7 vs worker8)
+            # This ensures TMs don't all pile onto worker8
+            requiredDuringSchedulingIgnoredDuringExecution:
+              - labelSelector:
+                  matchLabels:
+                    component: taskmanager
+                    app: cdc-flink-cluster
+                topologyKey: kubernetes.io/hostname
         containers:
           - name: flink-main-container
             volumeMounts:

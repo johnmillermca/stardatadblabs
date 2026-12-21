@@ -50,7 +50,8 @@ spec:
         app: cdc-api
         component: cdc-replication
     spec:
-      # ── Pin to worker8.local ──────────────────────────────────────
+      # ── Pin to worker8.local + worker7.local ──────────────────────
+      # Both nodes: 16 vCPU / 30 GB RAM. CDC API pods spread across both.
       affinity:
         nodeAffinity:
           requiredDuringSchedulingIgnoredDuringExecution:
@@ -60,6 +61,7 @@ spec:
                     operator: In
                     values:
                       - worker8.local
+                      - worker7.local
 
       serviceAccountName: cdc-api
 
@@ -341,10 +343,10 @@ spec:
           resources:
             requests:
               cpu: "100m"
-              memory: "256Mi"
+              memory: "384Mi"
             limits:
               cpu: "400m"
-              memory: "512Mi"
+              memory: "1Gi"
 
       volumes:
         - name: cdc-staging
