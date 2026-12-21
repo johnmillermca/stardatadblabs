@@ -2147,7 +2147,7 @@ function _setActiveTabUI(tab){
   });
   var hints = {
     pipeline: 'Last 500 lines · raw · PVC /staging/logs/',
-    snapshot: 'MongoDB snapshot progress · /staging/logs/ [snapshot] phase',
+    snapshot: 'Per-interval progress · rows captured & landed in Doris every 30 s · Oracle / PostgreSQL / MongoDB',
     flink:    'Live Flink TM + JM logs · filtered for errors, commits, splits'
   };
   var hint = document.getElementById('log-tab-hint');
@@ -2227,7 +2227,52 @@ function _renderRawLog(wrap, text){
   wrap.scrollTop = 0;
 }
 
-// ── Tab 2: Snapshot progress ─────────────────────────────
+// ── Tab 2: Snapshot / Capture progress log ───────────────
+// Renders per-interval delta log lines (captured=+N rows | landed_in_doris=+N rows | ...)
+// Works for Oracle, PostgreSQL, MongoDB in both snapshot and incremental phases.
+// Also used for [capture] tab when source is incremental.
+
+function _renderProgressLine(e){
+  var msg   = e.message || '';
+  var color = '#56d6d6';
+  var bg    = '';
+  if(e.level === 'ERROR'){
+    color = '#ff7b72';
+    bg    = 'background:rgba(220,38,38,0.08);border-left:3px solid #f85149;padding-left:9px;';
+  } else if(e.level === 'WARN'){
+    color = '#e3b341';
+  } else if(msg.indexOf('[incremental]') !== -1){
+    color = '#3fb950';   // green for incremental CDC
+  } else if(msg.indexOf('[initial_load]') !== -1){
+    color = '#56d6d6';   // teal for snapshot
+  }
+
+  // Highlight the key=value and key=+N patterns
+  // Matches: captured=+5,432 rows | landed_in_doris=+5,432 rows | data=+1.23 MB | rate=... | lag=...
+  var highlighted = esc(msg)
+    // key=+N rows or key=N rows/s or key=Nms or key=—
+    .replace(/(captured|landed_in_doris|data|rate|lag|redo_log|scn)=(\S+(?:\s+(?:rows(?:\/s)?|rows\/s|MB|KB|B|ms))?)/g,
+      function(_, k, v){
+        var kColor = {
+          captured:        '#79c0ff',   // blue  — rows read from source
+          landed_in_doris: '#56d6d6',   // teal  — rows written to Doris
+          data:            '#d2a8ff',   // purple — bytes transferred
+          rate:            '#a5d6ff',   // light blue — throughput
+          lag:             '#e3b341',   // yellow — replication lag
+          redo_log:        '#a5d6ff',
+          scn:             '#a5d6ff',
+        }[k] || '#c9d1d9';
+        // Bold positive deltas (+N)
+        var vDisplay = v.charAt(0) === '+' ? '<b>'+v+'</b>' : v;
+        return '<span style="color:#6e7681">'+k+'=</span><span style="color:'+kColor+'">'+vDisplay+'</span>';
+      });
+
+  return '<div style="padding:2px 14px;white-space:pre-wrap;'+bg+'">' +
+    '<span style="color:#484f58">'+esc(e.created_at)+'</span>' +
+    ' <span style="color:#484f58">['+esc(e.level||'INFO')+']</span>' +
+    ' <span style="color:'+color+'">'+highlighted+'</span></div>';
+}
+
 function _fetchSnapshotLog(srcId, showLoading){
   var wrap = document.getElementById('src-logs-wrap');
   if(!wrap) return;
@@ -2237,16 +2282,15 @@ function _fetchSnapshotLog(srcId, showLoading){
     .then(function(d){
       var logs = d.logs || [];
       if(!logs.length){
-        wrap.innerHTML = '<div style="padding:10px 14px;color:#8b9ab0">No snapshot log entries yet — start a data refresh to see progress.</div>';
+        wrap.innerHTML =
+          '<div style="padding:10px 14px;color:#8b9ab0">' +
+          'No snapshot progress entries yet.<br>' +
+          'Progress lines appear here every 30 s once a full snapshot (initial load) is running.<br>' +
+          'Each line shows rows captured and landed in Doris in that 30-second interval.<br>' +
+          'Auto-refreshes every 10 s.</div>';
         return;
       }
-      var html = logs.map(function(e){
-        var color = '#56d6d6';
-        if(e.level==='ERROR') color='#ff7b72';
-        else if(e.level==='WARN') color='#e3b341';
-        return '<div style="padding:1px 14px;white-space:pre-wrap"><span style="color:#484f58">'+esc(e.created_at)+'</span> '+
-               '<span style="color:'+color+'">'+esc(e.message)+'</span></div>';
-      }).join('');
+      var html = logs.map(_renderProgressLine).join('');
       wrap.innerHTML = html;
       wrap.scrollTop = 0;
     })
@@ -2260,8 +2304,10 @@ function _fetchFlinkTmLog(srcId, showLoading){
   var wrap = document.getElementById('src-logs-wrap');
   if(!wrap) return;
   if(showLoading) wrap.innerHTML = '<div style="padding:10px 14px;color:#8b9ab0">Loading Flink TM logs…</div>';
-  // Filter to this pipeline's job name
-  var jobName = 'cdc-capture-mongodb-'+srcId;  // best-effort; TM log has all jobs
+  // Build the job name from the current source's type (dynamic, not hardcoded to mongodb)
+  var src = _sources.find(function(s){ return String(s.id) === String(srcId); }) || {};
+  var srcType = (src.source_type || 'oracle').toLowerCase();
+  var jobName = 'cdc-capture-'+srcType+'-'+srcId;
   fetch('/api/cdc/flink/logs/tm?lines=200&job_name='+encodeURIComponent(jobName))
     .then(function(r){ return r.json(); })
     .then(function(d){

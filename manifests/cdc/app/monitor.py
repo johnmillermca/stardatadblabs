@@ -113,15 +113,61 @@ def write_log_line(pipeline_id: int, phase: str, level: str, message: str) -> No
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Content-based deduplication for high-frequency periodic log lines.
+# Per-pipeline previous-snapshot store — used to compute DELTA metrics.
 #
-# Metrics lines (capture/routing) are written every 30 s.  If the values have
-# not changed since the last write we suppress the line to keep the log clean.
-# We store a dedup key per (pipeline_id, phase).  The key is an arbitrary
-# string chosen by the caller to represent "what changed" — not the full
-# message (since fields like age= or timestamp change every cycle).
+# Instead of logging cumulative counters (rows_read_total=1,200,321) which are
+# meaningless for large tables, every 30-second cycle we compute:
+#   rows_this_interval  = current_total - previous_total
+#   doris_this_interval = current_doris - previous_doris
+# and log those alongside the current rate.  This tells the user exactly how
+# many rows moved in the last 30 s, not how many have moved since the job started.
 # ─────────────────────────────────────────────────────────────────────────────
+_prev_metrics: dict[int, dict] = {}   # {pipeline_id: {src_rows, sink_rows, sink_bytes, flushes, ts}}
 _last_periodic: dict[tuple[int, str], str] = {}
+
+
+def _compute_delta(pipeline_id: int, src_rows: float, sink_rows: float,
+                   sink_bytes: float, sink_flushes: float) -> dict:
+    """
+    Return per-interval deltas vs the previous cycle snapshot.
+    Also updates _prev_metrics in place.
+    """
+    now  = datetime.utcnow().timestamp()
+    prev = _prev_metrics.get(pipeline_id)
+    if prev is None:
+        # First cycle — no delta to report yet, store baseline
+        _prev_metrics[pipeline_id] = {
+            "src_rows":    src_rows,
+            "sink_rows":   sink_rows,
+            "sink_bytes":  sink_bytes,
+            "sink_flushes": sink_flushes,
+            "ts":          now,
+        }
+        return {"first_cycle": True,
+                "src_delta": 0, "sink_delta": 0, "bytes_delta": 0,
+                "flush_delta": 0, "interval_s": 0}
+
+    elapsed = max(now - prev["ts"], 1.0)  # seconds since last cycle (avoid /0)
+    src_delta   = max(0, int(src_rows   - prev["src_rows"]))
+    sink_delta  = max(0, int(sink_rows  - prev["sink_rows"]))
+    bytes_delta = max(0, sink_bytes - prev["sink_bytes"])
+    flush_delta = max(0, int(sink_flushes - prev["sink_flushes"]))
+
+    _prev_metrics[pipeline_id] = {
+        "src_rows":    src_rows,
+        "sink_rows":   sink_rows,
+        "sink_bytes":  sink_bytes,
+        "sink_flushes": sink_flushes,
+        "ts":          now,
+    }
+    return {
+        "first_cycle":  False,
+        "src_delta":    src_delta,
+        "sink_delta":   sink_delta,
+        "bytes_delta":  bytes_delta,
+        "flush_delta":  flush_delta,
+        "interval_s":   round(elapsed, 1),
+    }
 
 
 def write_periodic_log_line(pipeline_id: int, phase: str, level: str, message: str,
@@ -163,10 +209,20 @@ _TM_KEEP = [
     "Successfully submitted", "Finished reading", "Adding split", "stream-split",
     "Split enumerator", "Checkpoint barrier", "checkpoint completed",
     "DorisException", "DorisRuntimeException",
+    # Debezium / connector exceptions — must always surface
+    "DebeziumException", "db history topic", "re-execute the snapshot",
+    "failure cause",         # "switched from RUNNING to FAILED with failure cause:"
+    "FAILED with failure",   # task failure line
+    "received uncaught exception",
+    "Received uncaught exception",
 ]
 _TM_SKIP = [
     # Flink job lifecycle noise — these lines appear hundreds of times on each restart
-    "switched from state",           # e.g. "Job cdc-capture-oracle-3 ... switched from state RUNNING to RESTARTING"
+    # NOTE: "switched from state RUNNING to RESTARTING" is filtered but
+    # "switched from RUNNING to FAILED with failure cause" is kept via _TM_KEEP above.
+    "switched from state RUNNING to RESTARTING",
+    "switched from state RESTARTING to RUNNING",
+    "switched from state CREATED to RUNNING",
     "StandaloneDispatcher",          # job submission internals
     "JobMaster",                     # job master lifecycle noise
     "Submitting job",                # submission internals
@@ -250,15 +306,50 @@ async def _fetch_and_log_tm_lines(pipeline_id: int, job_name: str) -> None:
         combined = raw + "\n" + jm_raw
         raw = ""       # release immediately — don't hold all TM text in memory
         jm_raw = ""
+
+        # Track whether we are inside an exception block that belongs to this
+        # job.  "Caused by" / stack-trace lines don't repeat the job name so
+        # we must let them through once we have seen a matching context line.
+        _in_exc_ctx: bool = False
+
         for line in combined.splitlines():
             if not line.strip():
+                _in_exc_ctx = False
                 continue
             if any(p in line for p in _TM_SKIP):
+                _in_exc_ctx = False
                 continue
             if not any(p in line for p in _TM_KEEP):
+                _in_exc_ctx = False
                 continue
-            if job_name and job_name not in line:
+
+            # Job-name filter: pass lines that contain the job name, OR lines
+            # that are critical exception lines (DebeziumException, db history
+            # topic) which never carry a job name in Flink TM logs.
+            line_has_job = (not job_name) or (job_name in line)
+            is_critical_exc = (
+                "DebeziumException" in line
+                or "db history topic" in line
+                or "re-execute the snapshot" in line
+            )
+            is_exc_continuation = (
+                _in_exc_ctx and (
+                    line.strip().startswith("Caused by")
+                    or line.strip().startswith("\tat ")
+                    or line.strip().startswith("at ")
+                )
+            )
+            if not line_has_job and not is_exc_continuation and not is_critical_exc:
                 continue
+
+            # If this line names the job AND is an error/exception line, enter
+            # exception-context mode so the subsequent Caused-by chain passes.
+            if line_has_job and ("Exception" in line or "failure cause" in line
+                                 or "FAILED with failure" in line
+                                 or "Caused by" in line):
+                _in_exc_ctx = True
+            elif line_has_job:
+                _in_exc_ctx = False  # normal matched line, reset context
 
             key = (line[:23], line[-80:])
             if key in seen:
@@ -370,6 +461,32 @@ async def collect_metrics() -> None:
                                            exc.get("truncated") or
                                            f"Flink state: {state}")
                         log.info("Pipeline %d status synced from Flink: %s", p.id, new_status)
+
+                # ── Surface Flink exceptions into the Pipeline log ───────────
+                # When a job is RESTARTING (crash-loop), fetch the latest
+                # root exception from /jobs/{id}/exceptions and write the
+                # human-readable root cause directly into the Pipeline log.
+                # We deduplicate by exception timestamp so each distinct
+                # failure is logged exactly once.
+                if state in ("RESTARTING", "FAILED"):
+                    try:
+                        exc_resp = await _flink_get(f"/jobs/{monitor_job_id}/exceptions")
+                        root_exc = exc_resp.get("root-exception", "")
+                        exc_ts   = exc_resp.get("timestamp", 0)
+                        if root_exc and exc_ts:
+                            # Extract the root cause line (last "Caused by:" entry)
+                            root_lines = [l.strip() for l in root_exc.splitlines()
+                                          if l.strip().startswith("Caused by:")]
+                            root_cause = root_lines[-1] if root_lines else root_exc.splitlines()[0]
+                            # Strip "Caused by: " prefix for cleaner display
+                            root_cause = root_cause.replace("Caused by: ", "", 1)
+                            write_periodic_log_line(
+                                p.id, "capture", "ERROR",
+                                f"Flink job {state}: {root_cause}",
+                                dedup_key=f"flink_exc_{exc_ts}",
+                            )
+                    except Exception:
+                        pass
 
                 lag_ms               = None
                 changes_per_sec      = None
@@ -489,46 +606,98 @@ async def collect_metrics() -> None:
                         sink_flushes_ok       += _agg(sink_raw, "totalFlushSucceededNumber")
                         sink_load_bytes       += _agg(sink_raw, "totalFlushLoadBytes")
 
-                    # ── Phase + formatted metrics log line ───────────────────
-                    if p.source_type == "mongodb":
-                        is_streaming = lag_ms is not None and lag_ms >= 0
-                        is_idle      = source_idle_ms > 10_000
-                        load_phase   = "incremental" if is_streaming or is_idle else "initial_load"
-                    elif p.source_type == "oracle":
-                        load_phase = "incremental"
+                    # ── Phase detection (unified for all source types) ────────
+                    # lag_ms = -1 from Debezium = CDC streaming active, no pending lag.
+                    # lag_ms = None = no lag info yet (snapshot / restarting).
+                    # source_idle_ms > 10 s = streaming has begun (source idle waiting).
+                    is_streaming = lag_ms is not None
+                    is_idle      = source_idle_ms > 10_000
+                    load_phase   = "incremental" if (is_streaming or is_idle) else "initial_load"
+
+                    # ── Compute DELTA metrics (rows in this 30-s interval) ────
+                    # We store the previous cumulative snapshot and subtract it.
+                    # This shows "5,432 rows captured in the last 30 s" rather than
+                    # a pointless total like "1,200,321 rows since job started".
+                    sink_rows_cum = sink_rows_doris_total or sink_rows_sent_total
+                    delta = _compute_delta(
+                        p.id,
+                        src_rows      = src_rows_out_total,
+                        sink_rows     = sink_rows_cum,
+                        sink_bytes    = sink_load_bytes,
+                        sink_flushes  = sink_flushes_ok,
+                    )
+
+                    # On the very first cycle we have no previous snapshot so
+                    # we skip the log line and just store the baseline.
+                    if delta["first_cycle"]:
+                        pass   # baseline stored; next cycle will produce a delta
                     else:
-                        load_phase = "incremental" if lag_ms is not None else "initial_load"
+                        # Format delta values
+                        src_d   = delta["src_delta"]
+                        sink_d  = delta["sink_delta"]
+                        bytes_d = delta["bytes_delta"]
+                        ivl     = delta["interval_s"]
 
-                    rows_total_fmt = f"{int(sink_rows_doris_total or sink_rows_sent_total):,}"
-                    bytes_fmt      = (f"{sink_load_bytes/1024/1024:.1f} MB"
-                                      if sink_load_bytes > 0 else "—")
-                    rate_fmt       = (f"{changes_per_sec:.1f}/s"
-                                      if changes_per_sec and changes_per_sec > 0.001 else "0.0/s")
-                    lag_fmt        = (f"{lag_ms:,}ms"
-                                      if lag_ms is not None and lag_ms >= 0 else "—")
+                        src_d_fmt  = f"+{src_d:,}" if src_d > 0 else "0"
+                        sink_d_fmt = f"+{sink_d:,}" if sink_d > 0 else "0"
+                        bytes_d_fmt = (
+                            f"+{bytes_d/1024/1024:.2f} MB" if bytes_d >= 1024*1024
+                            else f"+{bytes_d/1024:.1f} KB" if bytes_d >= 1024
+                            else f"+{int(bytes_d)} B" if bytes_d > 0
+                            else "0 B"
+                        )
+                        # Current live rate from Flink (rows/s at this instant)
+                        rate_fmt = (
+                            f"{changes_per_sec:.1f} rows/s"
+                            if changes_per_sec and changes_per_sec > 0.001
+                            else "0.0 rows/s"
+                        )
+                        # Normalise lag: -1 means CDC active / no pending events
+                        lag_display = lag_ms if (lag_ms is not None and lag_ms >= 0) else None
+                        lag_fmt     = (f"{lag_display:,}ms" if lag_display is not None else "—")
 
-                    # write_periodic_log_line suppresses exact-duplicate consecutive lines
-                    if p.source_type == "oracle" and (redo_log_name or redo_log_scn_high):
-                        write_periodic_log_line(p.id, "capture", "INFO",
-                            f"Oracle LogMiner [{load_phase}]: "
-                            f"redo_log={redo_log_name or 'unknown'}, "
-                            f"scn=[{redo_log_scn_low},{redo_log_scn_high}], "
-                            f"lag={lag_fmt}, rate={rate_fmt}, "
-                            f"rows_to_doris={rows_total_fmt}, bytes={bytes_fmt}")
-                    elif p.source_type == "postgresql":
-                        write_periodic_log_line(p.id, "capture", "INFO",
-                            f"PostgreSQL WAL [{load_phase}]: "
-                            f"lag={lag_fmt}, rate={rate_fmt}, "
-                            f"rows_to_doris={rows_total_fmt}, bytes={bytes_fmt}")
-                    elif p.source_type == "mongodb":
+                        # During initial_load → [snapshot] tab; incremental → [capture] tab
                         phase_tag = "snapshot" if load_phase == "initial_load" else "capture"
-                        write_periodic_log_line(p.id, phase_tag, "INFO",
-                            f"MongoDB [{load_phase}]: "
-                            f"rows_read={int(src_rows_out_total):,}, "
-                            f"rows_to_doris={rows_total_fmt}, "
-                            f"bytes={bytes_fmt}, "
-                            f"lag={lag_fmt}, rate={rate_fmt}, "
-                            f"flushes_ok={int(sink_flushes_ok)}")
+
+                        # Dedup key: change whenever sink_delta > 0 OR every 5 min as heartbeat
+                        time_bucket = int(datetime.utcnow().timestamp() / 300)
+                        dedup_val   = f"{sink_d}_{delta['flush_delta']}_{time_bucket}"
+
+                        if p.source_type == "oracle":
+                            oracle_extra = ""
+                            if redo_log_name:
+                                oracle_extra += f" | redo_log={redo_log_name}"
+                            if redo_log_scn_high:
+                                oracle_extra += f" | scn=[{redo_log_scn_low},{redo_log_scn_high}]"
+                            write_periodic_log_line(p.id, phase_tag, "INFO",
+                                f"Oracle LogMiner [{load_phase}] "
+                                f"captured={src_d_fmt} rows | "
+                                f"landed_in_doris={sink_d_fmt} rows | "
+                                f"data={bytes_d_fmt} | "
+                                f"rate={rate_fmt} | "
+                                f"lag={lag_fmt}"
+                                + oracle_extra,
+                                dedup_key=f"oracle_{dedup_val}")
+
+                        elif p.source_type == "postgresql":
+                            write_periodic_log_line(p.id, phase_tag, "INFO",
+                                f"PostgreSQL WAL [{load_phase}] "
+                                f"captured={src_d_fmt} rows | "
+                                f"landed_in_doris={sink_d_fmt} rows | "
+                                f"data={bytes_d_fmt} | "
+                                f"rate={rate_fmt} | "
+                                f"lag={lag_fmt}",
+                                dedup_key=f"pg_{dedup_val}")
+
+                        elif p.source_type == "mongodb":
+                            write_periodic_log_line(p.id, phase_tag, "INFO",
+                                f"MongoDB [{load_phase}] "
+                                f"captured={src_d_fmt} rows | "
+                                f"landed_in_doris={sink_d_fmt} rows | "
+                                f"data={bytes_d_fmt} | "
+                                f"rate={rate_fmt} | "
+                                f"lag={lag_fmt}",
+                                dedup_key=f"mongo_{dedup_val}")
 
                 except Exception as e:
                     log.debug("Could not collect source metrics for pipeline %d: %s", p.id, e)

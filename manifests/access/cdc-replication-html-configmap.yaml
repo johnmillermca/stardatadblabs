@@ -1371,32 +1371,33 @@ data:
     true);\n}\n\nfunction _setActiveTabUI(tab){\n  ['pipeline','snapshot','flink'].forEach(function(t){\n
     \   var el = document.getElementById('log-tab-'+t);\n    if(el) el.className =
     'log-tab' + (t===tab ? ' log-tab-active' : '');\n  });\n  var hints = {\n    pipeline:
-    'Last 500 lines · raw · PVC /staging/logs/',\n    snapshot: 'MongoDB snapshot
-    progress · /staging/logs/ [snapshot] phase',\n    flink:    'Live Flink TM + JM
-    logs · filtered for errors, commits, splits'\n  };\n  var hint = document.getElementById('log-tab-hint');\n
-    \ if(hint) hint.textContent = hints[tab] || '';\n}\n\nfunction _fetchCurrentTab(srcId,
-    showLoading){\n  if(_activeLogTab === 'flink'){\n    _fetchFlinkTmLog(srcId, showLoading);\n
-    \ } else if(_activeLogTab === 'snapshot'){\n    _fetchSnapshotLog(srcId, showLoading);\n
-    \ } else {\n    _fetchRawLog(srcId, showLoading);\n  }\n}\n\n// ── Tab 1: Pipeline
-    raw log ──────────────────────────────\nfunction _fetchRawLog(srcId, showLoading){\n
-    \ var wrap = document.getElementById('src-logs-wrap');\n  if(!wrap) return;\n
-    \ if(showLoading) wrap.innerHTML = '<div style=\"padding:10px 14px;color:#8b9ab0\">Loading…</div>';\n
-    \ fetch('/api/cdc/logs/'+srcId+'/raw?lines=500')\n    .then(function(r){\n      if(!r.ok)
-    throw new Error('HTTP '+r.status);\n      return r.text();\n    })\n    .then(function(text){\n
-    \     _renderRawLog(wrap, text);\n    })\n    .catch(function(err){\n      wrap.innerHTML
-    = '<div style=\"padding:10px 14px;color:#f08c00\">⚠ Could not load log — '+esc(String(err))+'</div>';\n
-    \   });\n}\n\nfunction _renderRawLog(wrap, text){\n  var lines = text.split('\\n');\n
-    \ if(!lines.length || (lines.length===1 && !lines[0])){\n    wrap.innerHTML =
-    '<div style=\"padding:10px 14px;color:#8b9ab0\">No log entries yet — pipeline
-    has not started.</div>';\n    return;\n  }\n  var html = lines.map(function(line){\n
-    \   if(!line) return '';\n    var bg = '', color = '#c9d1d9';\n    if(line.indexOf('[START]')
-    !== -1){\n      bg    = 'background:rgba(46,160,67,0.12);border-left:3px solid
-    #3fb950;padding-left:9px;';\n      color = '#3fb950';\n    } else if(line.indexOf('[STOP]')
-    !== -1){\n      bg    = 'background:rgba(240,140,0,0.10);border-left:3px solid
-    #f08c00;padding-left:9px;';\n      color = '#f0a830';\n    } else if(line.indexOf('[DELETE]')
-    !== -1){\n      bg    = 'background:rgba(220,38,38,0.08);border-left:3px solid
-    #f85149;padding-left:9px;';\n      color = '#f85149';\n    } else if(line.indexOf('[ADD
-    TABLE]') !== -1 || line.indexOf('[BULK ADD]') !== -1){\n      bg    = 'background:rgba(52,67,200,0.10);border-left:3px
+    'Last 500 lines · raw · PVC /staging/logs/',\n    snapshot: 'Snapshot progress
+    · rows_read / rows_to_doris · Oracle, PostgreSQL, MongoDB',\n    flink:    'Live
+    Flink TM + JM logs · filtered for errors, commits, splits'\n  };\n  var hint =
+    document.getElementById('log-tab-hint');\n  if(hint) hint.textContent = hints[tab]
+    || '';\n}\n\nfunction _fetchCurrentTab(srcId, showLoading){\n  if(_activeLogTab
+    === 'flink'){\n    _fetchFlinkTmLog(srcId, showLoading);\n  } else if(_activeLogTab
+    === 'snapshot'){\n    _fetchSnapshotLog(srcId, showLoading);\n  } else {\n    _fetchRawLog(srcId,
+    showLoading);\n  }\n}\n\n// ── Tab 1: Pipeline raw log ──────────────────────────────\nfunction
+    _fetchRawLog(srcId, showLoading){\n  var wrap = document.getElementById('src-logs-wrap');\n
+    \ if(!wrap) return;\n  if(showLoading) wrap.innerHTML = '<div style=\"padding:10px
+    14px;color:#8b9ab0\">Loading…</div>';\n  fetch('/api/cdc/logs/'+srcId+'/raw?lines=500')\n
+    \   .then(function(r){\n      if(!r.ok) throw new Error('HTTP '+r.status);\n      return
+    r.text();\n    })\n    .then(function(text){\n      _renderRawLog(wrap, text);\n
+    \   })\n    .catch(function(err){\n      wrap.innerHTML = '<div style=\"padding:10px
+    14px;color:#f08c00\">⚠ Could not load log — '+esc(String(err))+'</div>';\n    });\n}\n\nfunction
+    _renderRawLog(wrap, text){\n  var lines = text.split('\\n');\n  if(!lines.length
+    || (lines.length===1 && !lines[0])){\n    wrap.innerHTML = '<div style=\"padding:10px
+    14px;color:#8b9ab0\">No log entries yet — pipeline has not started.</div>';\n
+    \   return;\n  }\n  var html = lines.map(function(line){\n    if(!line) return
+    '';\n    var bg = '', color = '#c9d1d9';\n    if(line.indexOf('[START]') !== -1){\n
+    \     bg    = 'background:rgba(46,160,67,0.12);border-left:3px solid #3fb950;padding-left:9px;';\n
+    \     color = '#3fb950';\n    } else if(line.indexOf('[STOP]') !== -1){\n      bg
+    \   = 'background:rgba(240,140,0,0.10);border-left:3px solid #f08c00;padding-left:9px;';\n
+    \     color = '#f0a830';\n    } else if(line.indexOf('[DELETE]') !== -1){\n      bg
+    \   = 'background:rgba(220,38,38,0.08);border-left:3px solid #f85149;padding-left:9px;';\n
+    \     color = '#f85149';\n    } else if(line.indexOf('[ADD TABLE]') !== -1 ||
+    line.indexOf('[BULK ADD]') !== -1){\n      bg    = 'background:rgba(52,67,200,0.10);border-left:3px
     solid #5b6fe6;padding-left:9px;';\n      color = '#7c8fff';\n    } else if(line.indexOf('[DATA
     REFRESH]') !== -1 || line.indexOf('[BULK REFRESH]') !== -1){\n      bg    = 'background:rgba(0,160,160,0.10);border-left:3px
     solid #00b4b4;padding-left:9px;';\n      color = '#56d6d6';\n    } else if(line.indexOf('
@@ -1409,26 +1410,46 @@ data:
     \   } else if(line.indexOf('[flink]') !== -1){\n      color = '#a5d6ff';\n    }\n
     \   return '<div style=\"padding:1px 14px;white-space:pre;'+bg+'\"><span style=\"color:'+color+'\">'+esc(line)+'</span></div>';\n
     \ }).join('');\n  wrap.innerHTML = html;\n  wrap.scrollTop = 0;\n}\n\n// ── Tab
-    2: Snapshot progress ─────────────────────────────\nfunction _fetchSnapshotLog(srcId,
-    showLoading){\n  var wrap = document.getElementById('src-logs-wrap');\n  if(!wrap)
-    return;\n  if(showLoading) wrap.innerHTML = '<div style=\"padding:10px 14px;color:#8b9ab0\">Loading…</div>';\n
-    \ fetch('/api/cdc/logs/'+srcId+'/snapshot?limit=200')\n    .then(function(r){
-    return r.json(); })\n    .then(function(d){\n      var logs = d.logs || [];\n
-    \     if(!logs.length){\n        wrap.innerHTML = '<div style=\"padding:10px 14px;color:#8b9ab0\">No
-    snapshot log entries yet — start a data refresh to see progress.</div>';\n        return;\n
-    \     }\n      var html = logs.map(function(e){\n        var color = '#56d6d6';\n
-    \       if(e.level==='ERROR') color='#ff7b72';\n        else if(e.level==='WARN')
-    color='#e3b341';\n        return '<div style=\"padding:1px 14px;white-space:pre-wrap\"><span
-    style=\"color:#484f58\">'+esc(e.created_at)+'</span> '+\n               '<span
-    style=\"color:'+color+'\">'+esc(e.message)+'</span></div>';\n      }).join('');\n
+    2: Snapshot progress ─────────────────────────────\n// Parses key=value pairs
+    from periodic snapshot log lines and renders them as\n// highlighted metric spans
+    so rows_read, rows_to_doris, bytes, rate, lag are\n// easy to see at a glance.
+    \ Works for Oracle, PostgreSQL, and MongoDB.\nfunction _parseSnapshotMetrics(msg){\n
+    \ // Returns an array of {key, value} pairs extracted from \"key=value\" tokens
+    in the message.\n  var out = [];\n  var re = /(\\w+)=([\\d,\\.]+(?:\\s+(?:MB|KB|B))?(?:\\/s)?(?:ms)?)/g;\n
+    \ var m;\n  while((m = re.exec(msg)) !== null){\n    out.push({k: m[1], v: m[2]});\n
+    \ }\n  return out;\n}\n\nfunction _renderSnapshotLine(e){\n  var msg   = e.message
+    || '';\n  var color = '#56d6d6';\n  var bg    = '';\n  if(e.level === 'ERROR'){
+    color = '#ff7b72'; bg = 'background:rgba(220,38,38,0.08);border-left:3px solid
+    #f85149;padding-left:9px;'; }\n  else if(e.level === 'WARN'){ color = '#e3b341';
+    }\n\n  // Highlight metric key=value pairs inline\n  var highlighted = esc(msg).replace(\n
+    \   /(rows_read|rows_to_doris|bytes|rate|lag|flushes_ok|redo_log|scn)=([\\w\\d,\\.\\-\\/\\[\\]]+)/g,\n
+    \   function(_, k, v){\n      var kColor = {\n        rows_read:     '#79c0ff',\n
+    \       rows_to_doris: '#56d6d6',\n        bytes:         '#d2a8ff',\n        rate:
+    \         '#a5d6ff',\n        lag:           '#e3b341',\n        flushes_ok:    '#3fb950',\n
+    \       redo_log:      '#a5d6ff',\n        scn:           '#a5d6ff',\n      }[k]
+    || '#c9d1d9';\n      return '<span style=\"color:#484f58\">'+k+'=</span><span
+    style=\"color:'+kColor+'\"><b>'+v+'</b></span>';\n    }\n  );\n\n  return '<div
+    style=\"padding:2px 14px;white-space:pre-wrap;'+bg+'\">' +\n    '<span style=\"color:#484f58\">'+esc(e.created_at)+'</span>
+    ' +\n    '<span style=\"color:'+color+'\">'+highlighted+'</span></div>';\n}\n\nfunction
+    _fetchSnapshotLog(srcId, showLoading){\n  var wrap = document.getElementById('src-logs-wrap');\n
+    \ if(!wrap) return;\n  if(showLoading) wrap.innerHTML = '<div style=\"padding:10px
+    14px;color:#8b9ab0\">Loading…</div>';\n  fetch('/api/cdc/logs/'+srcId+'/snapshot?limit=200')\n
+    \   .then(function(r){ return r.json(); })\n    .then(function(d){\n      var
+    logs = d.logs || [];\n      if(!logs.length){\n        wrap.innerHTML = '<div
+    style=\"padding:10px 14px;color:#8b9ab0\">No snapshot log entries yet — snapshot
+    progress appears here when a full snapshot (initial load) is running. Auto-refreshes
+    every 10 s.</div>';\n        return;\n      }\n      var html = logs.map(_renderSnapshotLine).join('');\n
     \     wrap.innerHTML = html;\n      wrap.scrollTop = 0;\n    })\n    .catch(function(err){\n
     \     wrap.innerHTML = '<div style=\"padding:10px 14px;color:#f08c00\">⚠ Could
     not load snapshot log — '+esc(String(err))+'</div>';\n    });\n}\n\n// ── Tab
     3: Flink TM live logs ────────────────────────────\nfunction _fetchFlinkTmLog(srcId,
     showLoading){\n  var wrap = document.getElementById('src-logs-wrap');\n  if(!wrap)
     return;\n  if(showLoading) wrap.innerHTML = '<div style=\"padding:10px 14px;color:#8b9ab0\">Loading
-    Flink TM logs…</div>';\n  // Filter to this pipeline's job name\n  var jobName
-    = 'cdc-capture-mongodb-'+srcId;  // best-effort; TM log has all jobs\n  fetch('/api/cdc/flink/logs/tm?lines=200&job_name='+encodeURIComponent(jobName))\n
+    Flink TM logs…</div>';\n  // Build the job name from the current source's type
+    (dynamic, not hardcoded to mongodb)\n  var src = _sources.find(function(s){ return
+    String(s.id) === String(srcId); }) || {};\n  var srcType = (src.source_type ||
+    'oracle').toLowerCase();\n  var jobName = 'cdc-capture-'+srcType+'-'+srcId;\n
+    \ fetch('/api/cdc/flink/logs/tm?lines=200&job_name='+encodeURIComponent(jobName))\n
     \   .then(function(r){ return r.json(); })\n    .then(function(d){\n      var
     logs = d.logs || [];\n      if(!logs.length){\n        // Fallback: show all without
     job filter\n        return fetch('/api/cdc/flink/logs/tm?lines=200')\n          .then(function(r2){
@@ -3418,3 +3439,4 @@ kind: ConfigMap
 metadata:
   creationTimestamp: null
   name: cdc-replication-html
+  namespace: access
