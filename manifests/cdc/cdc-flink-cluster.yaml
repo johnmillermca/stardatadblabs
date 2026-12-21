@@ -157,14 +157,17 @@ spec:
                         - worker8.local
                         - worker7.local
           podAntiAffinity:
-            # Hard spread: force each TM onto a different node (worker7 vs worker8)
-            # This ensures TMs don't all pile onto worker8
-            requiredDuringSchedulingIgnoredDuringExecution:
-              - labelSelector:
-                  matchLabels:
-                    component: taskmanager
-                    app: cdc-flink-cluster
-                topologyKey: kubernetes.io/hostname
+            # Strongly prefer different nodes (worker7 vs worker8).
+            # preferred (not required) because local-path ephemeral PVCs need a
+            # node assignment before provisioning — required anti-affinity deadlocks.
+            preferredDuringSchedulingIgnoredDuringExecution:
+              - weight: 100
+                podAffinityTerm:
+                  labelSelector:
+                    matchLabels:
+                      component: taskmanager
+                      app: cdc-flink-cluster
+                  topologyKey: kubernetes.io/hostname
         containers:
           - name: flink-main-container
             volumeMounts:
