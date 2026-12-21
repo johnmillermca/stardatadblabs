@@ -117,24 +117,30 @@ def write_log_line(pipeline_id: int, phase: str, level: str, message: str) -> No
 #
 # Metrics lines (capture/routing) are written every 30 s.  If the values have
 # not changed since the last write we suppress the line to keep the log clean.
-# We store the last written message per (pipeline_id, phase) key.
-#
-# This is intentionally coarse: a line is suppressed only when the entire
-# message string is identical.  Any value change → line is written.
+# We store a dedup key per (pipeline_id, phase).  The key is an arbitrary
+# string chosen by the caller to represent "what changed" — not the full
+# message (since fields like age= or timestamp change every cycle).
 # ─────────────────────────────────────────────────────────────────────────────
 _last_periodic: dict[tuple[int, str], str] = {}
 
 
-def write_periodic_log_line(pipeline_id: int, phase: str, level: str, message: str) -> None:
+def write_periodic_log_line(pipeline_id: int, phase: str, level: str, message: str,
+                            dedup_key: str | None = None) -> None:
     """
-    Like write_log_line but suppresses exact-duplicate consecutive writes.
-    Use this for metrics/checkpoint lines emitted every monitor cycle.
+    Like write_log_line but suppresses consecutive writes where the meaningful
+    content hasn't changed.
+
+    dedup_key: the value used to detect "nothing changed".  Defaults to the
+    full message (old behaviour).  Pass a stable key (e.g. checkpoint_id,
+    or the integer-hour bucket of a retention window) to avoid spurious writes
+    caused by monotonically-increasing fields like age= or timestamp.
     One-time event lines (START, STOP, errors) must use write_log_line directly.
     """
     key = (pipeline_id, phase)
-    if _last_periodic.get(key) == message:
+    dk  = dedup_key if dedup_key is not None else message
+    if _last_periodic.get(key) == dk:
         return   # unchanged — skip duplicate
-    _last_periodic[key] = message
+    _last_periodic[key] = dk
     write_log_line(pipeline_id, phase, level, message)
 
 
@@ -544,10 +550,13 @@ async def collect_metrics() -> None:
                         sz     = latest.get("state_size")
                         total_chk  = chk_counts.get("total", 0)
                         failed_chk = chk_counts.get("failed", 0)
+                        # dedup_key = checkpoint_id so we only log each
+                        # new completed checkpoint once, not on every 30s poll
                         write_periodic_log_line(p.id, "routing", "INFO",
                             f"Checkpoint #{checkpoint_id} OK — "
                             f"duration={dur_ms}ms, size={sz}B, age={checkpoint_age_s}s, "
-                            f"total={total_chk}, failed={failed_chk}")
+                            f"total={total_chk}, failed={failed_chk}",
+                            dedup_key=str(checkpoint_id))
                 except Exception:
                     pass
 
@@ -578,9 +587,12 @@ async def collect_metrics() -> None:
                         oc.close()
                         if row_a and row_a[0] is not None:
                             oplog_hours = float(row_a[0])
+                            # dedup_key = integer 6-min bucket so we log at most
+                            # once per 0.1 h (~6 min) instead of every 30s poll
                             write_periodic_log_line(p.id, "capture", "INFO",
                                 f"Oracle archive log window: {oplog_hours:.1f} h "
-                                f"({round(oplog_hours/24,1)} days)")
+                                f"({round(oplog_hours/24,1)} days)",
+                                dedup_key=f"oracle_archlog_{int(oplog_hours*10)}")
 
                     elif conn_row and p.source_type == "postgresql":
                         import asyncpg  # type: ignore
@@ -605,9 +617,11 @@ async def collect_metrics() -> None:
                             )
                             if row_w and row_w["wal_hours"] is not None:
                                 oplog_hours = float(row_w["wal_hours"])
+                                # dedup_key = integer 6-min bucket (same as Oracle)
                                 write_periodic_log_line(p.id, "capture", "INFO",
                                     f"PostgreSQL WAL retention window: {oplog_hours:.1f} h "
-                                    f"({round(oplog_hours/24,1)} days)")
+                                    f"({round(oplog_hours/24,1)} days)",
+                                    dedup_key=f"pg_wal_{int(oplog_hours*10)}")
                         finally:
                             await pg.close()
 
