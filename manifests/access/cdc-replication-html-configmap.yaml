@@ -24,7 +24,8 @@ data:
     40px 56px;max-width:1300px}\n\n/* ── CARDS / SHARED ── */\n.card{background:var(--card);border:1px
     solid var(--line);border-radius:10px}\n.btn{border:1px solid var(--line);background:#fff;border-radius:7px;padding:6px
     12px;font:inherit;font-size:13px;font-weight:600;cursor:pointer;white-space:nowrap;color:var(--ink)}\n.btn:hover{background:#f5f6f8}\n.btn.p{background:var(--acc);border-color:var(--acc);color:#fff}\n.btn.p:hover{background:#2b38b0}\n.btn.d{color:var(--err);border-color:#f1c6c6}\n.btn.sm{padding:3px
-    9px;font-size:12px}\n.chip{display:inline-block;font-size:11.5px;font-weight:600;border-radius:10px;padding:2px
+    9px;font-size:12px}\n.log-tab{background:none;border:none;border-bottom:2px solid
+    transparent;padding:6px 14px 8px;font-size:12px;font-weight:500;color:var(--mute);cursor:pointer;border-radius:0;margin-bottom:-1px}\n.log-tab:hover{color:var(--text)}\n.log-tab.log-tab-active{color:var(--acc);border-bottom-color:var(--acc)}\n.chip{display:inline-block;font-size:11.5px;font-weight:600;border-radius:10px;padding:2px
     8px;background:#eff1f4;color:var(--mute);white-space:nowrap}\n.chip.ok{background:var(--ok-bg);color:var(--ok)}\n.chip.w{background:var(--warn-bg);color:var(--warn)}\n.chip.e{background:var(--err-bg);color:var(--err)}\n.chip.a{background:var(--acc-bg);color:var(--acc)}\n.sub{color:var(--mute);font-size:12.5px}\n.dot{width:8px;height:8px;border-radius:50%;display:inline-block;vertical-align:middle}\n.dot.g{background:var(--ok)}.dot.y{background:#f08c00}.dot.r{background:var(--err)}.dot.n{background:#adb5bd}\n\n/*
     ── KPI ── */\n.kpi-g{display:grid;gap:14px}\n.kc{background:var(--card);border:1px
     solid var(--line);border-radius:10px;padding:14px 16px}\n.kc small{display:block;font-size:12px;color:var(--mute);margin-bottom:4px}\n.kc
@@ -60,7 +61,7 @@ data:
     var(--line);border-radius:14px;padding:3px 10px;font-size:12.5px;background:#fff;cursor:pointer}\n.pill.on{border-color:var(--acc);background:var(--acc-bg);color:var(--acc);font-weight:600}\n\n/*
     ── ALERT ITEM ── */\n.ali{padding:12px 14px;border-bottom:1px solid var(--line2);cursor:pointer}\n.ali:last-child{border-bottom:0}\n.ali:hover{background:#f9fafb}\n.ali.on{background:var(--acc-bg);border-left:3px
     solid var(--acc)}\n\n/* ── SETTINGS ── */\n.sn{padding:9px 14px;border-radius:7px;font-weight:600;font-size:13.5px;color:var(--mute);cursor:pointer}\n.sn.on{background:var(--acc-bg);color:var(--acc)}\n.prm{display:grid;grid-template-columns:1.6fr
-    160px 1fr;gap:12px;align-items:center;padding:10px 16px;border-bottom:1px solid
+    1fr auto;gap:12px;align-items:start;padding:12px 16px;border-bottom:1px solid
     var(--line2)}\n.prm:last-child{border-bottom:0}\n.prm.chg{background:#fffaf0}\n.ky{display:grid;grid-template-columns:72px
     1fr;gap:0 6px;margin-top:3px;font-size:11px}\n.ky span{color:var(--mute)}.ky code{font-family:var(--mono);font-size:11px;color:var(--faint)}\n.ky
     .me{color:var(--acc);font-weight:600}.ky .me+code{color:var(--ink)}\n.rs{font-size:11.5px;color:var(--mute)}.rs.rst{color:var(--warn);font-weight:600}\n.res{display:flex;gap:10px;padding:8px
@@ -249,13 +250,8 @@ data:
     for this table\">Slots / TM</th>\n            <th style=\"width:90px\" title=\"tm_replicas
     × tm_slots\">Parallelism</th>\n          </tr></thead>\n          <tbody id=\"tm-assign-tbody\"><tr><td
     colspan=\"5\" class=\"empty\">Loading table assignments…</td></tr></tbody>\n        </table>\n
-    \     </div>\n    </div>\n  </div>\n\n  <div style=\"display:grid;grid-template-columns:280px
-    1fr;gap:18px\">\n    <div class=\"card\">\n      <div style=\"padding:12px 16px;border-bottom:1px
-    solid var(--line)\"><b>Databases / schemas</b></div>\n      <div id=\"src-db-list\"></div>\n
-    \     <div style=\"padding:12px 16px;border-top:1px solid var(--line)\">\n        <b
-    style=\"font-size:13px\">Lag, last 24 h</b>\n        <div id=\"src-lag-chart\"
-    style=\"display:flex;align-items:end;gap:2px;height:44px;margin-top:6px\"></div>\n
-    \     </div>\n    </div>\n    <div class=\"card\">\n    <div style=\"display:flex;gap:10px;align-items:center;padding:12px
+    \     </div>\n    </div>\n  </div>\n\n  <div style=\"display:grid;grid-template-columns:1fr;gap:18px\">\n
+    \   <div class=\"card\">\n    <div style=\"display:flex;gap:10px;align-items:center;padding:12px
     16px;border-bottom:1px solid var(--line)\">\n      <b id=\"src-coll-label\" style=\"white-space:nowrap\">—</b>\n
     \     <div class=\"search-row\" style=\"flex:1\"><svg width=\"13\" height=\"13\"
     viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\"><circle
@@ -271,16 +267,50 @@ data:
     onclick=\"toggleAllCollCheckboxes(this)\" title=\"Select all\" style=\"cursor:pointer\"></th><th>Collection
     / table</th><th>Lands in Doris</th><th>State</th><th>Lag</th><th>Changes / s</th><th>Deletes</th><th>History</th><th
     style=\"min-width:160px\"></th></tr></thead><tbody id=\"coll-tbody\"></tbody></table></div>\n
-    \ </div>\n  </div>\n\n  <!-- ── Capture logs ── -->\n  <div class=\"card\" style=\"margin-top:18px\">\n
-    \   <div style=\"display:flex;align-items:center;justify-content:space-between;padding:12px
-    16px;border-bottom:1px solid var(--line)\">\n      <div style=\"display:flex;align-items:center;gap:10px;flex-wrap:wrap\">\n
-    \       <b>Capture logs</b>\n        <span class=\"sub\" style=\"font-size:11px\"
-    title=\"Raw log file from /staging/logs/pipeline-{id}.log — newest lines at top.
-    Rotated at 50 MB.\">Last 500 lines · raw · stored on PVC /staging/logs/</span>\n
-    \     </div>\n      <button class=\"btn sm\" onclick=\"loadCaptureLogs(_curSrcId)\">↻
-    Refresh</button>\n    </div>\n    <div id=\"src-logs-wrap\" style=\"font-family:var(--mono);font-size:12px;line-height:1.5;max-height:360px;overflow-y:auto;padding:0;background:#0f1117\">\n
+    \ </div>\n  </div>\n\n  <!-- ── Live replication progress card ── -->\n  <div
+    class=\"card\" id=\"prog-card\" style=\"margin-top:18px;display:none\">\n    <div
+    style=\"padding:10px 16px 0;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center\">\n
+    \     <b style=\"font-size:13px\">Replication progress</b>\n      <span class=\"sub\"
+    id=\"prog-updated\" style=\"font-size:11px\"></span>\n    </div>\n    <div style=\"padding:12px
+    16px;display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px
+    20px\" id=\"prog-grid\">\n      <div>\n        <div class=\"sub\" style=\"font-size:11px\">Phase</div>\n
+    \       <div id=\"prog-phase\" style=\"font-weight:600;font-size:14px\">—</div>\n
+    \     </div>\n      <div>\n        <div class=\"sub\" style=\"font-size:11px\">Rows
+    read (source)</div>\n        <div id=\"prog-rows-src\" style=\"font-weight:600;font-size:14px\">—</div>\n
+    \     </div>\n      <div>\n        <div class=\"sub\" style=\"font-size:11px\">Rows
+    loaded (Doris)</div>\n        <div id=\"prog-rows-doris\" style=\"font-weight:600;font-size:14px\">—</div>\n
+    \     </div>\n      <div>\n        <div class=\"sub\" style=\"font-size:11px\">Data
+    loaded</div>\n        <div id=\"prog-bytes\" style=\"font-weight:600;font-size:14px\">—</div>\n
+    \     </div>\n      <div>\n        <div class=\"sub\" style=\"font-size:11px\">Change
+    rate</div>\n        <div id=\"prog-rate\" style=\"font-weight:600;font-size:14px\">—</div>\n
+    \     </div>\n      <div>\n        <div class=\"sub\" style=\"font-size:11px\">Oplog
+    lag</div>\n        <div id=\"prog-lag\" style=\"font-weight:600;font-size:14px\">—</div>\n
+    \     </div>\n      <div>\n        <div class=\"sub\" style=\"font-size:11px\">Checkpoint
+    #</div>\n        <div id=\"prog-ckpt-id\" style=\"font-weight:600;font-size:14px\">—</div>\n
+    \     </div>\n      <div>\n        <div class=\"sub\" style=\"font-size:11px\">Checkpoint
+    age</div>\n        <div id=\"prog-ckpt-age\" style=\"font-weight:600;font-size:14px\">—</div>\n
+    \     </div>\n      <div>\n        <div class=\"sub\" style=\"font-size:11px\">Checkpoint
+    duration</div>\n        <div id=\"prog-ckpt-dur\" style=\"font-weight:600;font-size:14px\">—</div>\n
+    \     </div>\n      <div>\n        <div class=\"sub\" style=\"font-size:11px\">Checkpoints
+    (ok / failed)</div>\n        <div id=\"prog-ckpt-counts\" style=\"font-weight:600;font-size:14px\">—</div>\n
+    \     </div>\n      <div>\n        <div class=\"sub\" style=\"font-size:11px\">Doris
+    flushes ok</div>\n        <div id=\"prog-flushes\" style=\"font-weight:600;font-size:14px\">—</div>\n
+    \     </div>\n      <div>\n        <div class=\"sub\" style=\"font-size:11px\">Job
+    uptime</div>\n        <div id=\"prog-uptime\" style=\"font-weight:600;font-size:14px\">—</div>\n
+    \     </div>\n    </div>\n  </div>\n\n  <!-- ── Capture logs ── -->\n  <div class=\"card\"
+    style=\"margin-top:18px\">\n    <div style=\"display:flex;align-items:center;justify-content:space-between;padding:10px
+    16px 0;border-bottom:1px solid var(--line)\">\n      <div style=\"display:flex;align-items:center;gap:0;flex-wrap:wrap\">\n
+    \       <button id=\"log-tab-pipeline\" class=\"log-tab log-tab-active\" onclick=\"switchLogTab('pipeline')\">Pipeline</button>\n
+    \       <button id=\"log-tab-snapshot\" class=\"log-tab\" onclick=\"switchLogTab('snapshot')\">Snapshot</button>\n
+    \       <button id=\"log-tab-flink\"    class=\"log-tab\" onclick=\"switchLogTab('flink')\">Flink
+    TM</button>\n      </div>\n      <div style=\"display:flex;align-items:center;gap:8px;padding-bottom:8px\">\n
+    \       <span class=\"sub\" id=\"log-tab-hint\" style=\"font-size:11px\">Last
+    500 lines · PVC /staging/logs/</span>\n        <button class=\"btn sm\" onclick=\"refreshCurrentLogTab()\">↻
+    Refresh</button>\n      </div>\n    </div>\n    <div id=\"src-logs-wrap\" style=\"font-family:var(--mono);font-size:12px;line-height:1.5;max-height:360px;overflow-y:auto;padding:0;background:#0f1117\">\n
     \     <div class=\"sub\" style=\"font-family:inherit;padding:12px 16px;color:#8b9ab0\">Loading…</div>\n
-    \   </div>\n  </div>\n</div>\n</div>\n\n<!-- ══════════════════════════════════════════════════════════\n
+    \   </div>\n  </div>\n  <!-- hidden elements kept for JS compatibility -->\n  <div
+    id=\"src-db-list\" style=\"display:none\"></div>\n  <div id=\"src-lag-chart\"
+    style=\"display:none\"></div>\n</div>\n</div>\n\n<!-- ══════════════════════════════════════════════════════════\n
     \    PAGE: COLLECTION DETAIL\n══════════════════════════════════════════════════════════
     -->\n<div id=\"pg-coll\" class=\"pg\">\n<div class=\"wrap\">\n  <div class=\"sub\"
     style=\"margin-bottom:10px\"><a href=\"#\" onclick=\"goBackToSource()\" style=\"color:var(--acc)\"
@@ -309,7 +339,28 @@ data:
     \     </div>\n      <div>\n        <span class=\"sub\" style=\"font-size:11px;display:block\">Doris
     target table</span>\n        <input class=\"inp\" id=\"coll-doris-table\" style=\"width:220px;margin-top:3px\"
     placeholder=\"e.g. ods_oracle_cache_testing.customers\" onblur=\"saveCollDorisTarget()\">\n
-    \     </div>\n    </div>\n  </div>\n  <div style=\"display:grid;grid-template-columns:1.05fr
+    \     </div>\n    </div>\n  </div>\n\n  <!-- ── Task Manager assignment ─────────────────────────────────────
+    -->\n  <div class=\"card\" style=\"margin-bottom:16px;padding:14px 16px\" id=\"tm-assign-card\">\n
+    \   <div style=\"display:flex;align-items:center;justify-content:space-between;margin-bottom:10px\">\n
+    \     <div>\n        <b>Task Manager assignment</b>\n        <span class=\"sub\"
+    style=\"margin-left:8px;font-size:12px\">Controls parallelism for initial load
+    and streaming (MongoDB · Oracle · PostgreSQL)</span>\n      </div>\n      <span
+    class=\"chip\" id=\"tm-effective-chip\" style=\"background:#f0f4ff;color:#3b5bdb;border:1px
+    solid #c5d0fa\">—</span>\n    </div>\n    <div style=\"display:flex;gap:20px;align-items:flex-end;flex-wrap:wrap\">\n
+    \     <div>\n        <label class=\"sub\" style=\"font-size:11px;display:block;margin-bottom:3px\">TM
+    replicas <span class=\"sub\">(number of TM pods)</span></label>\n        <input
+    type=\"number\" class=\"inp\" id=\"tm-replicas-inp\" min=\"1\" max=\"12\" style=\"width:90px\"
+    value=\"1\">\n      </div>\n      <div>\n        <label class=\"sub\" style=\"font-size:11px;display:block;margin-bottom:3px\">Slots
+    per TM <span class=\"sub\">(reader threads per pod)</span></label>\n        <input
+    type=\"number\" class=\"inp\" id=\"tm-slots-inp\" min=\"1\" max=\"12\" style=\"width:90px\"
+    value=\"1\">\n      </div>\n      <div style=\"padding-bottom:1px\">\n        <span
+    class=\"sub\" style=\"font-size:11px;display:block;margin-bottom:3px\">= effective
+    parallelism</span>\n        <span style=\"font-size:22px;font-weight:700;line-height:1\"
+    id=\"tm-par-preview\">1</span>\n        <span class=\"sub\" style=\"font-size:11px;margin-left:4px\">(clamped
+    to free TM slots at start)</span>\n      </div>\n      <button class=\"btn p\"
+    onclick=\"saveTmAssignment()\" style=\"margin-bottom:1px\">Save &amp; apply on
+    next restart</button>\n    </div>\n    <div id=\"tm-assign-note\" class=\"sub\"
+    style=\"margin-top:8px;font-size:11px\"></div>\n  </div>\n\n  <div style=\"display:grid;grid-template-columns:1.05fr
     1fr;gap:18px\">\n    <div class=\"card\"><div style=\"padding:12px 16px;border-bottom:1px
     solid var(--line);display:flex;align-items:center;justify-content:space-between\"><div><b>Fields</b>
     <span class=\"sub\" id=\"fields-sub\"></span></div><div style=\"display:flex;gap:6px\"><button
@@ -562,19 +613,21 @@ data:
     style=\"margin-bottom:10px\"><a href=\"#\" onclick=\"goBackToSource()\" style=\"color:var(--acc)\"
     id=\"settings-bc\">‹ source</a></div>\n  <div style=\"display:flex;align-items:start;gap:12px;margin-bottom:16px\">\n
     \   <div style=\"flex:1\"><h2 style=\"font-size:28px\" id=\"settings-title\">Settings</h2><div
-    class=\"sub\">Changes go into a draft and are applied after approval, from a savepoint.</div></div>\n
-    \   <button class=\"btn\">Reset to workspace defaults</button>\n    <button class=\"btn
-    p\" onclick=\"gotoStep(4)\">Review changes</button>\n  </div>\n  <div style=\"display:grid;grid-template-columns:220px
+    class=\"sub\" id=\"settings-src-sub\">Changes are applied from a savepoint unless
+    a TM restart is required.</div></div>\n    <button class=\"btn\" onclick=\"resetAllSettings()\">Reset
+    to workspace defaults</button>\n    <button class=\"btn p\" onclick=\"goBackToSource()\">‹
+    Back to source</button>\n  </div>\n  <div style=\"display:grid;grid-template-columns:220px
     1fr;gap:18px\">\n    <div class=\"card\" style=\"padding:8px\">\n      <div class=\"sn
-    on\" onclick=\"showSettSection('reading')\">Reading from the source</div>\n      <div
-    class=\"sn\" onclick=\"showSettSection('flink')\">Flink job</div>\n      <div
-    class=\"sn\" onclick=\"showSettSection('doris')\">Writing to Doris</div>\n      <div
-    class=\"sn\" onclick=\"showSettSection('alerts')\">Alerts and schedule</div>\n
-    \     <div class=\"sn\" onclick=\"showSettSection('advanced')\">Advanced options</div>\n
-    \     <div style=\"border-top:1px solid var(--line2);margin-top:8px;padding:10px
-    8px 4px\" class=\"sub\">Same settings for every source type. The console turns
-    each one into the right option for MongoDB, PostgreSQL or Oracle.</div>\n    </div>\n
-    \   <div id=\"sett-panels\"></div>\n  </div>\n</div>\n</div>\n\n<!-- ══════════════════════════════════════════════════════════\n
+    on\"  id=\"sn-snapshot\"    onclick=\"showSettSection('snapshot')\">\U0001F4F8
+    Snapshot</div>\n      <div class=\"sn\"     id=\"sn-streaming\"   onclick=\"showSettSection('streaming')\">⚡
+    Streaming (CDC)</div>\n      <div class=\"sn\"     id=\"sn-doris\"       onclick=\"showSettSection('doris')\">\U0001F3ED
+    Doris sink</div>\n      <div class=\"sn\"     id=\"sn-job\"         onclick=\"showSettSection('job')\">⚙
+    Job &amp; cluster</div>\n      <div class=\"sn\"     id=\"sn-passthrough\" onclick=\"showSettSection('passthrough')\">\U0001F527
+    Pass-through</div>\n      <div class=\"sn\"     id=\"sn-alerts\"      onclick=\"showSettSection('alerts')\">\U0001F514
+    Alerts</div>\n      <div style=\"border-top:1px solid var(--line2);margin-top:8px;padding:10px
+    8px 4px\" class=\"sub\" id=\"sett-src-type-hint\">Parameters shown are filtered
+    for the connected source type.</div>\n    </div>\n    <div id=\"sett-panels\"></div>\n
+    \ </div>\n</div>\n</div>\n\n<!-- ══════════════════════════════════════════════════════════\n
     \    START MODAL\n══════════════════════════════════════════════════════════ -->\n<div
     class=\"modal-bg\" id=\"start-modal\" onclick=\"if(event.target===this)closeModal('start-modal')\">\n
     \ <div class=\"modal\">\n    <h3 id=\"start-modal-title\">Start capture</h3>\n
@@ -959,18 +1012,24 @@ data:
     fallback(e); });\n}\nfunction apiPost(path, body, cb, fail){\n  fetch('/api/cdc'
     + path, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)})\n
     \   .then(function(r){ return r.ok ? r.json() : r.json().then(function(e){ throw
-    new Error(e.detail||'Error '+r.status); }); })\n    .then(cb)\n    .catch(function(e){
-    if(fail) fail(e); else toast('⚠ '+e.message); });\n}\nfunction apiPut(path, body,
-    cb, fail){\n  fetch('/api/cdc' + path, {method:'PUT', headers:{'Content-Type':'application/json'},
+    new Error(typeof e.detail==='string'?e.detail:(e.detail&&e.detail.error)?e.detail.error:e.detail?JSON.stringify(e.detail):'Error
+    '+r.status); }); })\n    .then(cb)\n    .catch(function(e){ if(fail) fail(e);
+    else toast('⚠ '+e.message); });\n}\nfunction apiPut(path, body, cb, fail){\n  fetch('/api/cdc'
+    + path, {method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)})\n
+    \   .then(function(r){ return r.ok ? r.json() : r.json().then(function(e){ throw
+    new Error(typeof e.detail==='string'?e.detail:(e.detail&&e.detail.error)?e.detail.error:e.detail?JSON.stringify(e.detail):'Error
+    '+r.status); }); })\n    .then(cb)\n    .catch(function(e){ if(fail) fail(e);
+    else toast('⚠ '+e.message); });\n}\nfunction apiPatch(path, body, cb, fail){\n
+    \ fetch('/api/cdc' + path, {method:'PATCH', headers:{'Content-Type':'application/json'},
     body:JSON.stringify(body)})\n    .then(function(r){ return r.ok ? r.json() : r.json().then(function(e){
-    throw new Error(e.detail||'Error '+r.status); }); })\n    .then(cb)\n    .catch(function(e){
-    if(fail) fail(e); else toast('⚠ '+e.message); });\n}\nfunction apiDel(path, cb,
-    fail){\n  fetch('/api/cdc' + path, {method:'DELETE'})\n    .then(function(r){\n
-    \     if(r.ok){ cb(); return; }\n      return r.json()\n        .catch(function(){
-    return {}; })\n        .then(function(e){ return Promise.reject(new Error(e.detail
-    || 'HTTP '+r.status)); });\n    })\n    .catch(function(e){ if(fail) fail(e);
-    else toast('⚠ '+(e.message||e)); });\n}\n\n// ═══════════════════════════════════════════════════════════\n//
-    TOAST\n// ═══════════════════════════════════════════════════════════\nfunction
+    throw new Error(typeof e.detail==='string'?e.detail:(e.detail&&e.detail.error)?e.detail.error:e.detail?JSON.stringify(e.detail):'Error
+    '+r.status); }); })\n    .then(cb)\n    .catch(function(e){ if(fail) fail(e);
+    else toast('⚠ '+e.message); });\n}\nfunction apiDel(path, cb, fail){\n  fetch('/api/cdc'
+    + path, {method:'DELETE'})\n    .then(function(r){\n      if(r.ok){ cb(); return;
+    }\n      return r.json()\n        .catch(function(){ return {}; })\n        .then(function(e){
+    return Promise.reject(new Error(e.detail || 'HTTP '+r.status)); });\n    })\n
+    \   .catch(function(e){ if(fail) fail(e); else toast('⚠ '+(e.message||e)); });\n}\n\n//
+    ═══════════════════════════════════════════════════════════\n// TOAST\n// ═══════════════════════════════════════════════════════════\nfunction
     toast(msg){ var t=document.getElementById('toast'); t.textContent=msg; t.classList.add('show');
     setTimeout(function(){t.classList.remove('show');},2800); }\n\n// ═══════════════════════════════════════════════════════════\n//
     NAVIGATION\n// ═══════════════════════════════════════════════════════════\nvar
@@ -982,7 +1041,7 @@ data:
     }\n  else if(tab==='connections'){ showPg('connections'); loadConnectionsPage();
     }\n  else if(tab==='setup'){ showPg('setup');       loadConnections(function(){
     gotoStep(_setupStep||1); }); }\n  else if(tab==='settings'){ showPg('settings');
-    showSettSection('reading'); }\n}\nfunction goBackToSource(){ if(_curSrcId){ showSourceDetail(_curSrcId);
+    showSettSection('snapshot'); }\n}\nfunction goBackToSource(){ if(_curSrcId){ showSourceDetail(_curSrcId);
     } else { showTab('sources'); } }\n\n// ═══════════════════════════════════════════════════════════\n//
     SOURCES LIST\n// ═══════════════════════════════════════════════════════════\nfunction
     stateChip(s){\n  var sl = (s||'').toLowerCase();\n  var display = {\n    'running':
@@ -1121,7 +1180,8 @@ data:
     → Doris';\n    renderDbList(src, conn);\n    renderLagChart(srcId);\n    renderCollections();\n
     \   _loadCollectionsForSource(srcId);\n    // Load raw logs for this source\n
     \   loadCaptureLogs(srcId);\n    // Load Task Manager status for this source\n
-    \   loadTMStatus(srcId);\n  }, function(){ toast('Could not load source details');
+    \   loadTMStatus(srcId);\n    // Load live replication progress card\n    loadProgressCard(srcId,
+    src.flink_job_id || '');\n  }, function(){ toast('Could not load source details');
     });\n}\n\nvar _srcColls      = [];\nvar _srcDetailSrcType = '';   // source_type
     of the currently open source detail\nvar _srcRateUnit   = 's';     // per-source
     detail rate unit: 's' | 'min' | 'hr' | 'day'\n\nfunction setSrcRateUnit(unit,
@@ -1243,23 +1303,84 @@ data:
     2px 0 0;opacity:.85\"></div>';\n    }).join('');\n  }, function(){\n    var lag=[3,2,3,2,2,8,4,3,2,3,2,2,3,4,3,2,2,2,2,3,2,2,2,1];\n
     \   el.innerHTML=lag.map(function(v){\n      return '<div title=\"'+v+' s\" style=\"flex:1;height:'+Math.max(6,v/8*100)+'%;background:var(--acc);border-radius:2px
     2px 0 0;opacity:.85\"></div>';\n    }).join('');\n  });\n}\n\n// ═══════════════════════════════════════════════════════════\n//
-    CAPTURE LOGS  — raw log file viewer\n// Fetches /api/cdc/logs/{id}/raw (plain
-    text, newest-first)\n// and renders each line with syntax colouring directly in
-    the\n// dark terminal panel.  No filter tabs — the full file is shown\n// so every
-    STOP/START entry is always visible.\n// Auto-refreshes every 10 s while the source
-    detail page is open.\n// ═══════════════════════════════════════════════════════════\n\n//
+    REPLICATION PROGRESS CARD\n// Auto-refreshes every 10 s while source detail is
+    open.\n// Calls GET /api/cdc/logs/{id}/progress?flink_job_id=...\n// ═══════════════════════════════════════════════════════════\n\nvar
+    _progTimer    = null;\nvar _progJobId    = '';\n\nfunction loadProgressCard(srcId,
+    flinkJobId){\n  _progJobId = flinkJobId || '';\n  _clearProgTimer();\n  _fetchProgress(srcId);\n
+    \ _progTimer = setInterval(function(){ _fetchProgress(srcId); }, 10000);\n}\n\nfunction
+    _clearProgTimer(){\n  if(_progTimer){ clearInterval(_progTimer); _progTimer =
+    null; }\n}\n\nfunction _fetchProgress(srcId){\n  if(!srcId) return;\n  var url
+    = '/api/cdc/logs/'+srcId+'/progress';\n  if(_progJobId) url += '?flink_job_id='+encodeURIComponent(_progJobId);\n
+    \ fetch(url)\n    .then(function(r){ return r.json(); })\n    .then(function(d){
+    _renderProgress(d); })\n    .catch(function(){ /* silent — card stays hidden */
+    });\n}\n\nfunction _renderProgress(d){\n  var card = document.getElementById('prog-card');\n
+    \ if(!card) return;\n  if(!d || !d.available){\n    card.style.display = 'none';\n
+    \   return;\n  }\n  card.style.display = '';\n\n  function set(id, val){ var el=document.getElementById(id);
+    if(el) el.textContent=val||'—'; }\n  function setColor(id, color){ var el=document.getElementById(id);
+    if(el) el.style.color=color||''; }\n\n  // Phase\n  var phase = d.phase || '—';\n
+    \ var phaseLabel = phase === 'initial_load' ? '⬇ Initial load' : '⟳ Incremental
+    (CDC)';\n  var phaseColor = phase === 'initial_load' ? '#56d6d6' : '#3fb950';\n
+    \ set('prog-phase', phaseLabel);\n  setColor('prog-phase', phaseColor);\n\n  //
+    Source rows\n  var srcRows = (d.source||{}).rows_read || 0;\n  set('prog-rows-src',
+    srcRows.toLocaleString());\n\n  // Sink rows\n  var sinkRows = (d.sink||{}).rows_to_doris
+    || 0;\n  set('prog-rows-doris', sinkRows.toLocaleString());\n\n  // Bytes\n  var
+    mb = (d.sink||{}).mb_loaded || 0;\n  set('prog-bytes', mb >= 1 ? mb.toFixed(1)+'
+    MB' : ((d.sink||{}).bytes_loaded||0).toLocaleString()+' B');\n\n  // Rate\n  var
+    rate = (d.source||{}).rate_per_sec || 0;\n  set('prog-rate', rate > 0.001 ? rate.toFixed(1)+'
+    rows/s' : '0.0 rows/s');\n\n  // Lag\n  var lag = d.lag_ms;\n  if(lag != null
+    && lag >= 0){\n    set('prog-lag', lag < 1000 ? lag+'ms' : (lag/1000).toFixed(1)+'s');\n
+    \   setColor('prog-lag', lag > 60000 ? '#ff7b72' : lag > 5000 ? '#e3b341' : '#3fb950');\n
+    \ } else {\n    set('prog-lag', '—');\n    setColor('prog-lag', '');\n  }\n\n
+    \ // Checkpoint\n  var ckpt = d.checkpoint || {};\n  set('prog-ckpt-id', ckpt.id
+    != null ? '#'+ckpt.id : '—');\n  if(ckpt.age_s != null){\n    var a = ckpt.age_s;\n
+    \   var ageStr = a < 60 ? a+'s' : a < 3600 ? Math.round(a/60)+'m' : Math.round(a/3600)+'h';\n
+    \   set('prog-ckpt-age', ageStr+' ago');\n    setColor('prog-ckpt-age', a > 300
+    ? '#ff7b72' : a > 90 ? '#e3b341' : '#3fb950');\n  } else {\n    set('prog-ckpt-age',
+    '—');\n    setColor('prog-ckpt-age', '');\n  }\n  set('prog-ckpt-dur', ckpt.duration_ms
+    != null ? ckpt.duration_ms+'ms' : '—');\n  set('prog-ckpt-counts',\n    ckpt.completed
+    != null\n      ? ckpt.completed+' / '+(ckpt.failed||0)\n      : '—');\n  setColor('prog-ckpt-counts',
+    (ckpt.failed||0) > 0 ? '#ff7b72' : '');\n\n  // Flushes\n  var fok = (d.sink||{}).flush_ok
+    || 0;\n  var ferr = (d.sink||{}).flush_errors || 0;\n  set('prog-flushes', fok+(ferr>0?'
+    ('+ferr+' errors)':''));\n  setColor('prog-flushes', ferr > 0 ? '#ff7b72' : '');\n\n
+    \ // Uptime\n  var up = d.uptime_s || 0;\n  var upStr = up < 60 ? up+'s' : up
+    < 3600 ? Math.round(up/60)+'m' : Math.round(up/3600)+'h '+Math.round((up%3600)/60)+'m';\n
+    \ set('prog-uptime', upStr);\n\n  // Updated timestamp\n  var hint = document.getElementById('prog-updated');\n
+    \ if(hint) hint.textContent = 'live · updated '+new Date().toLocaleTimeString();\n}\n\n//
+    Hook: when page changes away from source detail, stop progress polling\nvar _origStopLogAutoRefresh
+    = typeof _stopLogAutoRefresh === 'function' ? _stopLogAutoRefresh : function(){};\nfunction
+    stopAllSourcePolling(){\n  _clearProgTimer();\n  _stopLogAutoRefresh();\n}\n\n//
+    ═══════════════════════════════════════════════════════════\n// CAPTURE LOGS —
+    tabbed log panel\n//\n// Tab 1: Pipeline  — /api/cdc/logs/{id}/raw  (plain text,
+    newest-first)\n// Tab 2: Snapshot  — /api/cdc/logs/{id}/snapshot  (JSON, MongoDB
+    initial load)\n// Tab 3: Flink TM  — /api/cdc/flink/logs/tm?lines=200  (live TM/JM
+    filtered lines)\n//\n// Auto-refreshes every 10 s while the source detail page
+    is open.\n// ═══════════════════════════════════════════════════════════\n\n//
     shims kept for call-sites inside execTableStop / execTableStart\nvar _logPhaseFilter
     = '';\nvar _logLevelFilter = '';\nfunction setLogLevel(el, phase, level){ loadCaptureLogs(_curSrcId);
-    }\n\nvar _logAutoRefreshTimer = null;\n\nfunction _startLogAutoRefresh(srcId){\n
-    \ _stopLogAutoRefresh();\n  _logAutoRefreshTimer = setInterval(function(){\n    _fetchRawLog(srcId,
-    false);  // silent: don't show \"Loading…\" on auto-refresh\n  }, 10000);\n}\n\nfunction
+    }\n\nvar _logAutoRefreshTimer = null;\nvar _activeLogTab        = 'pipeline';\n\nfunction
+    _startLogAutoRefresh(srcId){\n  _stopLogAutoRefresh();\n  _logAutoRefreshTimer
+    = setInterval(function(){\n    _fetchCurrentTab(srcId, false);\n  }, 10000);\n}\n\nfunction
     _stopLogAutoRefresh(){\n  if(_logAutoRefreshTimer){ clearInterval(_logAutoRefreshTimer);
     _logAutoRefreshTimer = null; }\n}\n\nfunction loadCaptureLogs(srcId){\n  if(!srcId)
     return;\n  var wrap = document.getElementById('src-logs-wrap');\n  if(!wrap) return;\n
     \ wrap.innerHTML = '<div style=\"padding:10px 14px;color:#8b9ab0\">Loading…</div>';\n
-    \ _fetchRawLog(srcId, false);\n  _startLogAutoRefresh(srcId);\n}\n\nfunction _fetchRawLog(srcId,
-    showLoading){\n  var wrap = document.getElementById('src-logs-wrap');\n  if(!wrap)
-    return;\n  if(showLoading) wrap.innerHTML = '<div style=\"padding:10px 14px;color:#8b9ab0\">Loading…</div>';\n
+    \ _activeLogTab = 'pipeline';\n  _setActiveTabUI('pipeline');\n  _fetchCurrentTab(srcId,
+    false);\n  _startLogAutoRefresh(srcId);\n}\n\nfunction refreshCurrentLogTab(){\n
+    \ if(_curSrcId) _fetchCurrentTab(_curSrcId, true);\n}\n\nfunction switchLogTab(tab){\n
+    \ _activeLogTab = tab;\n  _setActiveTabUI(tab);\n  if(_curSrcId) _fetchCurrentTab(_curSrcId,
+    true);\n}\n\nfunction _setActiveTabUI(tab){\n  ['pipeline','snapshot','flink'].forEach(function(t){\n
+    \   var el = document.getElementById('log-tab-'+t);\n    if(el) el.className =
+    'log-tab' + (t===tab ? ' log-tab-active' : '');\n  });\n  var hints = {\n    pipeline:
+    'Last 500 lines · raw · PVC /staging/logs/',\n    snapshot: 'MongoDB snapshot
+    progress · /staging/logs/ [snapshot] phase',\n    flink:    'Live Flink TM + JM
+    logs · filtered for errors, commits, splits'\n  };\n  var hint = document.getElementById('log-tab-hint');\n
+    \ if(hint) hint.textContent = hints[tab] || '';\n}\n\nfunction _fetchCurrentTab(srcId,
+    showLoading){\n  if(_activeLogTab === 'flink'){\n    _fetchFlinkTmLog(srcId, showLoading);\n
+    \ } else if(_activeLogTab === 'snapshot'){\n    _fetchSnapshotLog(srcId, showLoading);\n
+    \ } else {\n    _fetchRawLog(srcId, showLoading);\n  }\n}\n\n// ── Tab 1: Pipeline
+    raw log ──────────────────────────────\nfunction _fetchRawLog(srcId, showLoading){\n
+    \ var wrap = document.getElementById('src-logs-wrap');\n  if(!wrap) return;\n
+    \ if(showLoading) wrap.innerHTML = '<div style=\"padding:10px 14px;color:#8b9ab0\">Loading…</div>';\n
     \ fetch('/api/cdc/logs/'+srcId+'/raw?lines=500')\n    .then(function(r){\n      if(!r.ok)
     throw new Error('HTTP '+r.status);\n      return r.text();\n    })\n    .then(function(text){\n
     \     _renderRawLog(wrap, text);\n    })\n    .catch(function(err){\n      wrap.innerHTML
@@ -1268,9 +1389,9 @@ data:
     \ if(!lines.length || (lines.length===1 && !lines[0])){\n    wrap.innerHTML =
     '<div style=\"padding:10px 14px;color:#8b9ab0\">No log entries yet — pipeline
     has not started.</div>';\n    return;\n  }\n  var html = lines.map(function(line){\n
-    \   if(!line) return '';\n    // colour coding by content\n    var bg = '', color
-    = '#c9d1d9';\n    if(line.indexOf('[START]') !== -1){\n      bg    = 'background:rgba(46,160,67,0.12);border-left:3px
-    solid #3fb950;padding-left:9px;';\n      color = '#3fb950';\n    } else if(line.indexOf('[STOP]')
+    \   if(!line) return '';\n    var bg = '', color = '#c9d1d9';\n    if(line.indexOf('[START]')
+    !== -1){\n      bg    = 'background:rgba(46,160,67,0.12);border-left:3px solid
+    #3fb950;padding-left:9px;';\n      color = '#3fb950';\n    } else if(line.indexOf('[STOP]')
     !== -1){\n      bg    = 'background:rgba(240,140,0,0.10);border-left:3px solid
     #f08c00;padding-left:9px;';\n      color = '#f0a830';\n    } else if(line.indexOf('[DELETE]')
     !== -1){\n      bg    = 'background:rgba(220,38,38,0.08);border-left:3px solid
@@ -1284,11 +1405,58 @@ data:
     \     color = '#e3b341';\n    } else if(line.indexOf('[routing]') !== -1){\n      color
     = '#484f58';\n    } else if(line.indexOf('[capture]') !== -1){\n      color =
     '#79c0ff';\n    } else if(line.indexOf('[apply]') !== -1){\n      color = '#d2a8ff';\n
-    \   }\n    return '<div style=\"padding:1px 14px;white-space:pre;'+bg+'\"><span
-    style=\"color:'+color+'\">'+esc(line)+'</span></div>';\n  }).join('');\n  wrap.innerHTML
-    = html;\n  // scroll to top — newest lines are first\n  wrap.scrollTop = 0;\n}\n\n//
-    ═══════════════════════════════════════════════════════════\n// TASK MANAGER  —
-    live status + dynamic scale + per-table assignment\n// ═══════════════════════════════════════════════════════════\nvar
+    \   } else if(line.indexOf('[snapshot]') !== -1){\n      color = '#56d6d6';\n
+    \   } else if(line.indexOf('[flink]') !== -1){\n      color = '#a5d6ff';\n    }\n
+    \   return '<div style=\"padding:1px 14px;white-space:pre;'+bg+'\"><span style=\"color:'+color+'\">'+esc(line)+'</span></div>';\n
+    \ }).join('');\n  wrap.innerHTML = html;\n  wrap.scrollTop = 0;\n}\n\n// ── Tab
+    2: Snapshot progress ─────────────────────────────\nfunction _fetchSnapshotLog(srcId,
+    showLoading){\n  var wrap = document.getElementById('src-logs-wrap');\n  if(!wrap)
+    return;\n  if(showLoading) wrap.innerHTML = '<div style=\"padding:10px 14px;color:#8b9ab0\">Loading…</div>';\n
+    \ fetch('/api/cdc/logs/'+srcId+'/snapshot?limit=200')\n    .then(function(r){
+    return r.json(); })\n    .then(function(d){\n      var logs = d.logs || [];\n
+    \     if(!logs.length){\n        wrap.innerHTML = '<div style=\"padding:10px 14px;color:#8b9ab0\">No
+    snapshot log entries yet — start a data refresh to see progress.</div>';\n        return;\n
+    \     }\n      var html = logs.map(function(e){\n        var color = '#56d6d6';\n
+    \       if(e.level==='ERROR') color='#ff7b72';\n        else if(e.level==='WARN')
+    color='#e3b341';\n        return '<div style=\"padding:1px 14px;white-space:pre-wrap\"><span
+    style=\"color:#484f58\">'+esc(e.created_at)+'</span> '+\n               '<span
+    style=\"color:'+color+'\">'+esc(e.message)+'</span></div>';\n      }).join('');\n
+    \     wrap.innerHTML = html;\n      wrap.scrollTop = 0;\n    })\n    .catch(function(err){\n
+    \     wrap.innerHTML = '<div style=\"padding:10px 14px;color:#f08c00\">⚠ Could
+    not load snapshot log — '+esc(String(err))+'</div>';\n    });\n}\n\n// ── Tab
+    3: Flink TM live logs ────────────────────────────\nfunction _fetchFlinkTmLog(srcId,
+    showLoading){\n  var wrap = document.getElementById('src-logs-wrap');\n  if(!wrap)
+    return;\n  if(showLoading) wrap.innerHTML = '<div style=\"padding:10px 14px;color:#8b9ab0\">Loading
+    Flink TM logs…</div>';\n  // Filter to this pipeline's job name\n  var jobName
+    = 'cdc-capture-mongodb-'+srcId;  // best-effort; TM log has all jobs\n  fetch('/api/cdc/flink/logs/tm?lines=200&job_name='+encodeURIComponent(jobName))\n
+    \   .then(function(r){ return r.json(); })\n    .then(function(d){\n      var
+    logs = d.logs || [];\n      if(!logs.length){\n        // Fallback: show all without
+    job filter\n        return fetch('/api/cdc/flink/logs/tm?lines=200')\n          .then(function(r2){
+    return r2.json(); })\n          .then(function(d2){ _renderFlinkLogs(wrap, d2.logs
+    || []); });\n      }\n      _renderFlinkLogs(wrap, logs);\n    })\n    .catch(function(err){\n
+    \     wrap.innerHTML = '<div style=\"padding:10px 14px;color:#f08c00\">⚠ Could
+    not load Flink TM logs — '+esc(String(err))+'</div>';\n    });\n}\n\nfunction
+    _renderFlinkLogs(wrap, logs){\n  if(!logs.length){\n    wrap.innerHTML = '<div
+    style=\"padding:10px 14px;color:#8b9ab0\">No Flink TM log entries — cluster may
+    be idle.</div>';\n    return;\n  }\n  var html = logs.map(function(e){\n    var
+    color = '#a5d6ff';\n    var bg    = '';\n    if(e.level==='ERROR' || (e.message||'').indexOf('Exception')!==-1
+    || (e.message||'').indexOf('Caused by')!==-1){\n      color = '#ff7b72';\n      bg
+    \   = 'background:rgba(220,38,38,0.08);border-left:3px solid #f85149;padding-left:9px;';\n
+    \   } else if(e.level==='WARN'){\n      color = '#e3b341';\n    } else if((e.message||'').indexOf('commit
+    txn')!==-1 || (e.message||'').indexOf('DorisCommitter')!==-1){\n      color =
+    '#56d6d6';\n      bg    = 'background:rgba(0,160,160,0.07);border-left:3px solid
+    #00b4b4;padding-left:9px;';\n    } else if((e.message||'').indexOf('Finished reading')!==-1
+    || (e.message||'').indexOf('stream-split')!==-1){\n      color = '#3fb950';\n
+    \     bg    = 'background:rgba(46,160,67,0.07);border-left:3px solid #3fb950;padding-left:9px;';\n
+    \   } else if((e.message||'').indexOf('stream load started')!==-1 || (e.message||'').indexOf('stream
+    load stopped')!==-1){\n      color = '#d2a8ff';\n    }\n    var tmBadge = e.tm_id
+    ? '<span style=\"color:#484f58;font-size:10px\"> ['+esc(e.tm_id)+']</span>' :
+    '';\n    return '<div style=\"padding:1px 14px;white-space:pre-wrap;'+bg+'\">'
+    +\n      '<span style=\"color:#484f58\">'+esc((e.ts||'').substring(0,19))+'</span>
+    ' +\n      '<span style=\"color:'+color+'\">'+esc(e.message||e.raw||'')+'</span>'
+    +\n      tmBadge+'</div>';\n  }).join('');\n  wrap.innerHTML = html;\n  wrap.scrollTop
+    = 0;\n}\n\n// ═══════════════════════════════════════════════════════════\n//
+    TASK MANAGER  — live status + dynamic scale + per-table assignment\n// ═══════════════════════════════════════════════════════════\nvar
     _tmState       = {};   // cached TM cluster info for the current source\nvar _tmAssignments
     = [];   // per-table draft assignment edits (pending save)\n\nfunction loadTMStatus(srcId){\n
     \ if(!srcId) return;\n  // Reset KPI display while loading\n  ['tm-replicas','tm-slots','tm-memory','tm-jobs'].forEach(function(id){\n
@@ -1438,13 +1606,14 @@ data:
     \   })\n  };\n\n  fetch('/api/cdc'+'/sources/'+_curSrcId+'/taskmanagers/table-assignment',
     {\n    method: 'PUT',\n    headers: {'Content-Type':'application/json'},\n    body:
     JSON.stringify(payload)\n  }).then(function(r){ return r.ok ? r.json() : r.json().then(function(e){
-    throw new Error(e.detail||r.status); }); })\n  .then(function(resp){\n    var
-    msg = 'Assignments saved';\n    if(resp.cluster_patch){ msg += ' — cluster auto-scaled
-    to '+resp.cluster_patch.auto_scaled_replicas+' TMs'; }\n    toast(msg);\n    if(saveBtn){
-    saveBtn.disabled=false; saveBtn.textContent='Save assignments'; }\n    setTimeout(function(){
-    loadTMStatus(_curSrcId); }, 3000);\n  })\n  .catch(function(e){\n    toast('⚠
-    Save failed: '+(e.message||e));\n    if(saveBtn){ saveBtn.disabled=false; saveBtn.textContent='Save
-    assignments'; }\n  });\n}\n\n// ─── Cluster-level scale actions ─────────────────────────────────────────────\n\nfunction
+    throw new Error(typeof e.detail==='string'?e.detail:(e.detail&&e.detail.error)?e.detail.error:e.detail?JSON.stringify(e.detail):String(r.status));
+    }); })\n  .then(function(resp){\n    var msg = 'Assignments saved';\n    if(resp.cluster_patch){
+    msg += ' — cluster auto-scaled to '+resp.cluster_patch.auto_scaled_replicas+'
+    TMs'; }\n    toast(msg);\n    if(saveBtn){ saveBtn.disabled=false; saveBtn.textContent='Save
+    assignments'; }\n    setTimeout(function(){ loadTMStatus(_curSrcId); }, 3000);\n
+    \ })\n  .catch(function(e){\n    toast('⚠ Save failed: '+(e.message||e));\n    if(saveBtn){
+    saveBtn.disabled=false; saveBtn.textContent='Save assignments'; }\n  });\n}\n\n//
+    ─── Cluster-level scale actions ─────────────────────────────────────────────\n\nfunction
     scaleTM(delta){\n  if(!_curSrcId) return;\n  var cur = parseInt(document.getElementById('tm-replicas').textContent,
     10);\n  if(isNaN(cur)) return;\n  var next = Math.max(1, Math.min(cur + delta,
     16));\n  if(next === cur) return;\n  var btn = delta > 0 ? document.getElementById('tm-scale-up')
@@ -1510,13 +1679,38 @@ data:
     \   if(dm) dm.value = c.delete_mode || 'mark_deleted';\n    var hi = document.getElementById('coll-history');\n
     \   if(hi) hi.value = c.history_on ? 'true' : 'false';\n    var dt = document.getElementById('coll-doris-table');\n
     \   if(dt) dt.value = (c.doris_db||'')+'.'+(c.doris_table||c.collection_name||'');\n
+    \   // Populate TM assignment card from API data\n    _loadTmAssignment(c);\n
     \   // Load fields from /api/cdc/collections/{id}/fields\n    apiGet('/collections/'+colId+'/fields',
     function(fields){\n      renderFieldsFromApi(fields, colId);\n    }, function(){
     renderFieldsFromApi([], colId); });\n  }, function(){ toast('Could not load collection
-    details'); });\n}\n\nfunction renderFieldsFromApi(fields, colId){\n  var cols
-    = fields.filter(function(f){ return f.lands_as==='column' || !f.lands_as; }).length;\n
-    \ document.getElementById('fields-sub').textContent = '· '+fields.length+' fields
-    · '+cols+' as columns';\n  if(!fields.length){\n    document.getElementById('fields-tbody').innerHTML
+    details'); });\n}\n\n// ── TM assignment helpers ────────────────────────────────────────\nfunction
+    _loadTmAssignment(c){\n  var rep = c.tm_replicas || 1;\n  var slt = c.tm_slots
+    \   || 1;\n  var ri = document.getElementById('tm-replicas-inp');\n  var si =
+    document.getElementById('tm-slots-inp');\n  var pp = document.getElementById('tm-par-preview');\n
+    \ var ch = document.getElementById('tm-effective-chip');\n  var nt = document.getElementById('tm-assign-note');\n
+    \ if(ri) ri.value = rep;\n  if(si) si.value = slt;\n  if(pp) pp.textContent =
+    rep * slt;\n  if(ch) ch.textContent = 'parallelism = ' + (rep * slt);\n  if(nt)
+    nt.textContent = '';\n  // Live preview on input\n  ['tm-replicas-inp','tm-slots-inp'].forEach(function(id){\n
+    \   var el = document.getElementById(id);\n    if(el) el.oninput = function(){\n
+    \     var r = parseInt(document.getElementById('tm-replicas-inp').value)||1;\n
+    \     var s = parseInt(document.getElementById('tm-slots-inp').value)||1;\n      if(pp)
+    pp.textContent = r * s;\n      if(ch) ch.textContent = 'parallelism = ' + (r *
+    s);\n    };\n  });\n}\n\nfunction saveTmAssignment(){\n  if(!_curCollName){ toast('⚠
+    No collection open'); return; }\n  var rep = parseInt(document.getElementById('tm-replicas-inp').value)||1;\n
+    \ var slt = parseInt(document.getElementById('tm-slots-inp').value)||1;\n  if(rep
+    < 1 || slt < 1){ toast('⚠ Values must be ≥ 1'); return; }\n  var nt = document.getElementById('tm-assign-note');\n
+    \ if(nt) nt.textContent = 'Saving…';\n  apiPatch('/collections/'+_curCollName+'/tm-assignment',\n
+    \   {tm_replicas: rep, tm_slots: slt},\n    function(r){\n      var ep = r.effective_parallelism
+    || (rep * slt);\n      var ch = document.getElementById('tm-effective-chip');\n
+    \     var pp = document.getElementById('tm-par-preview');\n      if(ch) ch.textContent
+    = 'parallelism = ' + ep;\n      if(pp) pp.textContent = ep;\n      if(nt) nt.textContent
+    = r.note || ('Saved — effective parallelism = ' + ep + ' on next restart');\n
+    \     toast('TM assignment saved — parallelism = ' + ep + ' on next restart ✓');\n
+    \   },\n    function(e){ if(nt) nt.textContent = '⚠ '+(e.message||e); toast('⚠
+    '+(e.message||e)); }\n  );\n}\n\nfunction renderFieldsFromApi(fields, colId){\n
+    \ var cols = fields.filter(function(f){ return f.lands_as==='column' || !f.lands_as;
+    }).length;\n  document.getElementById('fields-sub').textContent = '· '+fields.length+'
+    fields · '+cols+' as columns';\n  if(!fields.length){\n    document.getElementById('fields-tbody').innerHTML
     = '<tr><td colspan=\"4\" class=\"empty\">No fields sampled yet — click ↻ Refresh
     metadata to sample from source.</td></tr>';\n    return;\n  }\n  var LANDS_LABELS
     = {\n    'column':'Column', 'mask_hash':'Mask:hash', 'mask_last4':'Mask:last4',\n
@@ -1806,16 +2000,17 @@ data:
     \ var url = _editConnId ? '/api/cdc/connections/'+_editConnId : '/api/cdc/connections';\n
     \ var method = _editConnId ? 'PUT' : 'POST';\n  fetch(url, {method:method, headers:{'Content-Type':'application/json'},
     body:JSON.stringify(body)})\n    .then(function(r){ return r.ok ? r.json() : r.json().then(function(e){
-    throw new Error(e.detail||'Save failed'); }); })\n    .then(function(){ closeConnModal();
-    toast('Connection \"'+body.name+'\" saved ✓'); loadConnections(); loadConnectionsPage();
-    })\n    .catch(function(e){ toast('⚠ '+e.message); })\n    .finally(function(){
-    btn.disabled=false; btn.textContent='Save'; });\n}\n\nfunction testConn(){\n  var
-    body = _connBody(); if(!body.name){ toast('⚠ Fill in a name first'); return; }\n
-    \ var resEl = document.getElementById('cm-test-result');\n  var btn   = document.getElementById('cm-test-btn');
-    btn.disabled=true; btn.textContent='Testing…';\n  resEl.style.display='none';\n
-    \ var doTest = function(id){\n    fetch('/api/cdc/connections/'+id+'/test', {method:'POST'})\n
-    \     .then(function(r){ return r.ok ? r.json() : r.json().then(function(e){ throw
-    new Error(e.detail||'Test failed'); }); })\n      .then(function(d){\n        resEl.style.display='block';\n
+    throw new Error(typeof e.detail==='string'?e.detail:(e.detail&&e.detail.error)?e.detail.error:e.detail?JSON.stringify(e.detail):'Save
+    failed'); }); })\n    .then(function(){ closeConnModal(); toast('Connection \"'+body.name+'\"
+    saved ✓'); loadConnections(); loadConnectionsPage(); })\n    .catch(function(e){
+    toast('⚠ '+e.message); })\n    .finally(function(){ btn.disabled=false; btn.textContent='Save';
+    });\n}\n\nfunction testConn(){\n  var body = _connBody(); if(!body.name){ toast('⚠
+    Fill in a name first'); return; }\n  var resEl = document.getElementById('cm-test-result');\n
+    \ var btn   = document.getElementById('cm-test-btn'); btn.disabled=true; btn.textContent='Testing…';\n
+    \ resEl.style.display='none';\n  var doTest = function(id){\n    fetch('/api/cdc/connections/'+id+'/test',
+    {method:'POST'})\n      .then(function(r){ return r.ok ? r.json() : r.json().then(function(e){
+    throw new Error(typeof e.detail==='string'?e.detail:(e.detail&&e.detail.error)?e.detail.error:e.detail?JSON.stringify(e.detail):'Test
+    failed'); }); })\n      .then(function(d){\n        resEl.style.display='block';\n
     \       resEl.style.background = d.ok ? var_ok_bg : var_err_bg;\n        resEl.style.color
     \     = d.ok ? var_ok : var_err;\n        resEl.textContent = d.ok ? '✓ Connection
     successful' : '✗ '+d.error;\n      })\n      .catch(function(e){ resEl.style.display='block';
@@ -1823,13 +2018,15 @@ data:
     '+e.message; })\n      .finally(function(){ btn.disabled=false; btn.textContent='Test
     connection'; });\n  };\n  if(_editConnId){\n    fetch('/api/cdc/connections/'+_editConnId,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})\n
     \     .then(function(r){ return r.ok ? r.json() : r.json().then(function(e){ throw
-    new Error(e.detail||'Save failed'); }); })\n      .then(function(){ doTest(_editConnId);
-    })\n      .catch(function(e){ toast('⚠ '+e.message); btn.disabled=false; btn.textContent='Test
-    connection'; });\n  } else {\n    fetch('/api/cdc/connections',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})\n
+    new Error(typeof e.detail==='string'?e.detail:(e.detail&&e.detail.error)?e.detail.error:e.detail?JSON.stringify(e.detail):'Save
+    failed'); }); })\n      .then(function(){ doTest(_editConnId); })\n      .catch(function(e){
+    toast('⚠ '+e.message); btn.disabled=false; btn.textContent='Test connection';
+    });\n  } else {\n    fetch('/api/cdc/connections',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})\n
     \     .then(function(r){ return r.ok ? r.json() : r.json().then(function(e){ throw
-    new Error(e.detail||'Save failed'); }); })\n      .then(function(d){ _editConnId=d.id;
-    doTest(d.id); loadConnections(); })\n      .catch(function(e){ toast('⚠ '+e.message);
-    btn.disabled=false; btn.textContent='Test connection'; });\n  }\n}\nvar var_ok_bg='#e5f6ec',var_err_bg='#ffeded',var_ok='#1f8a4c',var_err='#c92a2a';\n\nfunction
+    new Error(typeof e.detail==='string'?e.detail:(e.detail&&e.detail.error)?e.detail.error:e.detail?JSON.stringify(e.detail):'Save
+    failed'); }); })\n      .then(function(d){ _editConnId=d.id; doTest(d.id); loadConnections();
+    })\n      .catch(function(e){ toast('⚠ '+e.message); btn.disabled=false; btn.textContent='Test
+    connection'; });\n  }\n}\nvar var_ok_bg='#e5f6ec',var_err_bg='#ffeded',var_ok='#1f8a4c',var_err='#c92a2a';\n\nfunction
     testConnById(id, btn){\n  var orig=btn.textContent; btn.disabled=true; btn.textContent='Testing…';\n
     \ fetch('/api/cdc/connections/'+id+'/test',{method:'POST'})\n    .then(function(r){return
     r.ok?r.json():r.json().then(function(e){throw new Error(e.detail||'failed');});})\n
@@ -2283,7 +2480,7 @@ data:
     {value: String(Math.round(body.snapshot_chunk_size/1000))}, function(){}, function(){});\n
     \   delete body.snapshot_chunk_size;\n  }\n\n  fetch('/api/cdc'+endpoint, {method:'POST',
     headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)})\n    .then(function(r){
-    return r.ok ? r.json() : r.json().then(function(e){ throw new Error(e.detail||'Error
+    return r.ok ? r.json() : r.json().then(function(e){ throw new Error(typeof e.detail==='string'?e.detail:(e.detail&&e.detail.error)?e.detail.error:e.detail?JSON.stringify(e.detail):'Error
     '+r.status); }); })\n    .then(function(r){\n      statusEl.innerHTML = '<span
     style=\"color:var(--ok)\">✓ '+(r.status||'Started')+' — job '+((r.capture_job_id||r.apply_job_id||'').substring(0,8)||'submitted')+'</span>';\n
     \     toast(_startTarget+' started ✓');\n      closeModal('start-modal');\n      setTimeout(function(){
@@ -2304,14 +2501,15 @@ data:
     : [_stopTarget];\n  var done = 0, total = targets.length;\n  targets.forEach(function(t){\n
     \   fetch('/api/cdc/process/'+_curSrcId+'/'+t+'/stop', {method:'POST', headers:{'Content-Type':'application/json'},
     body:JSON.stringify({mode:mode})})\n      .then(function(r){ return r.ok ? r.json()
-    : r.json().then(function(e){ throw new Error(e.detail||r.status); }); })\n      .then(function(r){\n
-    \       done++;\n        if(done >= total){\n          statusEl.innerHTML = '<span
-    style=\"color:var(--ok)\">✓ Stopped — checkpoint saved</span>';\n          toast('Stopped
-    ✓ — checkpoint saved');\n          closeModal('stop-modal');\n          setTimeout(function(){
-    loadProcStatus(_curSrcId); _loadCollectionsForSource(_curSrcId); }, 2000);\n        }\n
-    \     })\n      .catch(function(e){\n        statusEl.innerHTML = '<span style=\"color:var(--err)\">⚠
-    '+esc(e.message||String(e))+'</span>';\n        if(btn){ btn.disabled=false; btn.textContent='Stop';
-    }\n      });\n  });\n}\n\n// ── Add table modal ──────────────────────────────────────────────────────────\n//
+    : r.json().then(function(e){ throw new Error(typeof e.detail==='string'?e.detail:(e.detail&&e.detail.error)?e.detail.error:e.detail?JSON.stringify(e.detail):String(r.status));
+    }); })\n      .then(function(r){\n        done++;\n        if(done >= total){\n
+    \         statusEl.innerHTML = '<span style=\"color:var(--ok)\">✓ Stopped — checkpoint
+    saved</span>';\n          toast('Stopped ✓ — checkpoint saved');\n          closeModal('stop-modal');\n
+    \         setTimeout(function(){ loadProcStatus(_curSrcId); _loadCollectionsForSource(_curSrcId);
+    }, 2000);\n        }\n      })\n      .catch(function(e){\n        statusEl.innerHTML
+    = '<span style=\"color:var(--err)\">⚠ '+esc(e.message||String(e))+'</span>';\n
+    \       if(btn){ btn.disabled=false; btn.textContent='Stop'; }\n      });\n  });\n}\n\n//
+    ── Add table modal ──────────────────────────────────────────────────────────\n//
     Ground-truth state: all values come from real API calls only.\n\nvar _atSrcType
     \     = '';    // 'oracle' | 'postgresql' | 'mongodb'\nvar _atConnId       = null;\nvar
     _atColCache     = [];    // columns from /connections/{id}/columns\nvar _atHasPK
@@ -2838,84 +3036,385 @@ data:
     colId);\n      });\n    }, 800);\n  }, function(e){\n    statusEl.innerHTML =
     '<span style=\"color:var(--err)\">⚠ '+esc(e.message||String(e))+'</span>';\n  });\n}\n\n//
     ═══════════════════════════════════════════════════════════\n// SETTINGS PAGE
-    \ — real API-backed, per-source\n// ═══════════════════════════════════════════════════════════\nvar
-    _settData    = [];   // array from GET /api/cdc/settings/{srcId}\nvar _settSection
-    = 'reading';\n\nfunction showSettSection(sec){\n  _settSection = sec;\n  document.querySelectorAll('.sn').forEach(function(el){\n
-    \   el.classList.toggle('on', el.textContent.toLowerCase().includes(\n      sec==='reading'?'reading':
-    sec==='flink'?'flink': sec==='doris'?'doris': sec==='alerts'?'alerts': sec\n    ));\n
-    \ });\n  if(!_curSrcId){ _renderSettPanel([]); return; }\n  if(_settData.length){\n
-    \   _renderSettPanel(_settData.filter(function(e){ return e.section===sec && e.applies!==false;
-    }));\n    return;\n  }\n  // Load from API\n  apiGet('/settings/'+_curSrcId, function(list){\n
-    \   _settData = list;\n    _renderSettPanel(list.filter(function(e){ return e.section===sec
-    && e.applies!==false; }));\n  }, function(){\n    document.getElementById('sett-panels').innerHTML
-    = '<div class=\"card\" style=\"padding:14px 16px\"><div class=\"sub\" style=\"color:var(--warn)\">Could
-    not load settings — check CDC API.</div></div>';\n  });\n}\n\nfunction _renderSettPanel(entries){\n
-    \ if(!entries.length){\n    document.getElementById('sett-panels').innerHTML =
-    '<div class=\"card\" style=\"padding:14px 16px\"><div class=\"empty\">No settings
-    for this section / source type.</div></div>';\n    return;\n  }\n  var secLabels
-    = {reading:'Reading from the source',flink:'Flink job',doris:'Writing to Doris',alerts:'Alerts
-    and schedule',advanced:'Advanced options'};\n  document.getElementById('sett-panels').innerHTML
-    = '<div class=\"card\">'+\n    '<div style=\"display:flex;justify-content:space-between;align-items:center;padding:12px
-    16px;border-bottom:1px solid var(--line)\">'+\n      '<b>'+esc(secLabels[_settSection]||_settSection)+'</b>'+\n
-    \     '<span class=\"sub\" style=\"font-size:11.5px\">Source: '+esc((_sources.find(function(s){return
-    s.id==_curSrcId;})||{}).name||_curSrcId||'—')+'</span>'+\n    '</div>'+\n    entries.map(function(e){\n
-    \     var isOverridden = e.is_overridden;\n      var val = e.value || e.default
-    || '';\n      var inputId = 'sett-'+e.key;\n      var inputHtml = '';\n      //
-    Choose input type\n      if(e.key === 'log_mining_strategy'){\n        inputHtml
-    = '<select class=\"sel\" id=\"'+inputId+'\" style=\"width:220px;font-size:12.5px\"
-    onchange=\"saveSetting(\\''+e.key+'\\',this.value)\">'+\n          '<option value=\"online_catalog\"'+(val==='online_catalog'?'
-    selected':'')+'>online_catalog (default)</option>'+\n          '<option value=\"redo_log_catalog\"'+(val==='redo_log_catalog'?'
-    selected':'')+'>redo_log_catalog (reliable)</option>'+\n          '</select>';\n
-    \     } else if(e.key === 'log_mining_buffer_type'){\n        inputHtml = '<select
-    class=\"sel\" id=\"'+inputId+'\" style=\"width:220px;font-size:12.5px\" onchange=\"saveSetting(\\''+e.key+'\\',this.value)\">'+\n
-    \         '<option value=\"MEMORY\"'+(val==='MEMORY'?' selected':'')+'>MEMORY
-    (default)</option>'+\n          '<option value=\"INFINISPAN\"'+(val==='INFINISPAN'?'
-    selected':'')+'>INFINISPAN (large txns)</option>'+\n          '</select>';\n      }
-    else if(e.key === 'read_from'){\n        inputHtml = '<select class=\"sel\" id=\"'+inputId+'\"
-    style=\"width:220px;font-size:12.5px\" onchange=\"saveSetting(\\''+e.key+'\\',this.value)\">'+\n
-    \         '<option value=\"secondary_preferred\"'+(val==='secondary_preferred'?'
-    selected':'')+'>Replica if possible</option>'+\n          '<option value=\"primary\"'+(val==='primary'?'
-    selected':'')+'>Primary only</option>'+\n          '</select>';\n      } else
-    if(e.key === 'full_changelog' || e.key === 'daily_savepoint'){\n        inputHtml
-    = '<input class=\"inp\" id=\"'+inputId+'\" value=\"'+esc(val)+'\" style=\"width:220px;font-size:12.5px\"
-    onblur=\"saveSetting(\\''+e.key+'\\',this.value)\">';\n      } else {\n        var
-    inputType = (e.key.endsWith('_s') || e.key.endsWith('_ms') || e.key.includes('_mb')
-    || e.key.includes('size') || e.key.includes('interval')) ? 'number' : 'text';\n
-    \       inputHtml = '<input class=\"'+( isOverridden?'inp':'inp')+'\" id=\"'+inputId+'\"
-    type=\"'+inputType+'\" value=\"'+esc(val)+'\" style=\"width:160px;font-size:12.5px;border-color:'+(isOverridden?'var(--acc)':'var(--line)')+'\"
-    onblur=\"saveSetting(\\''+e.key+'\\',this.value)\">'+(e.unit?' <span class=\"sub\"
-    style=\"font-size:11px\">'+esc(e.unit)+'</span>':'');\n      }\n      var resetBtn
-    = isOverridden\n        ? ' <button class=\"btn sm\" onclick=\"resetSetting(\\''+e.key+'\\')\"
-    title=\"Reset to workspace default\" style=\"margin-left:4px;font-size:11px\">↺</button>'\n
-    \       : '';\n      return '<div class=\"prm'+(isOverridden?' chg':'')+'\">'+\n
-    \       '<div>'+\n          '<b style=\"font-size:13px\">'+esc(e.label)+'</b>'+\n
-    \         '<div class=\"ky\"><span>'+(e.source_types==='all'?'All':''+e.source_types)+'</span><code>'+esc(e.flink_param||e.key)+'</code></div>'+\n
-    \       '</div>'+\n        '<div>'+inputHtml+resetBtn+'</div>'+\n        '<div
-    class=\"rs'+(e.needs_restart?' rst':'')+'\">'+esc(e.needs_restart?'Needs restart
-    · ':'')+esc(e.help||'')+'</div>'+\n      '</div>';\n    }).join('')+\n  '</div>';\n}\n\nfunction
-    saveSetting(key, value){\n  if(!_curSrcId){ toast('⚠ Open a source first'); return;
-    }\n  apiPut('/settings/'+_curSrcId+'/'+key, {value: String(value)}, function(){\n
-    \   toast('Setting \"'+key+'\" saved ✓');\n    // Update local cache\n    var
-    e = _settData.find(function(x){ return x.key===key; });\n    if(e){ e.value=value;
-    e.is_overridden=true; }\n    var el = document.getElementById('sett-'+key);\n
-    \   if(el && el.style) el.style.borderColor = 'var(--acc)';\n  }, function(e){
-    toast('⚠ Save failed: '+(e.message||e)); });\n}\n\nfunction resetSetting(key){\n
-    \ if(!_curSrcId){ return; }\n  fetch('/api/cdc/settings/'+_curSrcId+'/'+key, {method:'DELETE'})\n
-    \   .then(function(r){\n      if(r.status===204||r.ok){\n        toast('Setting
-    \"'+key+'\" reset to workspace default ✓');\n        // Clear local override\n
-    \       var e = _settData.find(function(x){ return x.key===key; });\n        if(e){
-    e.value=e.default; e.is_overridden=false; }\n        // Re-render panel\n        _renderSettPanel(_settData.filter(function(e){
-    return e.section===_settSection && e.applies!==false; }));\n      }\n    })\n
-    \   .catch(function(e){ toast('⚠ Reset failed: '+(e.message||e)); });\n}\n\n//
-    Reload settings when switching to a new source\nvar _origShowSourceDetail = showSourceDetail;\n//
-    Hook into showSourceDetail to also load settings + process status\nvar _origShowSrcDetail2
-    = showSourceDetail;\nshowSourceDetail = function(srcId){\n  _settData = [];  //
-    clear cached settings for previous source\n  _origShowSrcDetail2(srcId);\n  //
-    Load live process status after source detail loads\n  setTimeout(function(){ loadProcStatus(srcId);
-    }, 400);\n};\n\n// ═══════════════════════════════════════════════════════════\n//
+    \ — client-side parameter registry\n// All parameters defined here; API overrides
+    merged on top.\n// PUT /api/cdc/settings/{srcId}/{key}  saves permanently.\n//
+    ═══════════════════════════════════════════════════════════\n\nvar _settSection
+    \  = 'snapshot';\nvar _settOverrides = {};   // {key: value} — loaded from GET
+    /api/cdc/settings/{srcId}\nvar _settSrcType   = '';   // 'oracle' | 'postgresql'
+    | 'mongodb'\nvar _settPassthrough = []; // [{key,value}] — user-managed pass-through
+    rows\n\n// ── Restart badge HTML helpers ────────────────────────────\nfunction
+    _rstBadge(type){\n  if(type==='tm')  return '<span style=\"display:inline-flex;align-items:center;gap:3px;font-size:11px;font-weight:600;color:var(--warn);background:var(--warn-bg);border-radius:8px;padding:2px
+    7px\" title=\"TaskManager pod must restart (~2–5 min). Savepoint is taken first
+    — no data loss.\">\U0001F504 TM Restart</span>';\n  return '<span style=\"display:inline-flex;align-items:center;gap:3px;font-size:11px;font-weight:600;color:var(--acc);background:var(--acc-bg);border-radius:8px;padding:2px
+    7px\" title=\"Job restarts from savepoint (~10–60 s lag spike). Position saved
+    — no data loss, no re-snapshot.\">\U0001F4BE Savepoint</span>';\n}\nfunction _scopeBadge(scope){\n
+    \ if(scope==='table') return '<span style=\"font-size:10.5px;background:#f0faf4;color:var(--ok);border-radius:7px;padding:1px
+    6px;border:1px solid #a3d9b8\" title=\"Only the affected table restarts\">per-table</span>';\n
+    \ return '<span style=\"font-size:10.5px;background:#eff1f4;color:var(--mute);border-radius:7px;padding:1px
+    6px;border:1px solid var(--line2)\" title=\"All tables in this source restart\">all
+    tables</span>';\n}\n\n// ── Full parameter registry — keys MUST match /api/cdc/settings/{srcId}/{key}
+    ──\n// API key names confirmed from GET /api/cdc/settings/{id} response.\n// applies:
+    ['oracle','postgresql','mongodb'] or ['all']\n// restart: 'savepoint' | 'tm'\n//
+    scope:   'table' | 'job'\n// goal:    recommended enterprise value or null\n//
+    flinkParam: the actual Flink/Debezium property name (shown as label only)\nvar
+    _PARAM_REGISTRY = [\n\n  // ── SNAPSHOT section ───────────────────────────────────────────────────────\n
+    \ {section:'snapshot', key:'snapshot_chunk_mb',\n   label:'Snapshot chunk size',
+    unit:'MB',\n   flinkParam:'scan.incremental.snapshot.chunk.size',\n   desc:'MB
+    per split during initial snapshot. Larger = fewer round-trips to source, more
+    TM memory per task. MongoDB uses document count ×1000.',\n   applies:['oracle','postgresql','mongodb'],
+    restart:'savepoint', scope:'table',\n   default:'64', goal:'128', inputType:'number'},\n\n
+    \ {section:'snapshot', key:'snapshot_fetch_size',\n   label:'Rows per snapshot
+    read', unit:'rows',\n   flinkParam:'scan.snapshot.fetch.size',\n   desc:'Rows
+    fetched per round-trip during a snapshot. Raising lowers round-trip count.',\n
+    \  applies:['oracle','postgresql','mongodb'], restart:'savepoint', scope:'table',\n
+    \  default:'1024', goal:null, inputType:'number'},\n\n  {section:'snapshot', key:'parallelism',\n
+    \  label:'Snapshot parallelism', unit:'readers',\n   flinkParam:'scan.parallelism',\n
+    \  desc:'Number of parallel chunk readers during snapshot. Each reader uses one
+    TM slot. Must be ≤ free TM slots.',\n   applies:['oracle','postgresql','mongodb'],
+    restart:'savepoint', scope:'table',\n   default:'4', goal:'8', inputType:'number'},\n\n
+    \ {section:'snapshot', key:'read_from',\n   label:'Read preference',\n   flinkParam:'readPreference',\n
+    \  desc:'MongoDB: read from secondaries to offload the primary. Oracle/PG: ignored.',\n
+    \  applies:['mongodb'], restart:'savepoint', scope:'job',\n   default:'secondary_preferred',
+    goal:null,\n   inputType:'select', options:['secondary_preferred','primary','primaryPreferred','nearest']},\n\n
+    \ {section:'snapshot', key:'full_changelog',\n   label:'Full before/after image',\n
+    \  flinkParam:'scan.full-changelog',\n   desc:'Capture the full row before and
+    after each change. Needed for history tracking and some stream processors.',\n
+    \  applies:['oracle','postgresql','mongodb'], restart:'savepoint', scope:'job',\n
+    \  default:'true', goal:null, inputType:'bool'},\n\n  // ── STREAMING section
+    ──────────────────────────────────────────────────────\n  {section:'streaming',
+    key:'poll_max_batch_size',\n   label:'Poll batch size', unit:'events',\n   flinkParam:'debezium.max.batch.size',\n
+    \  desc:'Maximum change events returned per poll cycle from the source log.',\n
+    \  applies:['oracle','postgresql'], restart:'savepoint', scope:'job',\n   default:'2048',
+    goal:null, inputType:'number'},\n\n  {section:'streaming', key:'heartbeat_s',\n
+    \  label:'Heartbeat interval', unit:'s',\n   flinkParam:'debezium.heartbeat.interval.ms',\n
+    \  desc:'Keeps the log position (oplog/WAL/SCN) advancing on quiet collections.
+    Prevents resume-token expiry. Recommended: 30.',\n   applies:['oracle','postgresql','mongodb'],
+    restart:'savepoint', scope:'job',\n   default:'30', goal:'30', inputType:'number'},\n\n
+    \ {section:'streaming', key:'log_mining_strategy',\n   label:'LogMiner strategy',\n
+    \  flinkParam:'debezium.log.mining.strategy',\n   desc:'Oracle only. online_catalog
+    is faster; redo_log_catalog is more reliable when schema changes are frequent.',\n
+    \  applies:['oracle'], restart:'savepoint', scope:'job',\n   default:'online_catalog',
+    goal:null,\n   inputType:'select', options:['online_catalog','redo_log_catalog']},\n\n
+    \ {section:'streaming', key:'log_mining_buffer_type',\n   label:'LogMiner buffer',\n
+    \  flinkParam:'debezium.log.buffer.location',\n   desc:'Oracle only. MEMORY is
+    default; use INFINISPAN_EMBEDDED for very large transactions that overflow heap.',\n
+    \  applies:['oracle'], restart:'savepoint', scope:'job',\n   default:'MEMORY',
+    goal:null,\n   inputType:'select', options:['MEMORY','INFINISPAN_EMBEDDED']},\n\n
+    \ // ── DORIS SINK section ─────────────────────────────────────────────────────\n
+    \ {section:'doris', key:'sink_flush_max_rows',\n   label:'Flush max rows', unit:'rows',\n
+    \  flinkParam:'sink.buffer-flush.max-rows',\n   desc:'Rows buffered before a Doris
+    Stream Load is triggered. Higher = larger, less-frequent loads.',\n   applies:['all'],
+    restart:'savepoint', scope:'job',\n   default:'50000', goal:'500000', inputType:'number'},\n\n
+    \ {section:'doris', key:'sink_flush_max_bytes',\n   label:'Flush max bytes', unit:'bytes',\n
+    \  flinkParam:'sink.buffer-flush.max-bytes',\n   desc:'Bytes buffered before a
+    Doris Stream Load is triggered. Default 10 MB; enterprise goal 100 MB.',\n   applies:['all'],
+    restart:'savepoint', scope:'job',\n   default:'10485760', goal:'104857600', inputType:'number'},\n\n
+    \ {section:'doris', key:'sink_flush_interval_ms',\n   label:'Flush interval',
+    unit:'ms',\n   flinkParam:'sink.buffer-flush.interval',\n   desc:'Longest wait
+    before a partial flush fires. Controls worst-case freshness of data visible in
+    Doris.',\n   applies:['all'], restart:'savepoint', scope:'job',\n   default:'5000',
+    goal:null, inputType:'number'},\n\n  {section:'doris', key:'sink_max_retries',\n
+    \  label:'Max retries', unit:'attempts',\n   flinkParam:'sink.max-retries',\n
+    \  desc:'How many times to retry a failed Stream Load before the job fails.',\n
+    \  applies:['all'], restart:'savepoint', scope:'job',\n   default:'3', goal:null,
+    inputType:'number'},\n\n  // ── JOB & CLUSTER section ──────────────────────────────────────────────────\n
+    \ {section:'job', key:'checkpoint_interval_s',\n   label:'Checkpoint interval',
+    unit:'s',\n   flinkParam:'execution.checkpointing.interval',\n   desc:'How often
+    Flink saves a checkpoint. With 2PC enabled this is your end-to-end commit latency.',\n
+    \  applies:['all'], restart:'savepoint', scope:'job',\n   default:'30', goal:'120',
+    inputType:'number'},\n\n  {section:'job', key:'confirm_log_position_after',\n
+    \  label:'Confirm log position after', unit:'checkpoints',\n   flinkParam:'scan.lsn-commit.checkpoints-num-delay',\n
+    \  desc:'How many checkpoints to wait before committing the log offset. Higher
+    = safer on unstable sources.',\n   applies:['oracle','postgresql'], restart:'savepoint',
+    scope:'job',\n   default:'1', goal:null, inputType:'number'},\n\n  {section:'job',
+    key:'max_restart_backoff_s',\n   label:'Max restart backoff', unit:'s',\n   flinkParam:'restart-strategy.exponential-delay.max-backoff',\n
+    \  desc:'Maximum wait between automatic Flink job restarts on failure (exponential
+    delay strategy).',\n   applies:['all'], restart:'savepoint', scope:'job',\n   default:'600',
+    goal:null, inputType:'number'},\n\n  {section:'job', key:'daily_savepoint',\n
+    \  label:'Daily savepoint schedule',\n   flinkParam:'console schedule',\n   desc:'Time
+    (UTC) to trigger a daily savepoint for disaster recovery. Format: HH:MM UTC,keep
+    N. Example: 02:00 UTC,keep 7',\n   applies:['all'], restart:'savepoint', scope:'job',\n
+    \  default:'02:00 UTC,keep 7', goal:null, inputType:'text'},\n\n  // ── ALERTS
+    section ─────────────────────────────────────────────────────────\n  {section:'alerts',
+    key:'lag_alert_threshold_s',\n   label:'Lag alert threshold', unit:'s',\n   flinkParam:'console
+    alert',\n   desc:'Raise an alert when change lag exceeds this many seconds. 300
+    = 5 minutes.',\n   applies:['all'], restart:'savepoint', scope:'job',\n   default:'300',
+    goal:null, inputType:'number'},\n\n  {section:'alerts', key:'oplog_warn_hours',\n
+    \  label:'Oplog / WAL warn window', unit:'hours',\n   flinkParam:'console alert',\n
+    \  desc:'Warn when the source log window drops below this many hours. MongoDB
+    oplog / Oracle archive log.',\n   applies:['oracle','mongodb'], restart:'savepoint',
+    scope:'job',\n   default:'72', goal:null, inputType:'number'},\n\n  {section:'alerts',
+    key:'oplog_min_hours',\n   label:'Oplog / WAL minimum window', unit:'hours',\n
+    \  flinkParam:'console alert',\n   desc:'Critical alert when the source log window
+    drops below this many hours.',\n   applies:['oracle','mongodb'], restart:'savepoint',
+    scope:'job',\n   default:'12', goal:null, inputType:'number'}\n];\n\n// ── Show
+    settings section ─────────────────────────────────\nfunction showSettSection(sec){\n
+    \ _settSection = sec;\n  // Highlight correct sidebar nav\n  ['snapshot','streaming','doris','job','passthrough','alerts'].forEach(function(s){\n
+    \   var el = document.getElementById('sn-'+s);\n    if(el) el.classList.toggle('on',
+    s === sec);\n  });\n\n  var src = (_sources||[]).find(function(s){ return s.id
+    == _curSrcId; }) || {};\n  _settSrcType = (src.source_type||'').toLowerCase();\n\n
+    \ // Update page title and breadcrumb with source name\n  var titleEl = document.getElementById('settings-title');\n
+    \ var bcEl    = document.getElementById('settings-bc');\n  if(titleEl) titleEl.textContent
+    = src.name ? 'Settings — ' + src.name : 'Settings';\n  if(bcEl)    bcEl.textContent
+    \   = '‹ ' + (src.name || 'source');\n\n  // Update sidebar hint\n  var hint =
+    document.getElementById('sett-src-type-hint');\n  if(hint) hint.textContent =
+    _settSrcType\n    ? 'Showing parameters for: ' + _settSrcType.toUpperCase() +
+    ' → Doris'\n    : 'Open a source to see filtered parameters.';\n\n  if(sec ===
+    'passthrough'){ _buildPassthroughPanel(); return; }\n\n  if(!_curSrcId){\n    document.getElementById('sett-panels').innerHTML
+    =\n      '<div class=\"card\" style=\"padding:20px\"><div class=\"empty\">Open
+    a source first (Sources tab → click a source → ⚙ Settings).</div></div>';\n    return;\n
+    \ }\n\n  // Load API overrides then render\n  _loadSettOverrides(function(){\n
+    \   _buildParamPanel(sec);\n  });\n}\n\nfunction _loadSettOverrides(cb){\n  if(Object.keys(_settOverrides).length){
+    cb(); return; }\n  apiGet('/settings/'+_curSrcId, function(list){\n    _settOverrides
+    = {};\n    if(Array.isArray(list)){\n      list.forEach(function(e){ if(e.key
+    && e.value != null) _settOverrides[e.key] = String(e.value); });\n    } else if(list
+    && typeof list === 'object'){\n      Object.keys(list).forEach(function(k){ _settOverrides[k]
+    = String(list[k]); });\n    }\n    cb();\n  }, function(){ cb(); /* render with
+    defaults if API unavailable */ });\n}\n\n// ── Build structured parameter panel
+    ─────────────────────\nfunction _buildParamPanel(sec){\n  var src     = (_sources||[]).find(function(s){
+    return s.id == _curSrcId; }) || {};\n  var srcName = src.name || ('source ' +
+    _curSrcId);\n  var stype   = _settSrcType;\n\n  var params = _PARAM_REGISTRY.filter(function(p){\n
+    \   if(p.section !== sec) return false;\n    if(p.applies[0] === 'all') return
+    true;\n    return p.applies.indexOf(stype) >= 0;\n  });\n\n  var secTitles = {\n
+    \   snapshot:  '\U0001F4F8 Snapshot — initial table copy parameters',\n    streaming:
+    '⚡ Streaming — continuous CDC parameters',\n    doris:     '\U0001F3ED Doris sink
+    — Stream Load batching parameters',\n    job:       '⚙ Job & cluster — parallelism
+    and memory',\n    alerts:    '\U0001F514 Alerts — lag thresholds and log window'\n
+    \ };\n\n  if(!params.length){\n    document.getElementById('sett-panels').innerHTML
+    =\n      '<div class=\"card\" style=\"padding:14px 16px\"><div class=\"empty\">No
+    parameters for this section apply to <b>'+esc(stype||'this source type')+'</b>.</div></div>';\n
+    \   return;\n  }\n\n  var rows = params.map(function(p){\n    var override = _settOverrides[p.key];\n
+    \   var current  = override != null ? override : p.default;\n    var isSet    =
+    override != null;\n    var inputId  = 'sp-' + p.key.replace(/[^a-z0-9]/gi,'_');\n\n
+    \   // Build input control\n    var ctrl = '';\n    if(p.inputType === 'bool'){\n
+    \     ctrl = '<select id=\"'+inputId+'\" class=\"sel\" style=\"width:110px;font-size:12.5px\"
+    onchange=\"_saveSettParam(\\''+esc(p.key)+'\\',this.value)\">'+\n        '<option
+    value=\"true\"'+(current==='true'?' selected':'')+'>true</option>'+\n        '<option
+    value=\"false\"'+(current==='false'?' selected':'')+'>false</option>'+\n      '</select>';\n
+    \   } else if(p.inputType === 'select'){\n      ctrl = '<select id=\"'+inputId+'\"
+    class=\"sel\" style=\"width:200px;font-size:12.5px\" onchange=\"_saveSettParam(\\''+esc(p.key)+'\\',this.value)\">'+\n
+    \       p.options.map(function(o){ return '<option value=\"'+esc(o)+'\"'+(current===o?'
+    selected':'')+'>'+esc(o)+'</option>'; }).join('')+\n      '</select>';\n    }
+    else {\n      ctrl = '<input id=\"'+inputId+'\" class=\"inp\" type=\"'+(p.inputType==='number'?'number':'text')+'\"
+    value=\"'+esc(current)+'\"'+\n        ' style=\"width:150px;font-size:12.5px;border-color:'+(isSet?'var(--acc)':'var(--line)')+'\"'+\n
+    \       ' onblur=\"_saveSettParam(\\''+esc(p.key)+'\\',this.value)\"'+\n        '
+    onkeydown=\"if(event.key===\\'Enter\\')this.blur()\"'+\n        '>';\n    }\n\n
+    \   // Goal chip\n    var goalHtml = '';\n    if(p.goal != null && p.goal !==
+    current){\n      goalHtml = ' <span style=\"display:inline-flex;align-items:center;gap:4px;font-size:11.5px;font-weight:600;color:var(--ok);background:var(--ok-bg);border-radius:8px;padding:2px
+    8px;cursor:pointer\" '+\n        'onclick=\"_applyGoal(\\''+esc(p.key)+'\\',\\''+esc(p.goal)+'\\',\\''+inputId+'\\')\"
+    '+\n        'title=\"Click to apply recommended enterprise value\">Goal: '+esc(p.goal)+'
+    ↑</span>';\n    } else if(p.goal != null && p.goal === current){\n      goalHtml
+    = ' <span style=\"font-size:11px;color:var(--ok)\">✓ at goal</span>';\n    }\n\n
+    \   // Reset button\n    var resetHtml = isSet\n      ? ' <button class=\"btn
+    sm\" onclick=\"_resetSettParam(\\''+esc(p.key)+'\\')\" title=\"Reset to default\">↺</button>'\n
+    \     : '';\n\n    // Unit label\n    var unitHtml = p.unit ? ' <span class=\"sub\"
+    style=\"font-size:11px\">'+esc(p.unit)+'</span>' : '';\n\n    return '<div class=\"prm'+(isSet?'
+    chg':'')+'\" id=\"prow-'+inputId+'\" style=\"grid-template-columns:1fr 1fr auto\">'+\n
+    \     '<div>'+\n        '<b style=\"font-size:13px\">'+esc(p.label)+'</b>'+\n
+    \       '<div style=\"font-size:11.5px;color:var(--mute);margin-top:2px\">'+esc(p.desc)+'</div>'+\n
+    \       '<div style=\"display:flex;gap:5px;margin-top:4px;flex-wrap:wrap\">'+\n
+    \         '<code style=\"font-size:10.5px;background:#f0f1f4;padding:1px 6px;border-radius:4px;color:var(--faint)\">'+esc(p.key)+'</code>'+\n
+    \         (p.flinkParam ? '<span style=\"font-size:10.5px;color:var(--faint)\">→
+    '+esc(p.flinkParam)+'</span>' : '')+\n          '<span style=\"font-size:10.5px;color:var(--mute)\">default:
+    '+esc(p.default)+'</span>'+\n        '</div>'+\n      '</div>'+\n      '<div style=\"display:flex;align-items:center;gap:6px;flex-wrap:wrap\">'+\n
+    \       ctrl + unitHtml + goalHtml + resetHtml +\n      '</div>'+\n      '<div
+    style=\"display:flex;flex-direction:column;gap:4px;align-items:flex-end;justify-content:center\">'+\n
+    \       _rstBadge(p.restart)+\n        _scopeBadge(p.scope)+\n      '</div>'+\n
+    \   '</div>';\n  }).join('');\n\n  document.getElementById('sett-panels').innerHTML
+    =\n    '<div class=\"card\">'+\n      '<div style=\"display:flex;align-items:center;justify-content:space-between;padding:12px
+    16px;border-bottom:1px solid var(--line);flex-wrap:wrap;gap:8px\">'+\n        '<div>'+\n
+    \         '<b style=\"font-size:14px\">'+esc(secTitles[sec]||sec)+'</b>'+\n          '<div
+    class=\"sub\" style=\"font-size:12px;margin-top:2px\">Source: <b>'+esc(srcName)+'</b>
+    ('+esc(stype||'unknown')+')</div>'+\n        '</div>'+\n        '<div style=\"display:flex;gap:6px\">'+\n
+    \         '<button class=\"btn sm\" onclick=\"_reloadSettOverrides()\">↻ Refresh</button>'+\n
+    \       '</div>'+\n      '</div>'+\n      '<div style=\"padding:8px 16px;background:#f9fafb;border-bottom:1px
+    solid var(--line2);font-size:12px;color:var(--mute)\">'+\n        'Each change
+    is saved permanently via the API and takes effect on the next '+\n        '<b>\U0001F4BE
+    savepoint restart</b> or <b>\U0001F504 TM restart</b> as indicated. '+\n        'Click
+    the <b>Goal ↑</b> chip to auto-apply the recommended enterprise value.'+\n      '</div>'+\n
+    \     rows+\n    '</div>';\n}\n\n// ── Save / reset helpers ──────────────────────────────────\nfunction
+    _saveSettParam(key, value){\n  if(!_curSrcId){ toast('⚠ Open a source first');
+    return; }\n  var strVal = String(value).trim();\n  if(strVal === '') return;\n
+    \ apiPut('/settings/'+_curSrcId+'/'+key, {value: strVal}, function(){\n    toast('✓
+    Saved: ' + key + ' = ' + strVal);\n    _settOverrides[key] = strVal;\n    // Highlight
+    the row as overridden\n    var inputId = 'sp-' + key.replace(/[^a-z0-9]/gi,'_');\n
+    \   var el = document.getElementById(inputId);\n    if(el && el.style) el.style.borderColor
+    = 'var(--acc)';\n    var row = document.getElementById('prow-' + inputId);\n    if(row)
+    row.classList.add('chg');\n  }, function(e){ toast('⚠ Save failed: ' + (e.message||e));
+    });\n}\n\nfunction _resetSettParam(key){\n  if(!_curSrcId) return;\n  fetch('/api/cdc/settings/'+_curSrcId+'/'+key,
+    {method:'DELETE'})\n    .then(function(r){\n      if(r.ok || r.status===204){\n
+    \       delete _settOverrides[key];\n        toast('↺ Reset: ' + key + ' → default');\n
+    \       _buildParamPanel(_settSection);\n      } else {\n        return r.json().catch(function(){
+    return {}; }).then(function(e){ throw new Error(typeof e.detail==='string'?e.detail:(e.detail&&e.detail.error)?e.detail.error:e.detail?JSON.stringify(e.detail):String(r.status));
+    });\n      }\n    })\n    .catch(function(e){ toast('⚠ Reset failed: '+(e.message||e));
+    });\n}\n\nfunction _applyGoal(key, goalVal, inputId){\n  var el = document.getElementById(inputId);\n
+    \ if(el){ el.value = goalVal; }\n  _saveSettParam(key, goalVal);\n}\n\nfunction
+    _reloadSettOverrides(){\n  _settOverrides = {};\n  _loadSettOverrides(function(){
+    _buildParamPanel(_settSection); });\n}\n\nfunction resetAllSettings(){\n  if(!_curSrcId){
+    toast('⚠ Open a source first'); return; }\n  if(!confirm('Reset ALL settings for
+    this source to workspace defaults? This cannot be undone.')) return;\n  fetch('/api/cdc/settings/'+_curSrcId,
+    {method:'DELETE'})\n    .then(function(r){\n      if(r.ok||r.status===204){\n
+    \       _settOverrides = {};\n        toast('All settings reset to workspace defaults
+    ✓');\n        _buildParamPanel(_settSection);\n      } else { toast('⚠ Reset failed:
+    HTTP '+r.status); }\n    })\n    .catch(function(e){ toast('⚠ Reset failed: '+(e.message||e));
+    });\n}\n\n// ── Pass-through builder ──────────────────────────────────\nvar _PT_SUGGESTIONS
+    = {\n  oracle: [\n    {key:'debezium.lob.enabled',                       val:'true',
+    \ note:'Capture CLOB/BLOB columns'},\n    {key:'debezium.log.mining.strategy',
+    \              val:'redo_log_catalog', note:'Reliable for schema changes'},\n
+    \   {key:'debezium.log.mining.buffer.type',            val:'MEMORY',note:'Default
+    buffer type'},\n    {key:'sink.properties.format',                     val:'json',
+    \ note:'Stream Load format'},\n    {key:'sink.properties.load_to_single_tablet',
+    \     val:'true',  note:'Less compaction'},\n    {key:'table.create.properties.replication_num',
+    \   val:'3',     note:'Doris tablet replicas'},\n    {key:'table.create.properties.enable_unique_key_merge_on_write',
+    val:'true', note:'Faster reads'},\n    {key:'table.create.properties.light_schema_change',val:'true',
+    \ note:'Instant ADD/DROP COLUMN'}\n  ],\n  postgresql: [\n    {key:'debezium.slot.name',
+    \                        val:'debezium', note:'Replication slot name'},\n    {key:'debezium.publication.name',
+    \                 val:'dbz_publication', note:'Publication name'},\n    {key:'debezium.binary.handling.mode',
+    \             val:'hex',   note:'Binary column encoding'},\n    {key:'sink.properties.format',
+    \                    val:'json',  note:'Stream Load format'},\n    {key:'sink.properties.load_to_single_tablet',
+    \     val:'true',  note:'Less compaction'},\n    {key:'table.create.properties.replication_num',
+    \   val:'3',     note:'Doris tablet replicas'},\n    {key:'table.create.properties.enable_unique_key_merge_on_write',
+    val:'true', note:'Faster reads'},\n    {key:'table.create.properties.light_schema_change',val:'true',
+    \ note:'Instant ADD/DROP COLUMN'}\n  ],\n  mongodb: [\n    {key:'connection.options.readPreference',
+    \                                       val:'secondaryPreferred',  note:'Read
+    from secondaries'},\n    {key:'connection.options.maxPoolSize',                                           val:'50',
+    \                 note:'Driver connection pool'},\n    {key:'connection.options.connectTimeoutMS',
+    \                                     val:'30000',               note:'Connect
+    timeout'},\n    {key:'connection.options.authSource',                                            val:'admin',
+    \              note:'Auth database'},\n    {key:'connection.options.replicaSet',
+    \                                           val:'rs0',                 note:'Replica
+    set name'},\n    {key:'sink.properties.format',                                                   val:'json',
+    \               note:'Stream Load format'},\n    {key:'sink.properties.load_to_single_tablet',
+    \                                   val:'true',                note:'Less compaction'},\n
+    \   {key:'table.create.properties.replication_num',                                  val:'3',
+    \                  note:'Doris tablet replicas'},\n    {key:'table.create.properties.enable_unique_key_merge_on_write',
+    \                val:'true',                note:'Faster reads'},\n    {key:'table.create.properties.light_schema_change',
+    \                             val:'true',                note:'Instant ADD/DROP
+    COLUMN'},\n    {key:'table.create.auto-partition.properties.default-partition-unit',
+    \           val:'DAY',                 note:'Auto-partition by day'},\n    {key:'table.create.auto-partition.properties.default-partition-key',
+    \            val:'updated_at',          note:'Partition column'}\n  ]\n};\n\nfunction
+    _buildPassthroughPanel(){\n  if(!_curSrcId){\n    document.getElementById('sett-panels').innerHTML
+    =\n      '<div class=\"card\" style=\"padding:20px\"><div class=\"empty\">Open
+    a source first.</div></div>';\n    return;\n  }\n  var src     = (_sources||[]).find(function(s){
+    return s.id == _curSrcId; }) || {};\n  var stype   = _settSrcType || (src.source_type||'').toLowerCase();\n
+    \ var srcName = src.name || ('source '+_curSrcId);\n\n  _loadSettOverrides(function(){\n
+    \   // Collect existing pass-through rows from overrides\n    _settPassthrough
+    = [];\n    Object.keys(_settOverrides).forEach(function(k){\n      var isPassthrough
+    = k.startsWith('debezium.') || k.startsWith('connection.options') ||\n                          k.startsWith('sink.properties.')
+    || k.startsWith('table.create.');\n      if(isPassthrough) _settPassthrough.push({key:k,
+    value:_settOverrides[k]});\n    });\n    _renderPassthroughPanel(stype, srcName);\n
+    \ });\n}\n\nfunction _renderPassthroughPanel(stype, srcName){\n  var suggestions
+    = _PT_SUGGESTIONS[stype] || _PT_SUGGESTIONS['mongodb'];\n\n  // Build suggestion
+    chips — show key suffix after last dot to keep chips readable\n  var chips = suggestions.map(function(s,
+    i){\n    var label = s.key;\n    var dotIdx = s.key.lastIndexOf('.');\n    if(dotIdx
+    > 0) label = s.key.slice(0, dotIdx+1) + s.key.slice(dotIdx+1);\n    // Shorten
+    very long prefixes: keep up to 20 chars of prefix + last segment\n    var parts
+    = s.key.split('.');\n    var lastPart = parts[parts.length-1];\n    var prefix
+    \  = parts.slice(0,-1).join('.');\n    var chipText = prefix.length > 22 ? prefix.slice(0,10)+'…'+prefix.slice(-8)
+    : prefix;\n    chipText = (chipText ? chipText+'.' : '') + lastPart;\n    return
+    '<span class=\"pill\" style=\"cursor:pointer;font-size:11.5px\" title=\"'+esc(s.key)+'
+    = '+esc(s.val)+'\\n'+esc(s.note)+'\" '+\n      'onclick=\"_ptAddSuggestion(\\''+esc(s.key)+'\\',\\''+esc(s.val)+'\\')\">'+'+
+    '+esc(chipText)+' = '+esc(s.val)+'</span>';\n  }).join('');\n\n  // Build existing
+    rows table\n  var rowsHtml = '';\n  if(_settPassthrough.length){\n    rowsHtml
+    = '<table class=\"t\" style=\"font-size:12.5px\"><thead><tr>'+\n      '<th style=\"width:38%\">Full
+    key</th>'+\n      '<th style=\"width:28%\">Value</th>'+\n      '<th style=\"width:20%\">Goes
+    to</th>'+\n      '<th style=\"width:7%\">Restart</th>'+\n      '<th style=\"width:7%\"></th>'+\n
+    \   '</tr></thead><tbody id=\"pt-tbody\">'+\n    _settPassthrough.map(function(row,
+    idx){\n      return _ptRowHtml(row, idx);\n    }).join('')+\n    '</tbody></table>';\n
+    \ } else {\n    rowsHtml = '<div id=\"pt-tbody\"><div class=\"empty\" style=\"padding:18px\">No
+    pass-through parameters set yet. Use the suggestions below or add one manually.</div></div>';\n
+    \ }\n\n  // Destination label helper\n  function _ptDest(k){\n    if(k.startsWith('debezium.'))
+    \         return 'Debezium engine';\n    if(k.startsWith('connection.options'))
+    return 'MongoDB driver URI';\n    if(k.startsWith('sink.properties.'))   return
+    'Doris Stream Load header';\n    if(k.startsWith('table.create.'))      return
+    'Doris table DDL';\n    return 'Flink job config';\n  }\n\n  document.getElementById('sett-panels').innerHTML
+    =\n    '<div class=\"card\">'+\n      '<div style=\"display:flex;align-items:center;justify-content:space-between;padding:12px
+    16px;border-bottom:1px solid var(--line);flex-wrap:wrap;gap:8px\">'+\n        '<div>'+\n
+    \         '<b style=\"font-size:14px\">\U0001F527 Pass-through key/value builder</b>'+\n
+    \         '<div class=\"sub\" style=\"font-size:12px;margin-top:2px\">Source:
+    <b>'+esc(srcName)+'</b> ('+esc(stype||'unknown')+')</div>'+\n        '</div>'+\n
+    \       '<button class=\"btn sm\" onclick=\"_reloadPassthrough()\">↻ Refresh</button>'+\n
+    \     '</div>'+\n\n      '<div style=\"padding:10px 16px;background:#edf7ed;border-bottom:1px
+    solid var(--line2);font-size:12px;color:#1a4731\">'+\n        '<b>✓ Pass-through
+    supported:</b> Keys with prefixes <code>debezium.*</code>, <code>connection.options.*</code>,
+    <code>sink.properties.*</code>, and <code>table.create.*</code> '+\n        'are
+    saved permanently and injected into the Flink job SQL on next restart. Each key
+    is stored independently and can be removed individually.'+\n      '</div>'+\n\n
+    \     '<div style=\"padding:12px 16px;border-bottom:1px solid var(--line2)\">'+\n
+    \       '<b style=\"font-size:12.5px;display:block;margin-bottom:8px\">Common
+    keys for '+esc(stype.toUpperCase()||'this source')+' (tap to add)</b>'+\n        '<div
+    class=\"pr\" id=\"pt-chips\">'+chips+'</div>'+\n      '</div>'+\n\n      '<div
+    style=\"padding:12px 16px;border-bottom:1px solid var(--line2)\">'+\n        '<b
+    style=\"font-size:12.5px;display:block;margin-bottom:8px\">Current pass-through
+    parameters</b>'+\n        rowsHtml+\n      '</div>'+\n\n      '<div style=\"padding:12px
+    16px\">'+\n        '<b style=\"font-size:12.5px;display:block;margin-bottom:8px\">Add
+    a new key manually</b>'+\n        '<div style=\"display:flex;gap:8px;flex-wrap:wrap;align-items:center\">'+\n
+    \         '<input id=\"pt-new-key\" class=\"inp\" placeholder=\"e.g. debezium.lob.enabled\"
+    style=\"flex:2;min-width:200px;font-family:var(--mono);font-size:12.5px\">'+\n
+    \         '<input id=\"pt-new-val\" class=\"inp\" placeholder=\"value\" style=\"flex:1;min-width:120px;font-size:12.5px\">'+\n
+    \         '<button class=\"btn p\" onclick=\"_ptAddManual()\" style=\"white-space:nowrap\">Add</button>'+\n
+    \       '</div>'+\n        '<div class=\"sub\" style=\"margin-top:5px;font-size:11.5px\">Prefixes:
+    <code>debezium.*</code> → Debezium engine &nbsp;|&nbsp; <code>connection.options.*</code>
+    → MongoDB driver &nbsp;|&nbsp; <code>sink.properties.*</code> → Doris Stream Load
+    &nbsp;|&nbsp; <code>table.create.*</code> → Doris DDL</div>'+\n      '</div>'+\n
+    \   '</div>';\n}\n\nfunction _ptRowHtml(row, idx){\n  function _ptDest(k){\n    if(k.startsWith('debezium.'))
+    \         return 'Debezium engine';\n    if(k.startsWith('connection.options'))
+    return 'MongoDB driver URI';\n    if(k.startsWith('sink.properties.'))   return
+    'Doris Stream Load';\n    if(k.startsWith('table.create.'))      return 'Doris
+    table DDL';\n    return 'Flink config';\n  }\n  return '<tr id=\"ptr-'+idx+'\">'+\n
+    \   '<td style=\"font-family:var(--mono);font-size:11.5px;word-break:break-all\">'+esc(row.key)+'</td>'+\n
+    \   '<td><input class=\"inp\" value=\"'+esc(row.value)+'\" style=\"width:100%;font-size:12px;font-family:var(--mono)\"
+    '+\n      'onblur=\"_ptUpdateRow('+idx+',this.value)\" '+\n      'onkeydown=\"if(event.key===\\'Enter\\')this.blur()\"'+\n
+    \   '></td>'+\n    '<td class=\"sub\" style=\"font-size:11px\">'+esc(_ptDest(row.key))+'</td>'+\n
+    \   '<td>'+_rstBadge('savepoint')+'</td>'+\n    '<td><button class=\"btn sm d\"
+    onclick=\"_ptDeleteRow('+idx+')\" style=\"padding:2px 7px\">×</button></td>'+\n
+    \ '</tr>';\n}\n\nfunction _ptAddSuggestion(key, val){\n  // Check if this key
+    already exists (each connection.options.* key is unique)\n  var exists = _settPassthrough.some(function(r){
+    return r.key===key; });\n  if(exists){ toast('Already added: '+key); return; }\n
+    \ _ptSave(key, val, function(){\n    _settPassthrough.push({key:key, value:val});\n
+    \   _settOverrides[key] = val;\n    toast('✓ Added: '+key+' = '+val);\n    _renderPassthroughTable();\n
+    \ });\n}\n\nfunction _ptAddManual(){\n  var k = (document.getElementById('pt-new-key').value||'').trim();\n
+    \ var v = (document.getElementById('pt-new-val').value||'').trim();\n  if(!k){
+    toast('⚠ Enter a key'); return; }\n  if(!v){ toast('⚠ Enter a value'); return;
+    }\n  _ptSave(k, v, function(){\n    _settPassthrough.push({key:k, value:v});\n
+    \   _settOverrides[k] = v;\n    document.getElementById('pt-new-key').value =
+    '';\n    document.getElementById('pt-new-val').value = '';\n    toast('✓ Added:
+    '+k+' = '+v);\n    _renderPassthroughTable();\n  });\n}\n\nfunction _ptUpdateRow(idx,
+    newVal){\n  var row = _settPassthrough[idx]; if(!row) return;\n  if(newVal ===
+    row.value) return;\n  _ptSave(row.key, newVal, function(){\n    _settPassthrough[idx].value
+    = newVal;\n    _settOverrides[row.key] = newVal;\n    toast('✓ Updated: '+row.key+'
+    = '+newVal);\n  });\n}\n\nfunction _ptDeleteRow(idx){\n  var row = _settPassthrough[idx];
+    if(!row) return;\n  if(!confirm('Remove pass-through key \"'+row.key+'\"?')) return;\n
+    \ fetch('/api/cdc/settings/'+_curSrcId+'/'+encodeURIComponent(row.key), {method:'DELETE'})\n
+    \   .then(function(r){\n      if(r.ok||r.status===204){\n        delete _settOverrides[row.key];\n
+    \       _settPassthrough.splice(idx, 1);\n        toast('↺ Removed: '+row.key);\n
+    \       _renderPassthroughTable();\n      } else { toast('⚠ Delete failed: HTTP
+    '+r.status); }\n    })\n    .catch(function(e){ toast('⚠ Delete failed: '+(e.message||e));
+    });\n}\n\nfunction _ptSave(key, val, cb){\n  if(!_curSrcId){ toast('⚠ Open a source
+    first'); return; }\n  // Use encodeURIComponent so dots and special chars in the
+    key survive the path\n  apiPut('/settings/'+_curSrcId+'/'+encodeURIComponent(key),
+    {value: String(val)}, cb,\n    function(e){ toast('⚠ Save failed: '+(e.message||e));
+    });\n}\n\nfunction _renderPassthroughTable(){\n  // Re-render just the tbody /
+    empty state without full panel rebuild\n  var container = document.getElementById('pt-tbody');\n
+    \ if(!container) return;\n  if(!_settPassthrough.length){\n    if(container.tagName
+    === 'TBODY'){\n      container.innerHTML = '<tr><td colspan=\"5\" class=\"empty\">No
+    pass-through parameters.</td></tr>';\n    } else {\n      container.innerHTML
+    = '<div class=\"empty\" style=\"padding:18px\">No pass-through parameters set
+    yet.</div>';\n    }\n    return;\n  }\n  // If container is a plain div (was empty),
+    rebuild full panel\n  if(container.tagName !== 'TBODY'){\n    var stype = _settSrcType;\n
+    \   var src   = (_sources||[]).find(function(s){ return s.id==_curSrcId; }) ||
+    {};\n    _renderPassthroughPanel(stype, src.name||('source '+_curSrcId));\n    return;\n
+    \ }\n  container.innerHTML = _settPassthrough.map(function(row, idx){\n    return
+    _ptRowHtml(row, idx);\n  }).join('');\n}\n\nfunction _reloadPassthrough(){\n  _settOverrides
+    = {};\n  _buildPassthroughPanel();\n}\n\n// ── Legacy shim — keep saveSetting
+    / resetSetting callable from old code ──────\nfunction saveSetting(key, value){
+    _saveSettParam(key, value); }\nfunction resetSetting(key){ _resetSettParam(key);
+    }\n\n// Reload settings when switching to a new source\nvar _origShowSrcDetail2
+    = showSourceDetail;\nshowSourceDetail = function(srcId){\n  _settOverrides = {};
+    \ // clear cached settings for previous source\n  _settPassthrough = [];\n  _origShowSrcDetail2(srcId);\n
+    \ setTimeout(function(){ loadProcStatus(srcId); }, 400);\n};\n\n// ═══════════════════════════════════════════════════════════\n//
     INIT\n// ═══════════════════════════════════════════════════════════\nloadConnections();\nloadSources();\nloadAlerts();\n</script>\n</body>\n</html>\n"
 kind: ConfigMap
 metadata:
   creationTimestamp: null
   name: cdc-replication-html
-  namespace: access
