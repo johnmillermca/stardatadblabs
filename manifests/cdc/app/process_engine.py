@@ -546,6 +546,10 @@ def build_oracle_capture_sql(pipeline: Pipeline, conn: Connection,
             f"  'debezium.log.mining.buffer.type'        = '{buf_type}',",
             f"  'debezium.heartbeat.interval.ms'         = '{heartbeat}',",
             f"  'debezium.max.batch.size'                = '{batch_size}',",
+            # Use in-memory schema history — eliminates Kafka topic dependency and
+            # the "db history topic missing" restart loop.  Safe for Flink SQL CDC
+            # because the schema is fully declared in the CREATE TABLE DDL above.
+            f"  'debezium.database.history'              = 'io.debezium.relational.history.MemoryDatabaseHistory',",
             f"  'scan.incremental.snapshot.enabled'      = 'true',",
         ] + chunk_opts + [
             f"  'scan.snapshot.fetch.size'               = '{fetch_size}',",
@@ -874,30 +878,33 @@ async def start_capture_process(session: AsyncSession, pipeline: Pipeline,
     max_bytes   = s.get("sink_flush_max_bytes", "104857600")
     max_retries = s.get("sink_max_retries", "3")
 
-    # Connector-specific params for the log
+    # Connector-specific params for the log — every setting that maps to a Flink param
     if stype == "oracle":
         heartbeat = int(float(s.get("heartbeat_s", "30"))) * 1000
         connector_params = (
-            f"heartbeat={heartbeat}ms, "
-            f"batch={s.get('poll_max_batch_size','2048')}, "
-            f"fetch={s.get('snapshot_fetch_size','1024')}, "
-            f"strategy={s.get('log_mining_strategy','online_catalog')}, "
-            f"buf={s.get('log_mining_buffer_type','MEMORY')}"
+            f"heartbeat={heartbeat}ms (debezium.heartbeat.interval.ms), "
+            f"batch={s.get('poll_max_batch_size','2048')} (debezium.max.batch.size), "
+            f"fetch={s.get('snapshot_fetch_size','1024')} (scan.snapshot.fetch.size), "
+            f"chunk_mb={s.get('snapshot_chunk_mb','64')} (scan.incremental.snapshot.chunk.size), "
+            f"strategy={s.get('log_mining_strategy','online_catalog')} (debezium.log.mining.strategy), "
+            f"buf={s.get('log_mining_buffer_type','MEMORY')} (debezium.log.mining.buffer.type), "
+            f"full_changelog={s.get('full_changelog','true')} (scan.full-changelog)"
         )
     elif stype == "postgresql":
         heartbeat = int(float(s.get("heartbeat_s", "30"))) * 1000
         connector_params = (
-            f"heartbeat={heartbeat}ms, "
-            f"batch={s.get('poll_max_batch_size','2048')}, "
-            f"fetch={s.get('snapshot_fetch_size','1024')}"
+            f"heartbeat={heartbeat}ms (debezium.heartbeat.interval.ms), "
+            f"batch={s.get('poll_max_batch_size','2048')} (debezium.max.batch.size), "
+            f"fetch={s.get('snapshot_fetch_size','1024')} (scan.snapshot.fetch.size), "
+            f"full_changelog={s.get('full_changelog','true')} (scan.full-changelog)"
         )
     else:  # mongodb
         heartbeat_ms = int(float(s.get("heartbeat_s", "30"))) * 1000
         connector_params = (
-            f"heartbeat={heartbeat_ms}ms, "
-            f"batch={s.get('poll_max_batch_size','2048')}, "
-            f"chunk={s.get('snapshot_chunk_mb','64')}MB, "
-            f"full_changelog={s.get('full_changelog','true')}"
+            f"heartbeat={heartbeat_ms}ms (poll.await.time.ms), "
+            f"batch={s.get('poll_max_batch_size','2048')} (poll.max.batch.size), "
+            f"chunk={s.get('snapshot_chunk_mb','64')}MB (scan.incremental.snapshot.chunk.size.mb), "
+            f"full_changelog={s.get('full_changelog','true')} (scan.full-changelog)"
         )
 
     # Per-table TM assignment summary

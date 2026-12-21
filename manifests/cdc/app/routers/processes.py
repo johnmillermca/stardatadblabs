@@ -761,18 +761,15 @@ async def add_table(
                 )
                 checks_run.append(sl_result)
                 if not sl_result.get("ok"):
-                    raise HTTPException(422, {
-                        "error": (
-                            f"Supplemental logging (ALL COLUMNS) is not enabled on "
-                            f"'{body.source_database}.{body.collection_name}'. "
-                            "Run: ALTER TABLE {schema}.{table} ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS;"
-                        ),
-                        "check": sl_result,
-                        "fix": (
-                            f"ALTER TABLE {body.source_database}.{body.collection_name} "
-                            f"ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS;"
-                        ),
-                    })
+                    fix_sql = (
+                        f"ALTER TABLE {body.source_database}.{body.collection_name} "
+                        f"ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS;"
+                    )
+                    raise HTTPException(422,
+                        f"Supplemental logging (ALL COLUMNS) is not enabled on "
+                        f"'{body.source_database}.{body.collection_name}'. "
+                        f"Fix: {fix_sql}"
+                    )
 
         except HTTPException:
             raise  # re-raise gate failures

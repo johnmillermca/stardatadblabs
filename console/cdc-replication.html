@@ -1500,19 +1500,19 @@ function apiGet(path, cb, fallback){
 }
 function apiPost(path, body, cb, fail){
   fetch('/api/cdc' + path, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)})
-    .then(function(r){ return r.ok ? r.json() : r.json().then(function(e){ throw new Error(e.detail||'Error '+r.status); }); })
+    .then(function(r){ return r.ok ? r.json() : r.json().then(function(e){ throw new Error(typeof e.detail==='string'?e.detail:(e.detail&&e.detail.error)?e.detail.error:e.detail?JSON.stringify(e.detail):'Error '+r.status); }); })
     .then(cb)
     .catch(function(e){ if(fail) fail(e); else toast('⚠ '+e.message); });
 }
 function apiPut(path, body, cb, fail){
   fetch('/api/cdc' + path, {method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)})
-    .then(function(r){ return r.ok ? r.json() : r.json().then(function(e){ throw new Error(e.detail||'Error '+r.status); }); })
+    .then(function(r){ return r.ok ? r.json() : r.json().then(function(e){ throw new Error(typeof e.detail==='string'?e.detail:(e.detail&&e.detail.error)?e.detail.error:e.detail?JSON.stringify(e.detail):'Error '+r.status); }); })
     .then(cb)
     .catch(function(e){ if(fail) fail(e); else toast('⚠ '+e.message); });
 }
 function apiPatch(path, body, cb, fail){
   fetch('/api/cdc' + path, {method:'PATCH', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)})
-    .then(function(r){ return r.ok ? r.json() : r.json().then(function(e){ throw new Error(e.detail||'Error '+r.status); }); })
+    .then(function(r){ return r.ok ? r.json() : r.json().then(function(e){ throw new Error(typeof e.detail==='string'?e.detail:(e.detail&&e.detail.error)?e.detail.error:e.detail?JSON.stringify(e.detail):'Error '+r.status); }); })
     .then(cb)
     .catch(function(e){ if(fail) fail(e); else toast('⚠ '+e.message); });
 }
@@ -2592,7 +2592,7 @@ function saveTMAssignments(){
     method: 'PUT',
     headers: {'Content-Type':'application/json'},
     body: JSON.stringify(payload)
-  }).then(function(r){ return r.ok ? r.json() : r.json().then(function(e){ throw new Error(e.detail||r.status); }); })
+  }).then(function(r){ return r.ok ? r.json() : r.json().then(function(e){ throw new Error(typeof e.detail==='string'?e.detail:(e.detail&&e.detail.error)?e.detail.error:e.detail?JSON.stringify(e.detail):String(r.status)); }); })
   .then(function(resp){
     var msg = 'Assignments saved';
     if(resp.cluster_patch){ msg += ' — cluster auto-scaled to '+resp.cluster_patch.auto_scaled_replicas+' TMs'; }
@@ -3306,7 +3306,7 @@ function saveConn(){
   var url = _editConnId ? '/api/cdc/connections/'+_editConnId : '/api/cdc/connections';
   var method = _editConnId ? 'PUT' : 'POST';
   fetch(url, {method:method, headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)})
-    .then(function(r){ return r.ok ? r.json() : r.json().then(function(e){ throw new Error(e.detail||'Save failed'); }); })
+    .then(function(r){ return r.ok ? r.json() : r.json().then(function(e){ throw new Error(typeof e.detail==='string'?e.detail:(e.detail&&e.detail.error)?e.detail.error:e.detail?JSON.stringify(e.detail):'Save failed'); }); })
     .then(function(){ closeConnModal(); toast('Connection "'+body.name+'" saved ✓'); loadConnections(); loadConnectionsPage(); })
     .catch(function(e){ toast('⚠ '+e.message); })
     .finally(function(){ btn.disabled=false; btn.textContent='Save'; });
@@ -3319,7 +3319,7 @@ function testConn(){
   resEl.style.display='none';
   var doTest = function(id){
     fetch('/api/cdc/connections/'+id+'/test', {method:'POST'})
-      .then(function(r){ return r.ok ? r.json() : r.json().then(function(e){ throw new Error(e.detail||'Test failed'); }); })
+      .then(function(r){ return r.ok ? r.json() : r.json().then(function(e){ throw new Error(typeof e.detail==='string'?e.detail:(e.detail&&e.detail.error)?e.detail.error:e.detail?JSON.stringify(e.detail):'Test failed'); }); })
       .then(function(d){
         resEl.style.display='block';
         resEl.style.background = d.ok ? var_ok_bg : var_err_bg;
@@ -3331,12 +3331,12 @@ function testConn(){
   };
   if(_editConnId){
     fetch('/api/cdc/connections/'+_editConnId,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
-      .then(function(r){ return r.ok ? r.json() : r.json().then(function(e){ throw new Error(e.detail||'Save failed'); }); })
+      .then(function(r){ return r.ok ? r.json() : r.json().then(function(e){ throw new Error(typeof e.detail==='string'?e.detail:(e.detail&&e.detail.error)?e.detail.error:e.detail?JSON.stringify(e.detail):'Save failed'); }); })
       .then(function(){ doTest(_editConnId); })
       .catch(function(e){ toast('⚠ '+e.message); btn.disabled=false; btn.textContent='Test connection'; });
   } else {
     fetch('/api/cdc/connections',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
-      .then(function(r){ return r.ok ? r.json() : r.json().then(function(e){ throw new Error(e.detail||'Save failed'); }); })
+      .then(function(r){ return r.ok ? r.json() : r.json().then(function(e){ throw new Error(typeof e.detail==='string'?e.detail:(e.detail&&e.detail.error)?e.detail.error:e.detail?JSON.stringify(e.detail):'Save failed'); }); })
       .then(function(d){ _editConnId=d.id; doTest(d.id); loadConnections(); })
       .catch(function(e){ toast('⚠ '+e.message); btn.disabled=false; btn.textContent='Test connection'; });
   }
@@ -4124,7 +4124,7 @@ function execStart(){
   }
 
   fetch('/api/cdc'+endpoint, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)})
-    .then(function(r){ return r.ok ? r.json() : r.json().then(function(e){ throw new Error(e.detail||'Error '+r.status); }); })
+    .then(function(r){ return r.ok ? r.json() : r.json().then(function(e){ throw new Error(typeof e.detail==='string'?e.detail:(e.detail&&e.detail.error)?e.detail.error:e.detail?JSON.stringify(e.detail):'Error '+r.status); }); })
     .then(function(r){
       statusEl.innerHTML = '<span style="color:var(--ok)">✓ '+(r.status||'Started')+' — job '+((r.capture_job_id||r.apply_job_id||'').substring(0,8)||'submitted')+'</span>';
       toast(_startTarget+' started ✓');
@@ -4160,7 +4160,7 @@ function execStop(){
   var done = 0, total = targets.length;
   targets.forEach(function(t){
     fetch('/api/cdc/process/'+_curSrcId+'/'+t+'/stop', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({mode:mode})})
-      .then(function(r){ return r.ok ? r.json() : r.json().then(function(e){ throw new Error(e.detail||r.status); }); })
+      .then(function(r){ return r.ok ? r.json() : r.json().then(function(e){ throw new Error(typeof e.detail==='string'?e.detail:(e.detail&&e.detail.error)?e.detail.error:e.detail?JSON.stringify(e.detail):String(r.status)); }); })
       .then(function(r){
         done++;
         if(done >= total){
@@ -5547,7 +5547,7 @@ function _resetSettParam(key){
         toast('↺ Reset: ' + key + ' → default');
         _buildParamPanel(_settSection);
       } else {
-        return r.json().catch(function(){ return {}; }).then(function(e){ throw new Error(e.detail||r.status); });
+        return r.json().catch(function(){ return {}; }).then(function(e){ throw new Error(typeof e.detail==='string'?e.detail:(e.detail&&e.detail.error)?e.detail.error:e.detail?JSON.stringify(e.detail):String(r.status)); });
       }
     })
     .catch(function(e){ toast('⚠ Reset failed: '+(e.message||e)); });
