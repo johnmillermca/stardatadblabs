@@ -97,9 +97,13 @@ spec:
         # JM resources, …) IS healed back to git on drift — which is desired.
         - .spec.taskManager.replicas
         - .spec.taskManager.resource.memory
-        - '.spec.flinkConfiguration["taskmanager.numberOfTaskSlots"]'
-        # Max Task Managers ceiling (UI: "Max Task Managers") — also patched live
-        - '.spec.flinkConfiguration["slotmanager.number-of-slots.max"]'
+      # jsonPointers (not jq bracket paths): jq `["a.b"]` expressions are honoured for
+      # drift detection but NOT when a manual/forced sync applies the manifest, which
+      # silently reverted slots-per-TM and the Max Task Managers ceiling to git values.
+      jsonPointers:
+        - /spec/flinkConfiguration/taskmanager.numberOfTaskSlots
+        # Max Task Managers ceiling (UI: "Max Task Managers") — patched live
+        - /spec/flinkConfiguration/slotmanager.number-of-slots.max
     # Operator-created ephemeral PVCs for TaskManagers
     - group: ""
       kind: PersistentVolumeClaim
