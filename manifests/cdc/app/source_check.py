@@ -233,6 +233,7 @@ class MongoDBSourceCheck(SourceCheck):
                 "presence_pct": round(d["count"] / total * 100, 1),
                 "sample_value": d["sample"],
                 "lands_as":     "column",
+                "key":          fname == "_id",
             }
             for fname, d in field_data.items()
         ]
@@ -389,7 +390,20 @@ class PostgreSQLSourceCheck(SourceCheck):
             "WHERE table_schema=$1 AND table_name=$2 ORDER BY ordinal_position",
             schema, table,
         )
+        # Primary-key columns (flagged as key so the UI can offer them for chunking)
+        pk_rows = await conn.fetch(
+            "SELECT kcu.column_name "
+            "FROM information_schema.table_constraints tc "
+            "JOIN information_schema.key_column_usage kcu "
+            "  ON tc.constraint_name = kcu.constraint_name "
+            " AND tc.table_schema = kcu.table_schema "
+            " AND tc.table_name = kcu.table_name "
+            "WHERE tc.constraint_type = 'PRIMARY KEY' "
+            "  AND tc.table_schema = $1 AND tc.table_name = $2",
+            schema, table,
+        )
         await conn.close()
+        pk_cols = {r["column_name"] for r in pk_rows}
         return [
             {
                 "field_name":   r["column_name"],
@@ -397,6 +411,7 @@ class PostgreSQLSourceCheck(SourceCheck):
                 "presence_pct": 100.0,
                 "sample_value": None,
                 "lands_as":     "column",
+                "key":          r["column_name"] in pk_cols,
             }
             for r in cols
         ]

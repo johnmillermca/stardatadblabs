@@ -1290,11 +1290,11 @@ table.t tbody tr:hover td{background:#fafbfc;cursor:pointer}
       <div class="fh">Table is split into sub-ranges of this many rows by PK. Each range = one independent Flink task. Leave blank to use the connector default.</div>
     </div>
 
-    <!-- PK / unique column -->
+    <!-- PK / unique column — dropdown filled live from the selected source table(s) -->
     <div class="f">
-      <label>PK / Unique column for chunking <span class="sub">(auto-detected if blank)</span></label>
-      <input class="inp" id="dr-pk-col" type="text" placeholder="e.g. CUSTOMER_ID" style="font-family:var(--mono)">
-      <div class="fh">Used to split the snapshot range. Leave blank to use the detected primary key.</div>
+      <label>PK / Unique column for chunking <span class="sub">(auto-detected if "Auto")</span></label>
+      <div id="dr-pk-wrap"></div>
+      <div class="fh" id="dr-pk-hint">Columns are read live from the source table. Used to split the snapshot into ranges. "Auto" uses the detected primary key.</div>
     </div>
 
     <!-- Parallelism + TM replicas -->
@@ -5059,8 +5059,9 @@ function _openDataRefreshFor(colls, sourceDb){
   }
 
   // Reset fields
-  var ids = ['dr-chunk','dr-pk-col','dr-parallel','dr-tm-replicas','dr-tm-slots','dr-ts-col'];
+  var ids = ['dr-chunk','dr-parallel','dr-tm-replicas','dr-tm-slots','dr-ts-col'];
   ids.forEach(function(id){ var el=document.getElementById(id); if(el) el.value=''; });
+  drLoadPkColumns(colls);
   document.getElementById('dr-status').innerHTML = '';
   document.getElementById('dr-parallel-summary').textContent = '';
   var scnEl = document.getElementById('dr-scn-val'); if(scnEl){ scnEl.style.display='none'; scnEl.textContent=''; }
@@ -5078,6 +5079,105 @@ function _openDataRefreshFor(colls, sourceDb){
   document.getElementById('data-refresh-modal').classList.add('open');
 }
 
+// ── PK / chunk column dropdown (Data Refresh) ─────────────────────────────────
+// One <select> per table, options come from GET /connections/{id}/columns for
+// that exact source table — nothing is hard-coded. The column the table was
+// last refreshed with (collections API → pk_column) is pre-selected.
+var _drColCache = {};   // "connId|db|schema|table" → [{name,type,key}]
+
+function _drColumnsUrl(connId, srcType, sourceDb, collName){
+  var t = String(collName||''), schema = '', db = sourceDb||'';
+  if(srcType === 'postgresql'){
+    var i = t.indexOf('.');
+    if(i > 0){ schema = t.slice(0,i); t = t.slice(i+1); } else { schema = 'public'; }
+    return '/api/cdc/connections/'+connId+'/columns?table='+encodeURIComponent(t)+
+           '&schema='+encodeURIComponent(schema)+'&database='+encodeURIComponent(db);
+  }
+  if(srcType === 'oracle'){
+    return '/api/cdc/connections/'+connId+'/columns?table='+encodeURIComponent(t)+
+           '&schema='+encodeURIComponent(db)+'&database='+encodeURIComponent(db);
+  }
+  return '/api/cdc/connections/'+connId+'/columns?table='+encodeURIComponent(t)+
+         '&database='+encodeURIComponent(db);
+}
+
+function _drFillSelect(sel, cols, current){
+  if(!cols.length){
+    // The source returned no columns at all → the table is not readable / not present there.
+    sel.innerHTML = '<option value="">Auto — no columns returned (table not found on source?)</option>';
+    sel.disabled = false;
+    return;
+  }
+  var pks = cols.filter(function(c){ return c.key; });
+  var oth = cols.filter(function(c){ return !c.key; });
+  var h = '<option value="">Auto — '+(pks.length ? 'primary key: '+esc(pks.map(function(c){return c.name;}).join(', ')) : 'no primary key detected')+'</option>';
+  if(pks.length){
+    h += '<optgroup label="Primary key columns">'+pks.map(function(c){
+      return '<option value="'+esc(c.name)+'">'+esc(c.name)+'  ·  '+esc(c.type||'')+'  ·  PK</option>';
+    }).join('')+'</optgroup>';
+  }
+  if(oth.length){
+    h += '<optgroup label="Other columns (must be unique / indexed)">'+oth.map(function(c){
+      return '<option value="'+esc(c.name)+'">'+esc(c.name)+'  ·  '+esc(c.type||'')+'</option>';
+    }).join('')+'</optgroup>';
+  }
+  sel.innerHTML = h;
+  sel.disabled = false;
+  if(current){
+    var m = cols.find(function(c){ return c.name.toLowerCase() === String(current).toLowerCase(); });
+    if(m) sel.value = m.name;
+  }
+}
+
+function drLoadPkColumns(colls){
+  var wrap = document.getElementById('dr-pk-wrap');
+  if(!wrap) return;
+  var src = _sources.find(function(s){ return s.id == _curSrcId; }) || {};
+  var connId = src.connection_id, srcType = (src.source_type||'').toLowerCase();
+  var multi = colls.length > 1;
+  wrap.innerHTML = colls.map(function(c, i){
+    return '<div style="display:flex;align-items:center;gap:10px;'+(i?'margin-top:6px':'')+'">'+
+      (multi ? '<span style="flex:0 0 38%;font-family:var(--mono);font-size:12px;overflow:hidden;text-overflow:ellipsis" title="'+esc(c.name)+'">'+esc(c.name)+'</span>' : '')+
+      '<select class="sel dr-pk-sel" data-coll="'+esc(c.name)+'" disabled style="flex:1;font-family:var(--mono)">'+
+      '<option value="">Loading columns…</option></select></div>';
+  }).join('');
+  var hint = document.getElementById('dr-pk-hint');
+  if(srcType === 'mongodb'){
+    // mongodb-cdc has no chunk key-column option: it always splits on _id.
+    wrap.querySelectorAll('.dr-pk-sel').forEach(function(sel){
+      sel.innerHTML = '<option value="">Not applicable — MongoDB always chunks by _id</option>';
+    });
+    return;
+  }
+  wrap.querySelectorAll('.dr-pk-sel').forEach(function(sel){
+    var coll = colls.find(function(c){ return c.name === sel.getAttribute('data-coll'); }) || {};
+    var stored = ((_srcColls||[]).find(function(x){ return x.id == coll.id; })||{}).pk_column || '';
+    var url = _drColumnsUrl(connId, srcType, _drSourceDb || coll.src, coll.name);
+    var cached = _drColCache[url];
+    var p = cached ? Promise.resolve(cached)
+      : fetch(url).then(function(r){ return r.ok ? r.json() : r.text().then(function(t){ throw new Error('HTTP '+r.status+' '+t.slice(0,160)); }); })
+          .then(function(cols){ _drColCache[url] = cols; return cols; });
+    p.then(function(cols){
+      _drFillSelect(sel, cols||[], stored);
+    }).catch(function(e){
+      sel.innerHTML = '<option value="">Auto (could not load columns)</option>';
+      sel.disabled = false;
+      if(hint) hint.innerHTML = '<span style="color:var(--warn)">⚠ Could not read source columns for '+esc(coll.name)+': '+esc(e.message||String(e))+'</span>';
+    });
+  });
+}
+
+// Returns {collectionName: column} (""= Auto) for every table whose dropdown has
+// loaded. Still-loading / not-applicable (disabled) selects are skipped so a stored
+// value is never cleared by accident.
+function drCollectPkChoices(){
+  var out = {};
+  document.querySelectorAll('#dr-pk-wrap .dr-pk-sel').forEach(function(sel){
+    if(!sel.disabled) out[sel.getAttribute('data-coll')] = sel.value || '';
+  });
+  return out;
+}
+
 function drRecomputeParallel(){
   var r = parseInt((document.getElementById('dr-tm-replicas').value||'1'),10)||1;
   var s = parseInt((document.getElementById('dr-tm-slots').value||'1'),10)||1;
@@ -5092,7 +5192,7 @@ function execDataRefresh(){
   if(!_curSrcId){ toast('⚠ No source selected'); return; }
 
   var chunk   = parseInt((document.getElementById('dr-chunk').value||'0'),10)||null;
-  var pkCol   = (document.getElementById('dr-pk-col').value||'').trim();
+  var pkChoices = drCollectPkChoices();
   var parallel= parseInt((document.getElementById('dr-parallel').value||'0'),10)||null;
   var tmRepl  = parseInt((document.getElementById('dr-tm-replicas').value||'0'),10)||null;
   var tmSlots = parseInt((document.getElementById('dr-tm-slots').value||'0'),10)||null;
@@ -5108,7 +5208,8 @@ function execDataRefresh(){
     var c = _drCollIds[0];
     var body = { collection_name: c.name, source_database: _drSourceDb };
     if(chunk)   body.snapshot_chunk_size  = chunk;
-    if(pkCol)   body.pk_column            = pkCol;
+    // "" = Auto-detect (clears any previously stored column); sent only once the dropdown has loaded
+    if(c.name in pkChoices) body.pk_column = pkChoices[c.name];
     if(parallel)body.snapshot_parallelism = parallel;
     if(tmRepl)  body.tm_replicas          = tmRepl;
     if(tmSlots) body.tm_slots             = tmSlots;
@@ -5146,7 +5247,7 @@ function execDataRefresh(){
     source_database: _drSourceDb,
   };
   if(chunk)   bulkBody.snapshot_chunk_size  = chunk;
-  if(pkCol)   bulkBody.pk_column            = pkCol;
+  bulkBody.pk_columns = pkChoices;   // per-table chunk column; "" = Auto
   if(parallel)bulkBody.snapshot_parallelism = parallel;
   if(tmRepl)  bulkBody.tm_replicas          = tmRepl;
   if(tmSlots) bulkBody.tm_slots             = tmSlots;

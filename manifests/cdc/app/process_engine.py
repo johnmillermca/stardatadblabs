@@ -474,6 +474,27 @@ def _doris_sink_with(doris_db: str, doris_tbl: str, s: dict[str, str]) -> list[s
 
 # ── Oracle ────────────────────────────────────────────────────────────────────
 
+def _chunk_opts(t: PipelineTable, enable_incremental: bool = False) -> list[str]:
+    """Per-table incremental-snapshot chunking options (Oracle / PostgreSQL CDC).
+
+      snapshot_chunk_size → scan.incremental.snapshot.chunk.size (rows per chunk)
+      pk_column           → scan.incremental.snapshot.chunk.key-column (split column)
+    Both are omitted when unset so the connector uses its defaults / detected PK.
+    enable_incremental: PostgreSQL CDC ignores the chunk options unless
+    scan.incremental.snapshot.enabled=true, so it is emitted (only when a chunk
+    option is set) for PostgreSQL. Oracle already enables it unconditionally.
+    """
+    opts = []
+    if enable_incremental and (t.snapshot_chunk_size or t.pk_column):
+        opts.append("  'scan.incremental.snapshot.enabled'          = 'true',")
+    if t.snapshot_chunk_size:
+        opts.append(f"  'scan.incremental.snapshot.chunk.size'       = '{int(t.snapshot_chunk_size)}',")
+    if t.pk_column:
+        col = t.pk_column.strip().replace("'", "")
+        opts.append(f"  'scan.incremental.snapshot.chunk.key-column' = '{col}',")
+    return opts
+
+
 def _oracle_pdb(conn: Connection) -> str:
     """Resolve PDB from extra_opts.pdb → conn.database → XEPDB1."""
     try:
@@ -515,11 +536,9 @@ def build_oracle_capture_sql(pipeline: Pipeline, conn: Connection,
         src_id    = f"src_oracle_{schema}_{tbl}".lower()
         sink_id   = f"sink_doris_oracle_{schema}_{tbl}".lower()
 
-        # Snapshot chunk size: use per-table value if set; otherwise omit so the
-        # connector auto-sizes based on the PK range.
-        chunk_opts = []
-        if t.snapshot_chunk_size:
-            chunk_opts = [f"  'scan.incremental.snapshot.chunk.size' = '{t.snapshot_chunk_size}',"]
+        # Snapshot chunk size / chunk key: use per-table values if set; otherwise
+        # omit so the connector auto-sizes based on the detected PK range.
+        chunk_opts = _chunk_opts(t)
 
         lines += [
             f"-- ── {schema}.{tbl} → {doris_db}.{doris_tbl} ──────────────────────",
@@ -595,6 +614,7 @@ def build_postgres_capture_sql(pipeline: Pipeline, conn: Connection,
         # Slot name: max 63 chars, letters/digits/underscore only
         slot_base   = f"stardata_{pipeline.name.lower().replace('-','_').replace('.','_')}_{schema}_{tbl}"
         slot        = "".join(c if c.isalnum() or c == "_" else "_" for c in slot_base)[:63]
+        chunk_opts  = _chunk_opts(t, enable_incremental=True)
         doris_db    = t.doris_db  or _doris_db("postgresql", t.source_database)
         doris_tbl   = t.doris_table or tbl.lower()
         src_id      = f"src_pg_{schema}_{tbl}".lower()
@@ -624,6 +644,7 @@ def build_postgres_capture_sql(pipeline: Pipeline, conn: Connection,
             f"  'debezium.heartbeat.interval.ms'  = '{heartbeat}',",
             f"  'debezium.max.batch.size'         = '{batch_size}',",
             f"  'scan.snapshot.fetch.size'        = '{fetch_size}',",
+        ] + chunk_opts + [
             f"  'scan.startup.mode'               = 'initial'",
             f");",
             "",

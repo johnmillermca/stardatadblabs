@@ -82,6 +82,9 @@ class BulkRefreshIn(BaseModel):
     snapshot_chunk_size:  Optional[int] = None
     snapshot_parallelism: Optional[int] = None
     pk_column:            Optional[str] = None
+    # Per-table chunk column: {collection_name: column}. A "" value = Auto-detect.
+    # Takes precedence over pk_column for the tables it names.
+    pk_columns:           Optional[dict[str, str]] = None
     timestamp_column:     Optional[str] = None
     tm_replicas:          Optional[int] = None
     tm_slots:             Optional[int] = None
@@ -1211,6 +1214,35 @@ class DataRefreshIn(BaseModel):
     tm_slots:             Optional[int] = None
 
 
+async def _resolve_pk_column(conn, source_type: str, source_database: str,
+                             collection_name: str, requested: str) -> Optional[str]:
+    """Validate a user-chosen chunk/PK column against the real source table.
+
+    Returns the column name exactly as the source spells it (Oracle is upper-case,
+    PostgreSQL lower-case), or None when ``requested`` is blank (= auto-detect).
+    Raises HTTP 422 when the column does not exist on the source table, so a bad
+    value can never reach the Flink job.
+    """
+    requested = (requested or "").strip()
+    if not requested:
+        return None
+    from app.source_check import get_source_check
+    stype = (source_type or "").lower()
+    db = (conn.database or source_database) if stype == "postgresql" else source_database
+    try:
+        cols = await get_source_check(conn).sample_collection(db, collection_name)
+    except Exception as e:
+        raise HTTPException(502, f"Could not read columns of {source_database}.{collection_name} "
+                                 f"to validate pk_column '{requested}': {e}")
+    names = [c.get("field_name") or c.get("name") or "" for c in cols]
+    for n in names:
+        if n.lower() == requested.lower():
+            return n
+    raise HTTPException(422,
+        f"pk_column '{requested}' is not a column of {source_database}.{collection_name}. "
+        f"Available: {', '.join(names)}")
+
+
 @router.post("/{source_id}/tables/refresh")
 async def data_refresh(
     source_id: int,
@@ -1265,8 +1297,12 @@ async def data_refresh(
         source_position = {"position_type": "unknown", "position_value": None, "warn": str(e)}
 
     # Step 2: Persist snapshot settings
-    if body.pk_column or body.unique_column:
-        tbl.pk_column = body.pk_column or body.unique_column
+    # pk_column: None = not sent (keep stored value); "" = Auto (clear stored value);
+    # otherwise validated against the real source table.
+    if body.pk_column is not None or body.unique_column:
+        tbl.pk_column = await _resolve_pk_column(
+            conn, p.source_type, body.source_database, body.collection_name,
+            body.pk_column if body.pk_column is not None else body.unique_column)
     if body.snapshot_chunk_size:
         tbl.snapshot_chunk_size = body.snapshot_chunk_size
     if body.snapshot_parallelism:
@@ -1787,7 +1823,19 @@ async def data_refresh_bulk(
         doris_tbl_name = tbl.doris_table or tbl_name.lower().replace("public.", "").replace(".", "_")
 
         # Apply settings from bulk request to this table
-        if body.pk_column:            tbl.pk_column            = body.pk_column
+        # pk_column: None = keep stored; "" = Auto (clear); else validated per table.
+        # Per-table choice (pk_columns map) wins over the single shared pk_column.
+        wanted_pk = (body.pk_columns or {}).get(tbl_name, body.pk_column)
+        if wanted_pk is not None:
+            try:
+                tbl.pk_column = await _resolve_pk_column(
+                    conn, p.source_type, body.source_database, tbl_name, wanted_pk)
+            except HTTPException as he:
+                table_results.append({"table": tbl_name, "ok": False, "error": he.detail})
+                await _write_log(session, source_id, "capture", "WARN",
+                    f"[BULK REFRESH] {body.source_database}.{tbl_name} skipped: {he.detail}")
+                await session.commit()
+                continue
         if body.snapshot_chunk_size:  tbl.snapshot_chunk_size  = body.snapshot_chunk_size
         if body.snapshot_parallelism: tbl.snapshot_parallelism = body.snapshot_parallelism
         if body.timestamp_column:     tbl.timestamp_column     = body.timestamp_column

@@ -96,6 +96,9 @@ async def list_collections(
             "tm_replicas":          r.tm_replicas,
             "tm_slots":             r.tm_slots,
             "snapshot_parallelism": r.snapshot_parallelism,
+            # Initial-load chunking (Data Refresh dialog pre-selects these)
+            "pk_column":            r.pk_column,
+            "snapshot_chunk_size":  r.snapshot_chunk_size,
         })
     return result
 

@@ -873,27 +873,27 @@ data:
     placeholder=\"e.g. 50000 (blank = server default)\" min=\"100\" max=\"10000000\">\n
     \     <div class=\"fh\">Table is split into sub-ranges of this many rows by PK.
     Each range = one independent Flink task. Leave blank to use the connector default.</div>\n
-    \   </div>\n\n    <!-- PK / unique column -->\n    <div class=\"f\">\n      <label>PK
-    / Unique column for chunking <span class=\"sub\">(auto-detected if blank)</span></label>\n
-    \     <input class=\"inp\" id=\"dr-pk-col\" type=\"text\" placeholder=\"e.g. CUSTOMER_ID\"
-    style=\"font-family:var(--mono)\">\n      <div class=\"fh\">Used to split the
-    snapshot range. Leave blank to use the detected primary key.</div>\n    </div>\n\n
-    \   <!-- Parallelism + TM replicas -->\n    <div style=\"display:grid;grid-template-columns:1fr
-    1fr;gap:12px\">\n      <div class=\"f\">\n        <label>Snapshot parallelism
-    (threads)</label>\n        <input class=\"inp\" id=\"dr-parallel\" type=\"number\"
-    placeholder=\"e.g. 4\" min=\"1\" max=\"64\" oninput=\"drRecomputeParallel()\">\n
-    \       <div class=\"fh\" id=\"dr-parallel-hint\">Concurrent chunk tasks. Each
-    thread consumes one Flink task slot.</div>\n      </div>\n      <div class=\"f\">\n
-    \       <label>TM replicas for this table</label>\n        <input class=\"inp\"
-    id=\"dr-tm-replicas\" type=\"number\" placeholder=\"1\" min=\"1\" max=\"16\" oninput=\"drRecomputeParallel()\">\n
-    \       <div class=\"fh\">Number of Task Manager pods to dedicate. Leave blank
-    to use the shared cluster pool.</div>\n      </div>\n    </div>\n\n    <!-- TM
-    slots -->\n    <div class=\"f\" style=\"margin-top:4px\">\n      <label>Slots
-    per TM</label>\n      <input class=\"inp\" id=\"dr-tm-slots\" type=\"number\"
-    placeholder=\"1\" min=\"1\" max=\"32\" oninput=\"drRecomputeParallel()\">\n      <div
-    class=\"fh\" id=\"dr-tm-slots-hint\">Task slots per TM pod for this table.</div>\n
-    \   </div>\n\n    <!-- Parallelism summary -->\n    <div id=\"dr-parallel-summary\"
-    style=\"font-size:12px;color:var(--mute);background:#f7f8fa;border-radius:6px;padding:7px
+    \   </div>\n\n    <!-- PK / unique column — dropdown filled live from the selected
+    source table(s) -->\n    <div class=\"f\">\n      <label>PK / Unique column for
+    chunking <span class=\"sub\">(auto-detected if \"Auto\")</span></label>\n      <div
+    id=\"dr-pk-wrap\"></div>\n      <div class=\"fh\" id=\"dr-pk-hint\">Columns are
+    read live from the source table. Used to split the snapshot into ranges. \"Auto\"
+    uses the detected primary key.</div>\n    </div>\n\n    <!-- Parallelism + TM
+    replicas -->\n    <div style=\"display:grid;grid-template-columns:1fr 1fr;gap:12px\">\n
+    \     <div class=\"f\">\n        <label>Snapshot parallelism (threads)</label>\n
+    \       <input class=\"inp\" id=\"dr-parallel\" type=\"number\" placeholder=\"e.g.
+    4\" min=\"1\" max=\"64\" oninput=\"drRecomputeParallel()\">\n        <div class=\"fh\"
+    id=\"dr-parallel-hint\">Concurrent chunk tasks. Each thread consumes one Flink
+    task slot.</div>\n      </div>\n      <div class=\"f\">\n        <label>TM replicas
+    for this table</label>\n        <input class=\"inp\" id=\"dr-tm-replicas\" type=\"number\"
+    placeholder=\"1\" min=\"1\" max=\"16\" oninput=\"drRecomputeParallel()\">\n        <div
+    class=\"fh\">Number of Task Manager pods to dedicate. Leave blank to use the shared
+    cluster pool.</div>\n      </div>\n    </div>\n\n    <!-- TM slots -->\n    <div
+    class=\"f\" style=\"margin-top:4px\">\n      <label>Slots per TM</label>\n      <input
+    class=\"inp\" id=\"dr-tm-slots\" type=\"number\" placeholder=\"1\" min=\"1\" max=\"32\"
+    oninput=\"drRecomputeParallel()\">\n      <div class=\"fh\" id=\"dr-tm-slots-hint\">Task
+    slots per TM pod for this table.</div>\n    </div>\n\n    <!-- Parallelism summary
+    -->\n    <div id=\"dr-parallel-summary\" style=\"font-size:12px;color:var(--mute);background:#f7f8fa;border-radius:6px;padding:7px
     12px;margin-bottom:12px\"></div>\n\n    <!-- Timestamp column (optional advanced)
     -->\n    <details style=\"margin-bottom:12px;border:1px solid var(--line);border-radius:8px;padding:0\">\n
     \     <summary style=\"cursor:pointer;font-size:13px;padding:9px 14px;color:var(--mute)\">▶
@@ -1371,11 +1371,11 @@ data:
     true);\n}\n\nfunction _setActiveTabUI(tab){\n  ['pipeline','snapshot','flink'].forEach(function(t){\n
     \   var el = document.getElementById('log-tab-'+t);\n    if(el) el.className =
     'log-tab' + (t===tab ? ' log-tab-active' : '');\n  });\n  var hints = {\n    pipeline:
-    'Last 500 lines · raw · PVC /staging/logs/',\n    snapshot: 'Snapshot progress
-    · rows_read / rows_to_doris · Oracle, PostgreSQL, MongoDB',\n    flink:    'Live
-    Flink TM + JM logs · filtered for errors, commits, splits'\n  };\n  var hint =
-    document.getElementById('log-tab-hint');\n  if(hint) hint.textContent = hints[tab]
-    || '';\n}\n\nfunction _fetchCurrentTab(srcId, showLoading){\n  if(_activeLogTab
+    'Last 500 lines · raw · PVC /staging/logs/',\n    snapshot: 'Per-interval progress
+    · rows captured & landed in Doris every 30 s · Oracle / PostgreSQL / MongoDB',\n
+    \   flink:    'Live Flink TM + JM logs · filtered for errors, commits, splits'\n
+    \ };\n  var hint = document.getElementById('log-tab-hint');\n  if(hint) hint.textContent
+    = hints[tab] || '';\n}\n\nfunction _fetchCurrentTab(srcId, showLoading){\n  if(_activeLogTab
     === 'flink'){\n    _fetchFlinkTmLog(srcId, showLoading);\n  } else if(_activeLogTab
     === 'snapshot'){\n    _fetchSnapshotLog(srcId, showLoading);\n  } else {\n    _fetchRawLog(srcId,
     showLoading);\n  }\n}\n\n// ── Tab 1: Pipeline raw log ──────────────────────────────\nfunction
@@ -1410,35 +1410,41 @@ data:
     \   } else if(line.indexOf('[flink]') !== -1){\n      color = '#a5d6ff';\n    }\n
     \   return '<div style=\"padding:1px 14px;white-space:pre;'+bg+'\"><span style=\"color:'+color+'\">'+esc(line)+'</span></div>';\n
     \ }).join('');\n  wrap.innerHTML = html;\n  wrap.scrollTop = 0;\n}\n\n// ── Tab
-    2: Snapshot progress ─────────────────────────────\n// Parses key=value pairs
-    from periodic snapshot log lines and renders them as\n// highlighted metric spans
-    so rows_read, rows_to_doris, bytes, rate, lag are\n// easy to see at a glance.
-    \ Works for Oracle, PostgreSQL, and MongoDB.\nfunction _parseSnapshotMetrics(msg){\n
-    \ // Returns an array of {key, value} pairs extracted from \"key=value\" tokens
-    in the message.\n  var out = [];\n  var re = /(\\w+)=([\\d,\\.]+(?:\\s+(?:MB|KB|B))?(?:\\/s)?(?:ms)?)/g;\n
-    \ var m;\n  while((m = re.exec(msg)) !== null){\n    out.push({k: m[1], v: m[2]});\n
-    \ }\n  return out;\n}\n\nfunction _renderSnapshotLine(e){\n  var msg   = e.message
-    || '';\n  var color = '#56d6d6';\n  var bg    = '';\n  if(e.level === 'ERROR'){
-    color = '#ff7b72'; bg = 'background:rgba(220,38,38,0.08);border-left:3px solid
-    #f85149;padding-left:9px;'; }\n  else if(e.level === 'WARN'){ color = '#e3b341';
-    }\n\n  // Highlight metric key=value pairs inline\n  var highlighted = esc(msg).replace(\n
-    \   /(rows_read|rows_to_doris|bytes|rate|lag|flushes_ok|redo_log|scn)=([\\w\\d,\\.\\-\\/\\[\\]]+)/g,\n
-    \   function(_, k, v){\n      var kColor = {\n        rows_read:     '#79c0ff',\n
-    \       rows_to_doris: '#56d6d6',\n        bytes:         '#d2a8ff',\n        rate:
-    \         '#a5d6ff',\n        lag:           '#e3b341',\n        flushes_ok:    '#3fb950',\n
-    \       redo_log:      '#a5d6ff',\n        scn:           '#a5d6ff',\n      }[k]
-    || '#c9d1d9';\n      return '<span style=\"color:#484f58\">'+k+'=</span><span
-    style=\"color:'+kColor+'\"><b>'+v+'</b></span>';\n    }\n  );\n\n  return '<div
-    style=\"padding:2px 14px;white-space:pre-wrap;'+bg+'\">' +\n    '<span style=\"color:#484f58\">'+esc(e.created_at)+'</span>
-    ' +\n    '<span style=\"color:'+color+'\">'+highlighted+'</span></div>';\n}\n\nfunction
+    2: Snapshot / Capture progress log ───────────────\n// Renders per-interval delta
+    log lines (captured=+N rows | landed_in_doris=+N rows | ...)\n// Works for Oracle,
+    PostgreSQL, MongoDB in both snapshot and incremental phases.\n// Also used for
+    [capture] tab when source is incremental.\n\nfunction _renderProgressLine(e){\n
+    \ var msg   = e.message || '';\n  var color = '#56d6d6';\n  var bg    = '';\n
+    \ if(e.level === 'ERROR'){\n    color = '#ff7b72';\n    bg    = 'background:rgba(220,38,38,0.08);border-left:3px
+    solid #f85149;padding-left:9px;';\n  } else if(e.level === 'WARN'){\n    color
+    = '#e3b341';\n  } else if(msg.indexOf('[incremental]') !== -1){\n    color = '#3fb950';
+    \  // green for incremental CDC\n  } else if(msg.indexOf('[initial_load]') !==
+    -1){\n    color = '#56d6d6';   // teal for snapshot\n  }\n\n  // Highlight the
+    key=value and key=+N patterns\n  // Matches: captured=+5,432 rows | landed_in_doris=+5,432
+    rows | data=+1.23 MB | rate=... | lag=...\n  var highlighted = esc(msg)\n    //
+    key=+N rows or key=N rows/s or key=Nms or key=—\n    .replace(/(captured|landed_in_doris|data|rate|lag|redo_log|scn)=(\\S+(?:\\s+(?:rows(?:\\/s)?|rows\\/s|MB|KB|B|ms))?)/g,\n
+    \     function(_, k, v){\n        var kColor = {\n          captured:        '#79c0ff',
+    \  // blue  — rows read from source\n          landed_in_doris: '#56d6d6',   //
+    teal  — rows written to Doris\n          data:            '#d2a8ff',   // purple
+    — bytes transferred\n          rate:            '#a5d6ff',   // light blue — throughput\n
+    \         lag:             '#e3b341',   // yellow — replication lag\n          redo_log:
+    \       '#a5d6ff',\n          scn:             '#a5d6ff',\n        }[k] || '#c9d1d9';\n
+    \       // Bold positive deltas (+N)\n        var vDisplay = v.charAt(0) === '+'
+    ? '<b>'+v+'</b>' : v;\n        return '<span style=\"color:#6e7681\">'+k+'=</span><span
+    style=\"color:'+kColor+'\">'+vDisplay+'</span>';\n      });\n\n  return '<div
+    style=\"padding:2px 14px;white-space:pre-wrap;'+bg+'\">' +\n    '<span style=\"color:#484f58\">'+esc(e.created_at)+'</span>'
+    +\n    ' <span style=\"color:#484f58\">['+esc(e.level||'INFO')+']</span>' +\n
+    \   ' <span style=\"color:'+color+'\">'+highlighted+'</span></div>';\n}\n\nfunction
     _fetchSnapshotLog(srcId, showLoading){\n  var wrap = document.getElementById('src-logs-wrap');\n
     \ if(!wrap) return;\n  if(showLoading) wrap.innerHTML = '<div style=\"padding:10px
     14px;color:#8b9ab0\">Loading…</div>';\n  fetch('/api/cdc/logs/'+srcId+'/snapshot?limit=200')\n
     \   .then(function(r){ return r.json(); })\n    .then(function(d){\n      var
-    logs = d.logs || [];\n      if(!logs.length){\n        wrap.innerHTML = '<div
-    style=\"padding:10px 14px;color:#8b9ab0\">No snapshot log entries yet — snapshot
-    progress appears here when a full snapshot (initial load) is running. Auto-refreshes
-    every 10 s.</div>';\n        return;\n      }\n      var html = logs.map(_renderSnapshotLine).join('');\n
+    logs = d.logs || [];\n      if(!logs.length){\n        wrap.innerHTML =\n          '<div
+    style=\"padding:10px 14px;color:#8b9ab0\">' +\n          'No snapshot progress
+    entries yet.<br>' +\n          'Progress lines appear here every 30 s once a full
+    snapshot (initial load) is running.<br>' +\n          'Each line shows rows captured
+    and landed in Doris in that 30-second interval.<br>' +\n          'Auto-refreshes
+    every 10 s.</div>';\n        return;\n      }\n      var html = logs.map(_renderProgressLine).join('');\n
     \     wrap.innerHTML = html;\n      wrap.scrollTop = 0;\n    })\n    .catch(function(err){\n
     \     wrap.innerHTML = '<div style=\"padding:10px 14px;color:#f08c00\">⚠ Could
     not load snapshot log — '+esc(String(err))+'</div>';\n    });\n}\n\n// ── Tab
@@ -2958,18 +2964,79 @@ data:
     then fresh snapshot started.';\n    if(multi) multi.style.display='';\n    if(mlbl)
     \ mlbl.textContent = colls.length+' tables will be refreshed:';\n    if(mlist)
     mlist.textContent = colls.map(function(c){ return c.name; }).join(', ');\n  }\n\n
-    \ // Reset fields\n  var ids = ['dr-chunk','dr-pk-col','dr-parallel','dr-tm-replicas','dr-tm-slots','dr-ts-col'];\n
+    \ // Reset fields\n  var ids = ['dr-chunk','dr-parallel','dr-tm-replicas','dr-tm-slots','dr-ts-col'];\n
     \ ids.forEach(function(id){ var el=document.getElementById(id); if(el) el.value='';
-    });\n  document.getElementById('dr-status').innerHTML = '';\n  document.getElementById('dr-parallel-summary').textContent
-    = '';\n  var scnEl = document.getElementById('dr-scn-val'); if(scnEl){ scnEl.style.display='none';
+    });\n  drLoadPkColumns(colls);\n  document.getElementById('dr-status').innerHTML
+    = '';\n  document.getElementById('dr-parallel-summary').textContent = '';\n  var
+    scnEl = document.getElementById('dr-scn-val'); if(scnEl){ scnEl.style.display='none';
     scnEl.textContent=''; }\n  var btn = document.getElementById('dr-start-btn');\n
     \ if(btn){ btn.disabled=false; btn.textContent=colls.length>1?'Start bulk data
     refresh':'Start data refresh'; }\n\n  // Fetch TM cluster data to populate hints\n
     \ apiGet('/flink/cluster', function(d){\n    var total = d.total_slots || ((d.replicas||1)*(d.slots||4));\n
     \   var free  = d.free_slots  != null ? d.free_slots : total;\n    document.getElementById('dr-parallel-summary').textContent
     =\n      'Cluster: '+(d.replicas||1)+' TM × '+(d.slots||4)+' slots = '+total+'
-    total | '+free+' free';\n  }, function(){});\n\n  document.getElementById('data-refresh-modal').classList.add('open');\n}\n\nfunction
-    drRecomputeParallel(){\n  var r = parseInt((document.getElementById('dr-tm-replicas').value||'1'),10)||1;\n
+    total | '+free+' free';\n  }, function(){});\n\n  document.getElementById('data-refresh-modal').classList.add('open');\n}\n\n//
+    ── PK / chunk column dropdown (Data Refresh) ─────────────────────────────────\n//
+    One <select> per table, options come from GET /connections/{id}/columns for\n//
+    that exact source table — nothing is hard-coded. The column the table was\n//
+    last refreshed with (collections API → pk_column) is pre-selected.\nvar _drColCache
+    = {};   // \"connId|db|schema|table\" → [{name,type,key}]\n\nfunction _drColumnsUrl(connId,
+    srcType, sourceDb, collName){\n  var t = String(collName||''), schema = '', db
+    = sourceDb||'';\n  if(srcType === 'postgresql'){\n    var i = t.indexOf('.');\n
+    \   if(i > 0){ schema = t.slice(0,i); t = t.slice(i+1); } else { schema = 'public';
+    }\n    return '/api/cdc/connections/'+connId+'/columns?table='+encodeURIComponent(t)+\n
+    \          '&schema='+encodeURIComponent(schema)+'&database='+encodeURIComponent(db);\n
+    \ }\n  if(srcType === 'oracle'){\n    return '/api/cdc/connections/'+connId+'/columns?table='+encodeURIComponent(t)+\n
+    \          '&schema='+encodeURIComponent(db)+'&database='+encodeURIComponent(db);\n
+    \ }\n  return '/api/cdc/connections/'+connId+'/columns?table='+encodeURIComponent(t)+\n
+    \        '&database='+encodeURIComponent(db);\n}\n\nfunction _drFillSelect(sel,
+    cols, current){\n  if(!cols.length){\n    // The source returned no columns at
+    all → the table is not readable / not present there.\n    sel.innerHTML = '<option
+    value=\"\">Auto — no columns returned (table not found on source?)</option>';\n
+    \   sel.disabled = false;\n    return;\n  }\n  var pks = cols.filter(function(c){
+    return c.key; });\n  var oth = cols.filter(function(c){ return !c.key; });\n  var
+    h = '<option value=\"\">Auto — '+(pks.length ? 'primary key: '+esc(pks.map(function(c){return
+    c.name;}).join(', ')) : 'no primary key detected')+'</option>';\n  if(pks.length){\n
+    \   h += '<optgroup label=\"Primary key columns\">'+pks.map(function(c){\n      return
+    '<option value=\"'+esc(c.name)+'\">'+esc(c.name)+'  ·  '+esc(c.type||'')+'  ·
+    \ PK</option>';\n    }).join('')+'</optgroup>';\n  }\n  if(oth.length){\n    h
+    += '<optgroup label=\"Other columns (must be unique / indexed)\">'+oth.map(function(c){\n
+    \     return '<option value=\"'+esc(c.name)+'\">'+esc(c.name)+'  ·  '+esc(c.type||'')+'</option>';\n
+    \   }).join('')+'</optgroup>';\n  }\n  sel.innerHTML = h;\n  sel.disabled = false;\n
+    \ if(current){\n    var m = cols.find(function(c){ return c.name.toLowerCase()
+    === String(current).toLowerCase(); });\n    if(m) sel.value = m.name;\n  }\n}\n\nfunction
+    drLoadPkColumns(colls){\n  var wrap = document.getElementById('dr-pk-wrap');\n
+    \ if(!wrap) return;\n  var src = _sources.find(function(s){ return s.id == _curSrcId;
+    }) || {};\n  var connId = src.connection_id, srcType = (src.source_type||'').toLowerCase();\n
+    \ var multi = colls.length > 1;\n  wrap.innerHTML = colls.map(function(c, i){\n
+    \   return '<div style=\"display:flex;align-items:center;gap:10px;'+(i?'margin-top:6px':'')+'\">'+\n
+    \     (multi ? '<span style=\"flex:0 0 38%;font-family:var(--mono);font-size:12px;overflow:hidden;text-overflow:ellipsis\"
+    title=\"'+esc(c.name)+'\">'+esc(c.name)+'</span>' : '')+\n      '<select class=\"sel
+    dr-pk-sel\" data-coll=\"'+esc(c.name)+'\" disabled style=\"flex:1;font-family:var(--mono)\">'+\n
+    \     '<option value=\"\">Loading columns…</option></select></div>';\n  }).join('');\n
+    \ var hint = document.getElementById('dr-pk-hint');\n  if(srcType === 'mongodb'){\n
+    \   // mongodb-cdc has no chunk key-column option: it always splits on _id.\n
+    \   wrap.querySelectorAll('.dr-pk-sel').forEach(function(sel){\n      sel.innerHTML
+    = '<option value=\"\">Not applicable — MongoDB always chunks by _id</option>';\n
+    \   });\n    return;\n  }\n  wrap.querySelectorAll('.dr-pk-sel').forEach(function(sel){\n
+    \   var coll = colls.find(function(c){ return c.name === sel.getAttribute('data-coll');
+    }) || {};\n    var stored = ((_srcColls||[]).find(function(x){ return x.id ==
+    coll.id; })||{}).pk_column || '';\n    var url = _drColumnsUrl(connId, srcType,
+    _drSourceDb || coll.src, coll.name);\n    var cached = _drColCache[url];\n    var
+    p = cached ? Promise.resolve(cached)\n      : fetch(url).then(function(r){ return
+    r.ok ? r.json() : r.text().then(function(t){ throw new Error('HTTP '+r.status+'
+    '+t.slice(0,160)); }); })\n          .then(function(cols){ _drColCache[url] =
+    cols; return cols; });\n    p.then(function(cols){\n      _drFillSelect(sel, cols||[],
+    stored);\n    }).catch(function(e){\n      sel.innerHTML = '<option value=\"\">Auto
+    (could not load columns)</option>';\n      sel.disabled = false;\n      if(hint)
+    hint.innerHTML = '<span style=\"color:var(--warn)\">⚠ Could not read source columns
+    for '+esc(coll.name)+': '+esc(e.message||String(e))+'</span>';\n    });\n  });\n}\n\n//
+    Returns {collectionName: column} (\"\"= Auto) for every table whose dropdown has\n//
+    loaded. Still-loading / not-applicable (disabled) selects are skipped so a stored\n//
+    value is never cleared by accident.\nfunction drCollectPkChoices(){\n  var out
+    = {};\n  document.querySelectorAll('#dr-pk-wrap .dr-pk-sel').forEach(function(sel){\n
+    \   if(!sel.disabled) out[sel.getAttribute('data-coll')] = sel.value || '';\n
+    \ });\n  return out;\n}\n\nfunction drRecomputeParallel(){\n  var r = parseInt((document.getElementById('dr-tm-replicas').value||'1'),10)||1;\n
     \ var s = parseInt((document.getElementById('dr-tm-slots').value||'1'),10)||1;\n
     \ var p = parseInt((document.getElementById('dr-parallel').value||'0'),10);\n
     \ if(!p) document.getElementById('dr-parallel').value = String(r * s);\n  document.getElementById('dr-parallel-summary').textContent
@@ -2977,8 +3044,7 @@ data:
     + ' threads';\n}\n\nfunction execDataRefresh(){\n  if(!_drCollIds.length){ toast('⚠
     No table selected'); return; }\n  if(!_curSrcId){ toast('⚠ No source selected');
     return; }\n\n  var chunk   = parseInt((document.getElementById('dr-chunk').value||'0'),10)||null;\n
-    \ var pkCol   = (document.getElementById('dr-pk-col').value||'').trim();\n  var
-    parallel= parseInt((document.getElementById('dr-parallel').value||'0'),10)||null;\n
+    \ var pkChoices = drCollectPkChoices();\n  var parallel= parseInt((document.getElementById('dr-parallel').value||'0'),10)||null;\n
     \ var tmRepl  = parseInt((document.getElementById('dr-tm-replicas').value||'0'),10)||null;\n
     \ var tmSlots = parseInt((document.getElementById('dr-tm-slots').value||'0'),10)||null;\n
     \ var tsCol   = (document.getElementById('dr-ts-col').value||'').trim();\n\n  var
@@ -2988,16 +3054,17 @@ data:
     === 1){\n    statusEl.innerHTML = '<span class=\"sub\">Truncating Doris table
     and starting snapshot…</span>';\n    var c = _drCollIds[0];\n    var body = {
     collection_name: c.name, source_database: _drSourceDb };\n    if(chunk)   body.snapshot_chunk_size
-    \ = chunk;\n    if(pkCol)   body.pk_column            = pkCol;\n    if(parallel)body.snapshot_parallelism
-    = parallel;\n    if(tmRepl)  body.tm_replicas          = tmRepl;\n    if(tmSlots)
-    body.tm_slots             = tmSlots;\n    if(tsCol)   body.timestamp_column     =
-    tsCol;\n\n    apiPost('/process/'+_curSrcId+'/tables/refresh', body, function(r){\n
-    \     var pos    = (r.source_position||{});\n      var posStr = pos.position_value
-    ? pos.position_type+'='+pos.position_value : '(not captured)';\n      var trunc
-    \ = r.truncate || {};\n      var colChk = trunc.column_check || '';\n      var
-    colOk  = colChk === 'ok';\n      statusEl.innerHTML =\n        '<span style=\"color:var(--ok)\">✓
-    Doris table truncated ('+(trunc.rows_before||0)+' rows removed)</span>'+\n        '<div
-    style=\"margin-top:3px;font-size:12px;color:'+(colOk?'var(--ok)':'var(--warn)')+'\">'+\n
+    \ = chunk;\n    // \"\" = Auto-detect (clears any previously stored column); sent
+    only once the dropdown has loaded\n    if(c.name in pkChoices) body.pk_column
+    = pkChoices[c.name];\n    if(parallel)body.snapshot_parallelism = parallel;\n
+    \   if(tmRepl)  body.tm_replicas          = tmRepl;\n    if(tmSlots) body.tm_slots
+    \            = tmSlots;\n    if(tsCol)   body.timestamp_column     = tsCol;\n\n
+    \   apiPost('/process/'+_curSrcId+'/tables/refresh', body, function(r){\n      var
+    pos    = (r.source_position||{});\n      var posStr = pos.position_value ? pos.position_type+'='+pos.position_value
+    : '(not captured)';\n      var trunc  = r.truncate || {};\n      var colChk =
+    trunc.column_check || '';\n      var colOk  = colChk === 'ok';\n      statusEl.innerHTML
+    =\n        '<span style=\"color:var(--ok)\">✓ Doris table truncated ('+(trunc.rows_before||0)+'
+    rows removed)</span>'+\n        '<div style=\"margin-top:3px;font-size:12px;color:'+(colOk?'var(--ok)':'var(--warn)')+'\">'+\n
     \         'Column check: '+esc(colChk)+'</div>'+\n        '<div style=\"margin-top:3px;font-size:12px;color:var(--ok)\">Snapshot
     started — Flink job: <code>'+esc((r.flink_job_id||'').substring(0,12))+'</code></div>'+\n
     \       '<div style=\"margin-top:2px;font-size:12px;color:var(--mute)\">CDC resumes
@@ -3011,13 +3078,13 @@ data:
     class=\"sub\">Truncating '+_drCollIds.length+' Doris tables and starting snapshot…</span>';\n
     \ var bulkBody = {\n    tables:       _drCollIds.map(function(c){ return c.name;
     }),\n    source_database: _drSourceDb,\n  };\n  if(chunk)   bulkBody.snapshot_chunk_size
-    \ = chunk;\n  if(pkCol)   bulkBody.pk_column            = pkCol;\n  if(parallel)bulkBody.snapshot_parallelism
-    = parallel;\n  if(tmRepl)  bulkBody.tm_replicas          = tmRepl;\n  if(tmSlots)
-    bulkBody.tm_slots             = tmSlots;\n  if(tsCol)   bulkBody.timestamp_column
-    \    = tsCol;\n\n  apiPost('/process/'+_curSrcId+'/tables/refresh-bulk', bulkBody,
-    function(r){\n    var pos       = (r.source_position||{});\n    var posStr    =
-    pos.position_value ? pos.position_type+'='+pos.position_value : '(not captured)';\n
-    \   var succeeded = r.succeeded||0;\n    var total     = r.total||_drCollIds.length;\n
+    \ = chunk;\n  bulkBody.pk_columns = pkChoices;   // per-table chunk column; \"\"
+    = Auto\n  if(parallel)bulkBody.snapshot_parallelism = parallel;\n  if(tmRepl)
+    \ bulkBody.tm_replicas          = tmRepl;\n  if(tmSlots) bulkBody.tm_slots             =
+    tmSlots;\n  if(tsCol)   bulkBody.timestamp_column     = tsCol;\n\n  apiPost('/process/'+_curSrcId+'/tables/refresh-bulk',
+    bulkBody, function(r){\n    var pos       = (r.source_position||{});\n    var
+    posStr    = pos.position_value ? pos.position_type+'='+pos.position_value : '(not
+    captured)';\n    var succeeded = r.succeeded||0;\n    var total     = r.total||_drCollIds.length;\n
     \   var color     = r.failed > 0 ? 'var(--warn)' : 'var(--ok)';\n    statusEl.innerHTML
     =\n      '<span style=\"color:'+color+'\">'+(r.failed>0?'⚠':'✓')+' '+succeeded+'/'+total+'
     tables truncated &amp; verified</span>'+\n      '<div style=\"margin-top:4px;font-size:12px;color:var(--ok)\">Snapshot
