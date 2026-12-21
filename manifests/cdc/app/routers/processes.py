@@ -40,7 +40,7 @@ from typing import Optional
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import select, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_session
@@ -138,6 +138,7 @@ async def _load_pipeline_conn_tables(source_id: int, session: AsyncSession):
         select(PipelineTable).where(
             PipelineTable.pipeline_id == source_id,
             PipelineTable.paused == False,
+            PipelineTable.status != "configured",  # configured = added, not started yet
         )
     )).scalars().all()
     return p, conn, list(tables)
@@ -705,7 +706,9 @@ async def add_table(
         )
     )).scalar_one_or_none()
 
-    if existing and not existing.paused:
+    # A 'configured' table (added, never started) may be started via resume_only (Start button).
+    start_configured = bool(existing and body.resume_only and existing.status == "configured")
+    if existing and not existing.paused and not start_configured:
         raise HTTPException(
             409,
             f"Table '{body.source_database}.{body.collection_name}' is already active in "
@@ -779,12 +782,12 @@ async def add_table(
                                "text": f"Prerequisite check skipped: {e}"})
 
     # ── Handle re-add of a paused record ─────────────────────────────────────
-    action = "unpaused"
+    action = "started" if start_configured else "unpaused"
 
     if existing:
-        # existing.paused must be True here (active case was rejected above)
+        # existing is paused (re-add) or 'configured' (start_configured)
         existing.paused = False
-        existing.status = "configured"   # will be promoted to 'running' after capture restart below
+        existing.status = "configured"   # promoted to 'running' only on Start (resume_only) below
         if body.pk_column:            existing.pk_column             = body.pk_column
         if body.snapshot_chunk_size:  existing.snapshot_chunk_size  = body.snapshot_chunk_size
         if body.timestamp_column:     existing.timestamp_column      = body.timestamp_column
@@ -810,7 +813,7 @@ async def add_table(
             write_mode="current_state",
             delete_mode="mark_deleted",
             paused=False,
-            status="configured",   # will be promoted to 'running' after capture restart below
+            status="configured",   # promoted to 'running' only on Start (resume_only) below
             pk_column=pk_col,
             snapshot_chunk_size=body.snapshot_chunk_size,
             snapshot_parallelism=body.snapshot_parallelism,
@@ -823,10 +826,28 @@ async def add_table(
         except Exception as e:
             log.warning("Could not create Doris table for %s: %s", body.collection_name, e)
 
+    checks_txt = f"Checks: {sum(1 for c in checks_run if c.get('ok'))}/{len(checks_run)} passed."
+
+    # ── Add table only (no resume_only): register as 'configured' and stop here ──
+    # The capture job is NOT touched. The table starts via Start (resume_only) or Data Refresh.
+    if not body.resume_only:
+        await _write_log(session, source_id, "capture", "INFO",
+            f"[ADD] {body.source_database}.{body.collection_name} {action} as 'configured'. "
+            f"Capture not restarted — use Start or Data Refresh to begin replication. {checks_txt}")
+        await session.commit()
+        return {
+            "ok": True,
+            "action": action,
+            "table": body.collection_name,
+            "status": tbl.status,
+            "doris_table": f"{tbl.doris_db}.{tbl.doris_table}",
+            "checks_run": checks_run,
+            "note": f"Table {action} as 'configured'. Use Start or Data Refresh to begin replication.",
+        }
+
     await _write_log(session, source_id, "capture", "INFO",
         f"[START] {body.source_database}.{body.collection_name} unpaused ({action}). "
-        f"Restarting Flink capture to include this table. "
-        f"Checks: {sum(1 for c in checks_run if c.get('ok'))}/{len(checks_run)} passed.")
+        f"Restarting Flink capture to include this table. {checks_txt}")
     await session.commit()
 
     # ── Restart capture so the newly added/unpaused table is included ─────────
@@ -835,6 +856,8 @@ async def add_table(
         select(PipelineTable).where(
             PipelineTable.pipeline_id == source_id,
             PipelineTable.paused == False,
+            # configured = added, not started yet — except the table being started now
+            or_(PipelineTable.status != "configured", PipelineTable.id == tbl.id),
         )
     )).scalars().all()
 
@@ -1275,6 +1298,7 @@ async def data_refresh(
             select(PipelineTable).where(
                 PipelineTable.pipeline_id == source_id,
                 PipelineTable.paused == False,
+                PipelineTable.status != "configured",   # added but not started
             )
         )).scalars().all()
 
@@ -1794,6 +1818,7 @@ async def data_refresh_bulk(
             select(PipelineTable).where(
                 PipelineTable.pipeline_id == source_id,
                 PipelineTable.paused == False,
+                PipelineTable.status != "configured",   # added but not started
             )
         )).scalars().all()
 
