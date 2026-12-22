@@ -73,6 +73,16 @@ class SourceCheck:
     async def sample_collection(self, database: str, collection: str) -> list[dict]:
         raise NotImplementedError
 
+    async def describe_table(self, database: str, collection: str) -> list[dict]:
+        """Typed column metadata used to build the Doris DDL and the Flink CDC SQL.
+
+        Returns one dict per source column, in source order:
+          name, data_type, nullable, char_len, precision, scale, key, key_pos
+        ``key`` is True for primary-key columns; ``key_pos`` is the 1-based position
+        inside the primary key (None for non-key columns).
+        """
+        raise NotImplementedError
+
 
 # ─── MongoDB ──────────────────────────────────────────────────
 
@@ -237,6 +247,23 @@ class MongoDBSourceCheck(SourceCheck):
             }
             for fname, d in field_data.items()
         ]
+
+
+    async def describe_table(self, database: str, collection: str) -> list[dict]:
+        # MongoDB is schemaless: the column list is discovered by sampling documents.
+        # _id is always the key and is always present, even for an empty collection.
+        raw = await self.sample_collection(database, collection)
+        out = [{
+            "name": r["field_name"], "data_type": r.get("bson_types") or "str",
+            "nullable": r["field_name"] != "_id", "char_len": None,
+            "precision": None, "scale": None,
+            "key": r["field_name"] == "_id", "key_pos": 1 if r["field_name"] == "_id" else None,
+        } for r in raw]
+        if not any(c["name"] == "_id" for c in out):
+            out.insert(0, {"name": "_id", "data_type": "ObjectId", "nullable": False,
+                           "char_len": None, "precision": None, "scale": None,
+                           "key": True, "key_pos": 1})
+        return out
 
 
 # ─── PostgreSQL ───────────────────────────────────────────────
@@ -415,6 +442,48 @@ class PostgreSQLSourceCheck(SourceCheck):
             }
             for r in cols
         ]
+
+
+    async def describe_table(self, database: str, collection: str) -> list[dict]:
+        import asyncpg
+        schema, table = (collection.split(".", 1) if "." in collection else ("public", collection))
+        conn = await asyncpg.connect(
+            host=self.conn.host, port=self.conn.port,
+            user=self.conn.username, password=self.conn.password,
+            database=database, timeout=8,
+        )
+        try:
+            cols = await conn.fetch(
+                "SELECT column_name, data_type, is_nullable, character_maximum_length, "
+                "numeric_precision, numeric_scale, datetime_precision "
+                "FROM information_schema.columns "
+                "WHERE table_schema=$1 AND table_name=$2 ORDER BY ordinal_position",
+                schema, table,
+            )
+            pk_rows = await conn.fetch(
+                "SELECT kcu.column_name, kcu.ordinal_position "
+                "FROM information_schema.table_constraints tc "
+                "JOIN information_schema.key_column_usage kcu "
+                "  ON tc.constraint_name = kcu.constraint_name "
+                " AND tc.table_schema = kcu.table_schema "
+                " AND tc.table_name = kcu.table_name "
+                "WHERE tc.constraint_type = 'PRIMARY KEY' "
+                "  AND tc.table_schema = $1 AND tc.table_name = $2 "
+                "ORDER BY kcu.ordinal_position",
+                schema, table,
+            )
+        finally:
+            await conn.close()
+        pk_pos = {r["column_name"]: r["ordinal_position"] for r in pk_rows}
+        return [{
+            "name": r["column_name"], "data_type": r["data_type"],
+            "nullable": r["is_nullable"] == "YES",
+            "char_len": r["character_maximum_length"],
+            "precision": r["datetime_precision"] if ("timestamp" in r["data_type"] or r["data_type"] == "time")
+                         else r["numeric_precision"],
+            "scale": r["numeric_scale"],
+            "key": r["column_name"] in pk_pos, "key_pos": pk_pos.get(r["column_name"]),
+        } for r in cols]
 
 
 # ─── Oracle ───────────────────────────────────────────────────
@@ -704,3 +773,41 @@ class OracleSourceCheck(SourceCheck):
             }
             for r in cols
         ]
+
+
+    async def describe_table(self, database: str, collection: str) -> list[dict]:
+        import oracledb
+        import asyncio
+
+        def _run():
+            c = oracledb.connect(user=self.conn.username, password=self.conn.password,
+                                 dsn=self._dsn())
+            try:
+                cur = c.cursor()
+                cur.execute(
+                    "SELECT COLUMN_NAME, DATA_TYPE, NULLABLE, CHAR_LENGTH, "
+                    "DATA_PRECISION, DATA_SCALE "
+                    "FROM ALL_TAB_COLUMNS WHERE OWNER=:1 AND TABLE_NAME=:2 "
+                    "AND HIDDEN_COLUMN='NO' AND VIRTUAL_COLUMN='NO' ORDER BY COLUMN_ID",
+                    [database.upper(), collection.upper()],
+                )
+                cols = cur.fetchall()
+                cur.execute(
+                    "SELECT cols.COLUMN_NAME, cols.POSITION "
+                    "FROM ALL_CONSTRAINTS cons "
+                    "JOIN ALL_CONS_COLUMNS cols "
+                    "  ON cons.CONSTRAINT_NAME = cols.CONSTRAINT_NAME AND cons.OWNER = cols.OWNER "
+                    "WHERE cons.OWNER = :1 AND cons.TABLE_NAME = :2 AND cons.CONSTRAINT_TYPE = 'P' "
+                    "ORDER BY cols.POSITION",
+                    [database.upper(), collection.upper()],
+                )
+                return cols, {r[0]: r[1] for r in cur.fetchall()}
+            finally:
+                c.close()
+
+        cols, pk_pos = await asyncio.get_event_loop().run_in_executor(None, _run)
+        return [{
+            "name": r[0], "data_type": r[1], "nullable": r[2] == "Y",
+            "char_len": r[3] or None, "precision": r[4], "scale": r[5],
+            "key": r[0] in pk_pos, "key_pos": pk_pos.get(r[0]),
+        } for r in cols]

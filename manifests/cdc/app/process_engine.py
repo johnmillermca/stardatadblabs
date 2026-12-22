@@ -55,6 +55,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 import threading
 from collections import deque
 from datetime import datetime
@@ -508,7 +509,8 @@ def _oracle_pdb(conn: Connection) -> str:
 
 
 def build_oracle_capture_sql(pipeline: Pipeline, conn: Connection,
-                              tables: list[PipelineTable], s: dict[str, str]) -> str:
+                              tables: list[PipelineTable], s: dict[str, str],
+                              schemas: dict) -> str:
     """Oracle redo logs (Debezium LogMiner) → Doris StreamLoad, one job.
 
     Parameters used (all from settings dict s):
@@ -544,13 +546,9 @@ def build_oracle_capture_sql(pipeline: Pipeline, conn: Connection,
             f"-- ── {schema}.{tbl} → {doris_db}.{doris_tbl} ──────────────────────",
             f"-- params: heartbeat={heartbeat}ms batch={batch_size} fetch={fetch_size} strategy={strategy} buf={buf_type}",
             f"CREATE TABLE `{src_id}` (",
-            # oracle-cdc 3.0.1 confirmed metadata keys: database_name, schema_name, table_name, op_ts
-            # row_kind is NOT available as a metadata key — RowKind comes via Flink changelog stream
-            f"  `__db`     STRING METADATA FROM 'database_name' VIRTUAL,",
-            f"  `__schema` STRING METADATA FROM 'schema_name'   VIRTUAL,",
-            f"  `__table`  STRING METADATA FROM 'table_name'    VIRTUAL,",
-            f"  `__ts`     TIMESTAMP(3) METADATA FROM 'op_ts'   VIRTUAL,",
-            f"  `__data`   STRING",
+            # Real source columns (read live from ALL_TAB_COLUMNS). RowKind comes via the
+            # Flink changelog stream; the sink turns it into Doris delete-sign automatically.
+            _flink_src_columns(schemas[t.id], with_pk=True),
             f") WITH (",
             f"  'connector'                              = 'oracle-cdc',",
             f"  'hostname'                               = '{conn.host}',",
@@ -579,14 +577,13 @@ def build_oracle_capture_sql(pipeline: Pipeline, conn: Connection,
             f");",
             "",
             f"CREATE TABLE `{sink_id}` (",
-            f"  `__source_ts` TIMESTAMP(3),",
-            f"  `__data`      STRING",
+            _flink_src_columns(schemas[t.id], with_pk=False),
             f") WITH (",
         ] + _doris_sink_with(doris_db, doris_tbl, s) + [
             f");",
             "",
             f"INSERT INTO `{sink_id}`",
-            f"  SELECT `__ts`, `__data`",
+            f"  SELECT {_flink_select_list(schemas[t.id])}",
             f"  FROM `{src_id}`;",
             "",
         ]
@@ -597,7 +594,8 @@ def build_oracle_capture_sql(pipeline: Pipeline, conn: Connection,
 # ── PostgreSQL ────────────────────────────────────────────────────────────────
 
 def build_postgres_capture_sql(pipeline: Pipeline, conn: Connection,
-                                tables: list[PipelineTable], s: dict[str, str]) -> str:
+                                tables: list[PipelineTable], s: dict[str, str],
+                                schemas: dict) -> str:
     """PostgreSQL WAL (Debezium) → Doris StreamLoad, one job.
 
     Parameters used (all from settings dict s):
@@ -627,13 +625,8 @@ def build_postgres_capture_sql(pipeline: Pipeline, conn: Connection,
             f"-- ── {schema}.{tbl} → {doris_db}.{doris_tbl} ──────────────────────",
             f"-- params: heartbeat={heartbeat}ms batch={batch_size} fetch={fetch_size} slot={slot}",
             f"CREATE TABLE `{src_id}` (",
-            # postgres-cdc 3.0.1 confirmed metadata keys: database_name, schema_name, table_name, op_ts
-            # row_kind NOT available as metadata key — RowKind via Flink changelog stream
-            f"  `__db`     STRING METADATA FROM 'database_name' VIRTUAL,",
-            f"  `__schema` STRING METADATA FROM 'schema_name'   VIRTUAL,",
-            f"  `__table`  STRING METADATA FROM 'table_name'    VIRTUAL,",
-            f"  `__ts`     TIMESTAMP(3) METADATA FROM 'op_ts'   VIRTUAL,",
-            f"  `__data`   STRING",
+            # Real source columns (read live from information_schema). RowKind via changelog.
+            _flink_src_columns(schemas[t.id], with_pk=True),
             f") WITH (",
             f"  'connector'                       = 'postgres-cdc',",
             f"  'hostname'                        = '{conn.host}',",
@@ -652,14 +645,13 @@ def build_postgres_capture_sql(pipeline: Pipeline, conn: Connection,
             f");",
             "",
             f"CREATE TABLE `{sink_id}` (",
-            f"  `__source_ts` TIMESTAMP(3),",
-            f"  `__data`      STRING",
+            _flink_src_columns(schemas[t.id], with_pk=False),
             f") WITH (",
         ] + _doris_sink_with(doris_db, doris_tbl, s) + [
             f");",
             "",
             f"INSERT INTO `{sink_id}`",
-            f"  SELECT `__ts`, `__data`",
+            f"  SELECT {_flink_select_list(schemas[t.id])}",
             f"  FROM `{src_id}`;",
             "",
         ]
@@ -670,7 +662,8 @@ def build_postgres_capture_sql(pipeline: Pipeline, conn: Connection,
 # ── MongoDB ───────────────────────────────────────────────────────────────────
 
 def build_mongodb_capture_sql(pipeline: Pipeline, conn: Connection,
-                               tables: list[PipelineTable], s: dict[str, str]) -> str:
+                               tables: list[PipelineTable], s: dict[str, str],
+                               schemas: dict) -> str:
     """MongoDB oplog/change streams → Doris StreamLoad, one job.
 
     Parameters used (all from settings dict s):
@@ -703,12 +696,9 @@ def build_mongodb_capture_sql(pipeline: Pipeline, conn: Connection,
             f"-- ── {db}.{col} → {doris_db}.{doris_tbl} ───────────────────────────",
             f"-- params: heartbeat={heartbeat_ms}ms batch={batch_size} chunk={chunk_mb}MB full_changelog={full_changelog}",
             f"CREATE TABLE `{src_id}` (",
-            # _id is the MongoDB document key (ObjectId as hex string)
-            f"  `_id`  STRING,",
-            # op_ts: change event timestamp (confirmed metadata key for mongodb-cdc 3.0.1)
-            f"  `__ts` TIMESTAMP(3) METADATA FROM 'op_ts' VIRTUAL,",
-            # mongodb-cdc 3.0.1 requires PRIMARY KEY declared — _id is the natural PK
-            f"  PRIMARY KEY (`_id`) NOT ENFORCED",
+            # Document fields discovered by sampling. mongodb-cdc 3.0.1 requires the
+            # PRIMARY KEY (_id) to be declared — _schema always puts _id first as the key.
+            _flink_src_columns(schemas[t.id], with_pk=True),
             f") WITH (",
             f"  'connector'                               = 'mongodb-cdc',",
             f"  'hosts'                                   = '{conn.host}:{conn.port}',",
@@ -726,17 +716,13 @@ def build_mongodb_capture_sql(pipeline: Pipeline, conn: Connection,
             f");",
             "",
             f"CREATE TABLE `{sink_id}` (",
-            f"  `__source_ts` TIMESTAMP(3),",
-            f"  `__data`      STRING",
+            _flink_src_columns(schemas[t.id], with_pk=False),
             f") WITH (",
         ] + _doris_sink_with(doris_db, doris_tbl, s) + [
             f");",
             "",
-            # mongodb-cdc 3.0.1 does not expose full_document as a metadata key;
-            # _id is the document key (ObjectId hex string). JSON_OBJECT wraps it.
             f"INSERT INTO `{sink_id}`",
-            f"  SELECT `__ts`,",
-            f"         JSON_OBJECT(KEY '_id' VALUE `_id`)",
+            f"  SELECT {_flink_select_list(schemas[t.id])}",
             f"  FROM `{src_id}`;",
             "",
         ]
@@ -766,45 +752,228 @@ def build_apply_sql(
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Doris DDL helper
+# Dynamic schema discovery, type mapping and Doris DDL
+#
+# Everything here is derived live from the SOURCE table (no hard-coded tables or
+# columns).  Doris tables are plain UNIQUE-KEY tables — the Stardata iceberg
+# customisation (stardata.table_type) is never used.
+#
+# The patched StarData FE always injects `created_at` and makes it part of the
+# UNIQUE KEY.  To keep UPDATE/DELETE correct the column is declared explicitly
+# with a constant default, so a row's key (pk…, created_at) never changes between
+# change events.  If the source already has a datetime `created_at` it is used.
 # ─────────────────────────────────────────────────────────────────────────────
+
+_ID_RE        = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_CREATED_AT   = "created_at"
+_CREATED_DEF  = "1970-01-01 00:00:00"
+_KEY_OK       = ("TINYINT", "SMALLINT", "INT", "BIGINT", "LARGEINT", "DECIMAL",
+                 "VARCHAR", "CHAR", "DATE", "DATETIME", "BOOLEAN")
+_MAX_NOPK_KEY = 20
+
+
+def _dec(p, s) -> tuple[str, str]:
+    p = max(1, min(int(p), 38))
+    s = max(0, min(int(s or 0), p))
+    t = f"DECIMAL({p},{s})"
+    return t, t
+
+
+def _vc(n) -> str:
+    n = int(n) if n else 255
+    return f"VARCHAR({max(1, min(n * 4, 65533))})"
+
+
+def _map_column(stype: str, c: dict) -> Optional[tuple[str, str]]:
+    """Source column → (flink_type, doris_type); None = unsupported (skipped)."""
+    dt = (c.get("data_type") or "").strip().upper()
+    p, sc, ln = c.get("precision"), c.get("scale"), c.get("char_len")
+
+    if stype == "oracle":
+        if dt == "NUMBER":
+            if p is None and sc is None:
+                return _dec(38, 10)
+            p = p or 38
+            if (sc or 0) <= 0 and p <= 18:
+                return "BIGINT", "BIGINT"
+            return _dec(p, max(sc or 0, 0))
+        if dt in ("VARCHAR2", "NVARCHAR2", "VARCHAR", "CHAR", "NCHAR"):
+            return "STRING", _vc(ln)
+        if dt in ("CLOB", "NCLOB", "LONG"):
+            return "STRING", "STRING"
+        if dt in ("FLOAT", "BINARY_DOUBLE", "DOUBLE PRECISION"):
+            return "DOUBLE", "DOUBLE"
+        if dt in ("BINARY_FLOAT", "REAL"):
+            return "FLOAT", "FLOAT"
+        if dt == "DATE":
+            return "TIMESTAMP(0)", "DATETIME(0)"
+        m = re.match(r"^TIMESTAMP(?:\((\d)\))?( WITH (?:LOCAL )?TIME ZONE)?$", dt)
+        if m:
+            n = min(int(m.group(1) or 6), 6)
+            return (f"TIMESTAMP_LTZ({n})" if m.group(2) else f"TIMESTAMP({n})"), f"DATETIME({n})"
+        return None
+
+    if stype == "postgresql":
+        if dt == "BIGINT":            return "BIGINT", "BIGINT"
+        if dt == "INTEGER":           return "INT", "INT"
+        if dt == "SMALLINT":          return "SMALLINT", "SMALLINT"
+        if dt in ("NUMERIC", "DECIMAL"):
+            return _dec(38, 10) if p is None else _dec(p, sc)
+        if dt == "REAL":              return "FLOAT", "FLOAT"
+        if dt == "DOUBLE PRECISION":  return "DOUBLE", "DOUBLE"
+        if dt == "BOOLEAN":           return "BOOLEAN", "BOOLEAN"
+        if dt in ("CHARACTER VARYING", "CHARACTER"):
+            return "STRING", (_vc(ln) if ln else "STRING")
+        if dt in ("TEXT", "UUID", "JSON", "JSONB", "CITEXT"):
+            return "STRING", "STRING"
+        if dt == "DATE":             return "DATE", "DATE"
+        if dt.startswith("TIMESTAMP"):
+            n = min(int(p) if p is not None else 6, 6)
+            return (f"TIMESTAMP_LTZ({n})" if "WITH TIME ZONE" in dt else f"TIMESTAMP({n})"), f"DATETIME({n})"
+        return None
+
+    # mongodb — types come from sampling, e.g. "int,float" / "ObjectId" / "dict"
+    ts = {x.strip() for x in dt.replace("OBJECTID", "ObjectId").split(",") if x.strip()}
+    ts = {x for x in ts if x.upper() != "NONETYPE"}
+    low = {x.lower() for x in ts}
+    if not low:                          return "STRING", "STRING"
+    if low == {"objectid"}:              return "STRING", "VARCHAR(24)"
+    if low <= {"int", "int64"}:          return "BIGINT", "BIGINT"
+    if low <= {"int", "int64", "float"}: return "DOUBLE", "DOUBLE"
+    if low == {"bool"}:                  return "BOOLEAN", "BOOLEAN"
+    if low == {"datetime"}:              return "TIMESTAMP_LTZ(3)", "DATETIME(3)"
+    if low == {"decimal128"}:            return _dec(38, 10)
+    return "STRING", "STRING"            # str / dict / list / mixed
+
+
+def build_table_schema(stype: str, raw_cols: list[dict]) -> dict:
+    """Typed schema used for BOTH the Flink SQL and the Doris DDL."""
+    cols, skipped = [], []
+    for c in raw_cols:
+        name = c["name"]
+        m = _map_column(stype, c) if _ID_RE.match(name or "") else None
+        if m is None:
+            skipped.append(name)
+            continue
+        cols.append({"name": name, "flink": m[0], "doris": m[1],
+                     "nullable": bool(c.get("nullable", True)),
+                     "key": bool(c.get("key")), "key_pos": c.get("key_pos") or 0})
+
+    # A source `created_at` is only usable if it is a datetime; otherwise the
+    # StarData-injected column wins and the source column is skipped.
+    ca = next((c for c in cols if c["name"].lower() == _CREATED_AT), None)
+    if ca and not ca["doris"].startswith("DATETIME"):
+        cols.remove(ca)
+        skipped.append(ca["name"])
+        ca = None
+
+    pk = [c for c in sorted((c for c in cols if c["key"]), key=lambda x: x["key_pos"])]
+    if not pk:   # no primary key → key on every key-eligible column (unique row identity)
+        pk = [c for c in cols if c["doris"].split("(")[0] in _KEY_OK
+              and c is not ca][:_MAX_NOPK_KEY]
+        if not pk:
+            raise ValueError("source table has no primary key and no key-eligible column")
+    for c in pk:   # keys cannot be STRING in Doris
+        if c["doris"] == "STRING":
+            c["doris"] = "VARCHAR(512)"
+        c["nullable"] = False
+    return {"columns": cols, "pk": [c["name"] for c in pk], "skipped": skipped,
+            "created_at": ca["name"] if ca else None,
+            "has_lob": any(c["flink"] == "STRING" and c["doris"] == "STRING" for c in cols)}
+
+
+def _flink_src_columns(schema: dict, with_pk: bool = True) -> str:
+    lines = []
+    for c in schema["columns"]:
+        nn = " NOT NULL" if c["name"] in schema["pk"] else ""
+        lines.append(f"  `{c['name']}` {c['flink']}{nn}")
+    if with_pk and schema["pk"]:
+        lines.append("  PRIMARY KEY (" + ", ".join(f"`{k}`" for k in schema["pk"]) + ") NOT ENFORCED")
+    return ",\n".join(lines)
+
+
+def _flink_select_list(schema: dict) -> str:
+    out = []
+    for c in schema["columns"]:
+        n = f"`{c['name']}`"
+        if c["name"] == schema["created_at"] and c["nullable"]:
+            n = f"COALESCE({n}, CAST('{_CREATED_DEF}' AS {c['flink']}))"
+        out.append(n)
+    return ", ".join(out)
+
+
+def build_doris_ddl(doris_db: str, doris_tbl: str, schema: dict, comment: str) -> str:
+    by   = {c["name"]: c for c in schema["columns"]}
+    keys = [by[k] for k in schema["pk"]]
+    ca   = schema["created_at"]
+    lines = [f"  `{k['name']}` {k['doris']} NOT NULL" for k in keys]
+    if ca:
+        if ca not in schema["pk"]:
+            lines.append(f"  `{ca}` {by[ca]['doris']} NOT NULL")
+    else:
+        lines.append(f"  `{_CREATED_AT}` DATETIME NOT NULL DEFAULT '{_CREATED_DEF}'")
+    for c in schema["columns"]:
+        if c["name"] in schema["pk"] or c["name"] == ca:
+            continue
+        lines.append(f"  `{c['name']}` {c['doris']} NULL")
+    key_cols = list(schema["pk"]) + ([ca or _CREATED_AT] if (ca or _CREATED_AT) not in schema["pk"] else [])
+    return (
+        f"CREATE TABLE `{doris_db}`.`{doris_tbl}` (\n" + ",\n".join(lines) + "\n) ENGINE=OLAP\n"
+        f"UNIQUE KEY(" + ", ".join(f"`{k}`" for k in key_cols) + ")\n"
+        f"COMMENT '{comment.replace(chr(39), '')}'\n"
+        f"DISTRIBUTED BY HASH(`{keys[0]['name']}`) BUCKETS 4\n"
+        f"PROPERTIES('replication_num'='1','stardata.disable_partition'='true')"
+    )
+
+
+async def load_table_schemas(conn: Connection, stype: str,
+                              tables: list[PipelineTable]) -> dict:
+    """Read every table's columns live from the source → {table.id: schema}."""
+    from app.source_check import get_source_check
+    checker = get_source_check(conn)
+    out = {}
+    for t in tables:
+        try:
+            raw = await checker.describe_table(t.source_database, t.collection_name)
+            if not raw:
+                raise ValueError("no columns returned (table missing or no access)")
+            out[t.id] = build_table_schema(stype, raw)
+        except Exception as e:
+            raise RuntimeError(
+                f"cannot read source schema of {t.source_database}.{t.collection_name}: {e}") from e
+    return out
+
+
+def _doris_connect():
+    import pymysql
+    return pymysql.connect(host=DORIS_HOST, port=int(DORIS_MYSQL_PORT),
+                           user=DORIS_USER, password=DORIS_PASSWORD, connect_timeout=5,
+                           read_timeout=120, write_timeout=120)
+
+
+def _doris_names(pipeline: Pipeline, table: PipelineTable) -> tuple[str, str]:
+    return (table.doris_db or _doris_db(pipeline.source_type, table.source_database),
+            table.doris_table or table.collection_name.lower().replace("public.", "").replace(".", "_"))
+
 
 async def ensure_doris_table(session: AsyncSession, pipeline: Pipeline,
                               conn: Connection, table: PipelineTable) -> str:
-    import pymysql
-    doris_db  = table.doris_db  or _doris_db(pipeline.source_type, table.source_database)
-    doris_tbl = table.doris_table or table.collection_name.lower().replace("public.", "").replace(".", "_")
+    """Create the Doris table from the live source schema if it does not exist."""
+    doris_db, doris_tbl = _doris_names(pipeline, table)
     full_name = f"{doris_db}.{doris_tbl}"
-
     try:
-        db_conn = pymysql.connect(
-            host=DORIS_HOST, port=int(DORIS_MYSQL_PORT),
-            user=DORIS_USER, password=DORIS_PASSWORD,
-            connect_timeout=5,
-        )
-        cur = db_conn.cursor()
-        cur.execute(f"CREATE DATABASE IF NOT EXISTS `{doris_db}`")
-
-        # The Flink CDC→Doris job writes exactly: __source_ts, __data.
-        # The Doris table must match this schema precisely.
-        # DUPLICATE KEY on __source_ts (first column) → append-style CDC log.
-        # The flink-doris-connector handles deletes via __DORIS_DELETE_SIGN__
-        # appended automatically when sink.enable-delete=true.
-        ddl = (
-            f"CREATE TABLE IF NOT EXISTS `{doris_db}`.`{doris_tbl}` (\n"
-            f"  `__source_ts`   DATETIME NULL COMMENT 'CDC event timestamp',\n"
-            f"  `__data`        TEXT NULL COMMENT 'full CDC row as JSON',\n"
-            f"  `__ingested_at` DATETIME DEFAULT CURRENT_TIMESTAMP\n"
-            f") ENGINE=OLAP\n"
-            f"DUPLICATE KEY(`__source_ts`)\n"
-            f"COMMENT 'CDC from {pipeline.source_type}.{table.source_database}.{table.collection_name}'\n"
-            f"DISTRIBUTED BY HASH(`__source_ts`) BUCKETS 4\n"
-            f"PROPERTIES('replication_num'='1')"
-        )
-
-        cur.execute(ddl)
-        db_conn.commit()
-        db_conn.close()
+        schema = (await load_table_schemas(conn, pipeline.source_type.lower(), [table]))[table.id]
+        ddl = build_doris_ddl(doris_db, doris_tbl, schema,
+                              f"CDC from {pipeline.source_type}.{table.source_database}.{table.collection_name}"
+                              ).replace("CREATE TABLE ", "CREATE TABLE IF NOT EXISTS ", 1)
+        db = _doris_connect()
+        try:
+            cur = db.cursor()
+            cur.execute(f"CREATE DATABASE IF NOT EXISTS `{doris_db}`")
+            cur.execute(ddl)
+            db.commit()
+        finally:
+            db.close()
         log.info("Doris table ready: %s", full_name)
         await _write_log(session, pipeline.id, "apply", "INFO",
                          f"Doris table {full_name} ready", table_name=doris_tbl)
@@ -815,39 +984,32 @@ async def ensure_doris_table(session: AsyncSession, pipeline: Pipeline,
     return full_name
 
 
-async def _get_source_columns(session: AsyncSession, pipeline: Pipeline,
-                               conn: Connection, table: PipelineTable) -> list[dict]:
-    from app.source_check import get_source_check
-    checker = get_source_check(conn)
+async def recreate_doris_table(session: AsyncSession, pipeline: Pipeline,
+                                conn: Connection, table: PipelineTable) -> dict:
+    """Data Refresh: DROP the Doris table and CREATE it again from the source schema.
+
+    The source schema is read FIRST — if it cannot be read nothing is dropped.
+    Raises on failure so the caller can report it.
+    """
+    doris_db, doris_tbl = _doris_names(pipeline, table)
+    schema = (await load_table_schemas(conn, pipeline.source_type.lower(), [table]))[table.id]
+    ddl = build_doris_ddl(doris_db, doris_tbl, schema,
+                          f"CDC from {pipeline.source_type}.{table.source_database}.{table.collection_name}")
+    db = _doris_connect()
     try:
-        raw = await checker.sample_collection(table.source_database, table.collection_name)
-        return [{"name": r.get("field_name") or r.get("name", ""),
-                 "type": r.get("bson_types") or r.get("type", "VARCHAR"),
-                 "key": r.get("key", False)} for r in raw]
-    except Exception as e:
-        log.warning("Column introspection failed for %s.%s: %s",
-                    table.source_database, table.collection_name, e)
-        return [{"name": "id", "type": "BIGINT", "key": True},
-                {"name": "data", "type": "TEXT", "key": False}]
-
-
-def _map_to_doris_type(src_type: str, source_type: str) -> str:
-    t = src_type.upper().split("(")[0].strip()
-    mapping = {
-        "NUMBER": "DECIMAL(38,10)", "VARCHAR2": "VARCHAR(65533)", "NVARCHAR2": "VARCHAR(65533)",
-        "DATE": "DATETIME", "TIMESTAMP": "DATETIME", "CLOB": "TEXT", "BLOB": "TEXT",
-        "CHAR": "CHAR(255)", "NCHAR": "CHAR(255)", "FLOAT": "DOUBLE",
-        "BINARY_FLOAT": "FLOAT", "BINARY_DOUBLE": "DOUBLE", "RAW": "TEXT",
-        "LONG": "TEXT", "INTEGER": "INT", "INT4": "INT", "INT8": "BIGINT",
-        "INT2": "SMALLINT", "FLOAT4": "FLOAT", "FLOAT8": "DOUBLE",
-        "BOOL": "BOOLEAN", "TEXT": "TEXT", "VARCHAR": "VARCHAR(65533)",
-        "TIMESTAMP WITHOUT TIME ZONE": "DATETIME", "TIMESTAMP WITH TIME ZONE": "DATETIME",
-        "NUMERIC": "DECIMAL(38,10)", "JSONB": "TEXT", "JSON": "TEXT",
-        "UUID": "VARCHAR(36)", "BIGINT": "BIGINT", "INT": "INT", "SMALLINT": "SMALLINT",
-        "STR": "TEXT", "OBJECTID": "VARCHAR(24)", "LIST": "TEXT", "DICT": "TEXT",
-        "NONETYPE": "TEXT", "DOUBLE": "DOUBLE", "BOOLEAN": "BOOLEAN", "STRING": "TEXT",
-    }
-    return mapping.get(t, "TEXT")
+        cur = db.cursor()
+        cur.execute(f"CREATE DATABASE IF NOT EXISTS `{doris_db}`")
+        cur.execute(f"DROP TABLE IF EXISTS `{doris_db}`.`{doris_tbl}` FORCE")
+        cur.execute(ddl)
+        db.commit()
+    finally:
+        db.close()
+    await _write_log(session, pipeline.id, "apply", "INFO",
+                     f"Doris table {doris_db}.{doris_tbl} dropped and recreated from source "
+                     f"({len(schema['columns'])} columns, key={schema['pk']})", table_name=doris_tbl)
+    return {"table": f"{doris_db}.{doris_tbl}", "dropped": True, "recreated": True,
+            "columns": [c["name"] for c in schema["columns"]], "key": schema["pk"],
+            "skipped": schema["skipped"]}
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1009,13 +1171,20 @@ async def start_capture_process(session: AsyncSession, pipeline: Pipeline,
 
     await session.commit()
 
-    # ── Build SQL ────────────────────────────────────────────────────────────
+    # ── Build SQL (columns are read live from the source tables) ─────────────
+    schemas = await load_table_schemas(conn, stype, tables)
+    for t in tables:
+        sk = schemas[t.id]["skipped"]
+        await _write_log(session, pipeline.id, "capture", "INFO",
+            f"[JOB START] Schema {t.source_database}.{t.collection_name}: "
+            f"{len(schemas[t.id]['columns'])} columns, key={schemas[t.id]['pk'] or 'none'}"
+            + (f", skipped unsupported: {', '.join(sk)}" if sk else ""))
     if stype == "oracle":
-        sql = build_oracle_capture_sql(pipeline, conn, tables, s)
+        sql = build_oracle_capture_sql(pipeline, conn, tables, s, schemas)
     elif stype == "postgresql":
-        sql = build_postgres_capture_sql(pipeline, conn, tables, s)
+        sql = build_postgres_capture_sql(pipeline, conn, tables, s, schemas)
     else:
-        sql = build_mongodb_capture_sql(pipeline, conn, tables, s)
+        sql = build_mongodb_capture_sql(pipeline, conn, tables, s, schemas)
 
     await _write_log(session, pipeline.id, "capture", "INFO",
         f"[JOB START] Submitting to SQL Gateway: {len(sql)} chars, "

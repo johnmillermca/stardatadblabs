@@ -1028,7 +1028,6 @@ table.t tbody tr:hover td{background:#fafbfc;cursor:pointer}
       <div class="og" id="tbl-start-from-og">
         <div class="opt on" data-val="checkpoint" onclick="optPick(this);_onTblStartChange()"><i></i><div><b>Last checkpoint / savepoint</b><span>Resume from the exact position saved when this table was last stopped — no re-snapshot.</span></div></div>
         <div class="opt" data-val="time" onclick="optPick(this);_onTblStartChange()"><i></i><div><b>Specific time (UTC)</b><span>Stream changes starting from this timestamp. Use when you know the first relevant event time.</span></div></div>
-        <div class="opt" data-val="snapshot" onclick="optPick(this);_onTblStartChange()"><i></i><div><b>Full snapshot (re-read entire table)</b><span>Re-read every row from source, then stream CDC events. Needed for the first load or after a schema reset.</span></div></div>
       </div>
     </div>
 
@@ -1037,33 +1036,6 @@ table.t tbody tr:hover td{background:#fafbfc;cursor:pointer}
       <label>Start time (UTC)</label>
       <input class="inp" id="tbl-start-time-val" type="datetime-local">
       <div class="fh">Changes at or after this time will be replicated. Earlier changes are skipped.</div>
-    </div>
-
-    <!-- Snapshot options (shown for "snapshot") -->
-    <div id="tbl-start-snapshot-wrap" style="display:none">
-      <div style="background:var(--acc-bg);border:1px solid var(--acc);border-radius:8px;padding:10px 14px;font-size:12.5px;margin-bottom:10px">
-        <b>Snapshot batching</b> — the table is split into chunks and each chunk is processed independently. Two strategies are supported; you can combine them.
-      </div>
-      <div class="f">
-        <label>PK / Unique column for chunking <span class="sub">(auto-detected if "Auto")</span></label>
-        <div id="tbl-start-pk-wrap"></div>
-        <div class="fh" id="tbl-start-pk-hint">Columns are read live from the source table. The connector splits the key range into sub-ranges of <i>chunk size</i> rows and processes each in parallel. "Auto" uses the detected primary key.</div>
-      </div>
-      <div class="f">
-        <label>Chunk size (rows per batch)</label>
-        <input class="inp" id="tbl-start-chunk" type="number" value="50000" min="100" max="2000000">
-        <div class="fh">Each chunk becomes one independent Flink task. Smaller = more parallelism &amp; less memory per task; larger = fewer round-trips. Default 50 000 is a good starting point.</div>
-      </div>
-      <div class="f">
-        <label>Timestamp column <span class="sub">(optional)</span></label>
-        <div id="tbl-start-ts-wrap"></div>
-        <div class="fh" id="tbl-start-ts-hint">Only date / timestamp columns of the source table are listed (read live). Saved with the table's snapshot settings.</div>
-      </div>
-      <div class="f">
-        <label>Parallelism (snapshot threads)</label>
-        <input class="inp" id="tbl-start-parallel" type="number" value="2" min="1" max="32">
-        <div class="fh">How many chunk tasks run simultaneously. Keep ≤ available TM slots.</div>
-      </div>
     </div>
 
     <div id="tbl-start-status" style="margin-top:8px;font-size:12.5px"></div>
@@ -1289,8 +1261,8 @@ table.t tbody tr:hover td{background:#fafbfc;cursor:pointer}
 
     <!-- SCN / LSN info -->
     <div style="padding:9px 12px;border-radius:7px;background:#f0faf4;border:1px solid #a3d9b8;font-size:12.5px;margin-bottom:10px">
-      <b style="color:var(--ok)">✓ Doris table(s) will be TRUNCATED before snapshot</b> — all existing data removed, then fresh load.
-      Current SCN / LSN is captured before truncation so no CDC changes are missed.
+      <b style="color:var(--ok)">✓ Doris table(s) will be DROPPED and recreated from the source schema</b> — all existing data removed, then fresh load with compatible columns.
+      Current SCN / LSN is captured before the drop so no CDC changes are missed.
       <span id="dr-scn-val" style="display:none;margin-left:8px;font-family:var(--mono);font-size:12px;color:var(--ok)"></span>
     </div>
 
@@ -3049,35 +3021,14 @@ function openTableStartModal(colId, colName){
   _onTblStartChange();
   // Reset fields
   document.getElementById('tbl-start-time-val').value = '';
-  document.getElementById('tbl-start-chunk').value    = '50000';
-  _tblStartLoadColumns();
-  document.getElementById('tbl-start-parallel').value = '2';
   var btn = document.getElementById('tbl-start-btn'); if(btn){ btn.disabled=false; btn.textContent='Start'; }
   document.getElementById('tbl-start-modal').classList.add('open');
-}
-
-// PK + timestamp dropdowns for the Full-snapshot option — filled live from the source
-// table (same loader as Data Refresh), stored choices pre-selected.
-function _tblStartLoadColumns(){
-  _drColCache = {};   // always re-read the source table's current columns
-  var wanted = _tblActId;
-  _loadKeyAndTsSelects({
-    pkWrap: document.getElementById('tbl-start-pk-wrap'), tsWrap: document.getElementById('tbl-start-ts-wrap'),
-    pkHint: document.getElementById('tbl-start-pk-hint'), tsHint: document.getElementById('tbl-start-ts-hint'),
-    colls: [{ id: wanted, name: _tblActName, src: _tblActSrc }], multi: false,
-    srcDb: function(c){ return c.src; },
-    stored: function(c){
-      var r = (_srcColls||[]).find(function(x){ return x.id == c.id; }) || {};
-      return { pk: r.pk_column || '', ts: r.timestamp_column || '' };
-    }
-  });
 }
 
 function _onTblStartChange(){
   var sel = document.querySelector('#tbl-start-from-og .opt.on');
   var val = sel ? (sel.dataset.val||'') : 'checkpoint';
-  document.getElementById('tbl-start-time-wrap').style.display     = val==='time'     ? '' : 'none';
-  document.getElementById('tbl-start-snapshot-wrap').style.display = val==='snapshot' ? '' : 'none';
+  document.getElementById('tbl-start-time-wrap').style.display = val==='time' ? '' : 'none';
 }
 
 function execTableStart(){
@@ -3101,17 +3052,6 @@ function execTableStart(){
     var tv = (document.getElementById('tbl-start-time-val').value||'').trim();
     if(!tv){ statusEl.innerHTML='<span style="color:var(--err)">⚠ Please enter a start time.</span>'; btn.disabled=false; btn.textContent='Start'; return; }
     body.start_time = tv;
-  } else if(from === 'snapshot'){
-    body.start_mode = 'initial';
-    var pkChoices = _collectSelectChoices(document.getElementById('tbl-start-pk-wrap'), 'kt-pk-sel');
-    var tsChoices = _collectSelectChoices(document.getElementById('tbl-start-ts-wrap'), 'kt-ts-sel');
-    var chunk   = parseInt(document.getElementById('tbl-start-chunk').value||'50000', 10);
-    var threads = parseInt(document.getElementById('tbl-start-parallel').value||'2', 10);
-    // "" = Auto / None (clears the stored value); sent only once the dropdown has loaded
-    if(_tblActName in pkChoices) body.pk_column        = pkChoices[_tblActName];
-    if(_tblActName in tsChoices) body.timestamp_column = tsChoices[_tblActName];
-    if(chunk)   body.snapshot_chunk_size  = chunk;
-    if(threads) body.snapshot_parallelism = threads;
   } else {
     // checkpoint — resume from last saved position
     body.start_mode = 'continue';
@@ -5117,12 +5057,12 @@ function _openDataRefreshFor(colls, sourceDb){
 
   if(colls.length === 1){
     if(title) title.textContent = 'Data Refresh — Initial Load';
-    if(sub)   sub.textContent = 'Truncate Doris table, verify columns, and start full snapshot for: ' +
+    if(sub)   sub.textContent = 'Drop and recreate the Doris table from the source columns, and start full snapshot for: ' +
       (_drSourceDb ? _drSourceDb+'.' : '') + (colls[0].name||'');
     if(multi) multi.style.display='none';
   } else {
     if(title) title.textContent = 'Bulk Data Refresh — '+colls.length+' Tables';
-    if(sub)   sub.textContent = 'Each Doris table will be TRUNCATED, columns verified, then fresh snapshot started.';
+    if(sub)   sub.textContent = 'Each Doris table will be DROPPED and recreated from the source columns, then a fresh snapshot started.';
     if(multi) multi.style.display='';
     if(mlbl)  mlbl.textContent = colls.length+' tables will be refreshed:';
     if(mlist) mlist.textContent = colls.map(function(c){ return c.name; }).join(', ');
@@ -5330,7 +5270,7 @@ function execDataRefresh(){
 
   // ── Single table ──────────────────────────────────────────────────────────
   if(_drCollIds.length === 1){
-    statusEl.innerHTML = '<span class="sub">Truncating Doris table and starting snapshot…</span>';
+    statusEl.innerHTML = '<span class="sub">Dropping and recreating Doris table and starting snapshot…</span>';
     var c = _drCollIds[0];
     var body = { collection_name: c.name, source_database: _drSourceDb };
     if(chunk)   body.snapshot_chunk_size  = chunk;
@@ -5345,13 +5285,10 @@ function execDataRefresh(){
     apiPost('/process/'+_curSrcId+'/tables/refresh', body, function(r){
       var pos    = (r.source_position||{});
       var posStr = pos.position_value ? pos.position_type+'='+pos.position_value : '(not captured)';
-      var trunc  = r.truncate || {};
-      var colChk = trunc.column_check || '';
-      var colOk  = colChk === 'ok';
+      var rc = r.recreate || {};
       statusEl.innerHTML =
-        '<span style="color:var(--ok)">✓ Doris table truncated ('+(trunc.rows_before||0)+' rows removed)</span>'+
-        '<div style="margin-top:3px;font-size:12px;color:'+(colOk?'var(--ok)':'var(--warn)')+'">'+
-          'Column check: '+esc(colChk)+'</div>'+
+        '<span style="color:var(--ok)">✓ Doris table dropped and recreated from the source schema ('+((rc.columns||[]).length)+' columns, key: '+esc((rc.key||[]).join(', '))+')</span>'+
+        ((rc.skipped||[]).length ? '<div style="margin-top:3px;font-size:12px;color:var(--warn)">Unsupported source columns skipped: '+esc(rc.skipped.join(', '))+'</div>' : '')+
         '<div style="margin-top:3px;font-size:12px;color:var(--ok)">Snapshot started — Flink job: <code>'+esc((r.flink_job_id||'').substring(0,12))+'</code></div>'+
         '<div style="margin-top:2px;font-size:12px;color:var(--mute)">CDC resumes from: <code>'+esc(posStr)+'</code></div>';
       toast('Data refresh started ✓');
@@ -5368,7 +5305,7 @@ function execDataRefresh(){
   }
 
   // ── Multi-table bulk refresh ──────────────────────────────────────────────
-  statusEl.innerHTML = '<span class="sub">Truncating '+_drCollIds.length+' Doris tables and starting snapshot…</span>';
+  statusEl.innerHTML = '<span class="sub">Dropping and recreating '+_drCollIds.length+' Doris tables and starting snapshot…</span>';
   var bulkBody = {
     tables:       _drCollIds.map(function(c){ return c.name; }),
     source_database: _drSourceDb,
@@ -5387,17 +5324,17 @@ function execDataRefresh(){
     var total     = r.total||_drCollIds.length;
     var color     = r.failed > 0 ? 'var(--warn)' : 'var(--ok)';
     statusEl.innerHTML =
-      '<span style="color:'+color+'">'+(r.failed>0?'⚠':'✓')+' '+succeeded+'/'+total+' tables truncated &amp; verified</span>'+
+      '<span style="color:'+color+'">'+(r.failed>0?'⚠':'✓')+' '+succeeded+'/'+total+' tables dropped &amp; recreated from source</span>'+
       '<div style="margin-top:4px;font-size:12px;color:var(--ok)">Snapshot started — Flink job: <code>'+esc((r.flink_job_id||'').substring(0,12))+'</code></div>'+
       '<div style="margin-top:2px;font-size:12px;color:var(--mute)">CDC resumes from: <code>'+esc(posStr)+'</code></div>';
     // Per-table results
     if(r.table_results && r.table_results.length){
       statusEl.innerHTML += '<div style="margin-top:8px;border:1px solid var(--line);border-radius:7px;overflow:hidden">' +
         r.table_results.map(function(t){
-          var chk = (t.truncate||{}).column_check||'';
+          var rc  = t.recreate || {};
           var ok  = t.ok;
           return '<div style="padding:5px 12px;border-bottom:1px solid var(--line2);font-size:11.5px;color:'+(ok?'var(--ok)':'var(--err)')+'">'+
-            (ok?'✓':'✕')+' '+esc(t.table)+' — truncated, col: '+esc(chk||'—')+'</div>';
+            (ok?'✓':'✕')+' '+esc(t.table)+' — '+(ok?'dropped &amp; recreated, '+((rc.columns||[]).length)+' columns':esc(t.error||'failed'))+'</div>';
         }).join('')+'</div>';
     }
     toast(succeeded+'/'+total+' tables bulk refreshed ✓');

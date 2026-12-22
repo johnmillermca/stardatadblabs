@@ -52,6 +52,7 @@ data:
         _doris_db, _get_settings, _write_log,
         build_oracle_capture_sql, build_postgres_capture_sql, build_mongodb_capture_sql,
         build_apply_sql, ensure_doris_table, start_capture_process, start_apply_process,
+        recreate_doris_table, load_table_schemas,
         _flink_get, _flink_post, _cancel_flink_job,
     )
 
@@ -492,12 +493,16 @@ data:
         p, conn, tables = await _load_pipeline_conn_tables(source_id, session)
         s = await _get_settings(session, source_id)
         stype = p.source_type.lower()
+        try:
+            schemas = await load_table_schemas(conn, stype, tables)
+        except Exception as e:
+            raise HTTPException(502, str(e))
         if stype == "oracle":
-            sql = build_oracle_capture_sql(p, conn, tables, s)
+            sql = build_oracle_capture_sql(p, conn, tables, s, schemas)
         elif stype == "postgresql":
-            sql = build_postgres_capture_sql(p, conn, tables, s)
+            sql = build_postgres_capture_sql(p, conn, tables, s, schemas)
         else:
-            sql = build_mongodb_capture_sql(p, conn, tables, s)
+            sql = build_mongodb_capture_sql(p, conn, tables, s, schemas)
         return {"source_id": source_id, "source_type": stype,
                 "sql": sql, "table_count": len(tables), "settings": s}
 
@@ -1358,17 +1363,22 @@ data:
         tbl.status = "snapshotting"
         await session.commit()
 
-        # Step 2b: Truncate Doris target table and verify column match
+        # Step 2b: cancel the running job FIRST (so nothing writes into the table), then
+        # DROP the Doris table and recreate it from the live source schema.
         doris_db_name  = tbl.doris_db  or _doris_db(p.source_type, tbl.source_database)
         doris_tbl_name = tbl.doris_table or tbl.collection_name.lower().replace("public.", "").replace(".", "_")
-        truncate_result = await _truncate_and_check_doris(
-            source_id, session, p, conn, tbl, doris_db_name, doris_tbl_name
-        )
-
-        # Step 3 & 4: Cancel stale jobs and start capture
         job_name = f"cdc-capture-{p.source_type.lower()}-{p.id}"
+        await _cancel_all_jobs_by_name(job_name)
         try:
-            await _cancel_all_jobs_by_name(job_name)
+            recreate_result = await recreate_doris_table(session, p, conn, tbl)
+        except Exception as re_err:
+            tbl.status = "error"
+            await session.commit()
+            raise HTTPException(500, f"Data refresh failed — could not drop/recreate "
+                                     f"{doris_db_name}.{doris_tbl_name} from the source schema: {re_err}")
+
+        # Step 3 & 4: start capture
+        try:
             await session.refresh(p)
 
             # Load all active tables
@@ -1388,9 +1398,8 @@ data:
 
             await _write_log(session, source_id, "capture", "INFO",
                 f"[DATA REFRESH] {body.source_database}.{body.collection_name}: "
-                f"Doris table {doris_db_name}.{doris_tbl_name} truncated "
-                f"(rows removed: {truncate_result.get('rows_before', '?')}). "
-                f"Column check: {truncate_result.get('column_check', 'skipped')}. "
+                f"Doris table {doris_db_name}.{doris_tbl_name} dropped and recreated from source "
+                f"({len(recreate_result.get('columns', []))} columns). "
                 f"Flink job {new_job_id} started for full snapshot. "
                 f"CDC will resume from {source_position.get('position_value', 'position not captured')} after load.")
             await session.commit()
@@ -1401,7 +1410,7 @@ data:
                 "table":           body.collection_name,
                 "flink_job_id":    new_job_id,
                 "source_position": source_position,
-                "truncate":        truncate_result,
+                "recreate":        recreate_result,
                 "snapshot_settings": {
                     "pk_column":            tbl.pk_column,
                     "snapshot_chunk_size":  tbl.snapshot_chunk_size,
@@ -1410,7 +1419,7 @@ data:
                     "tm_slots":             tbl.tm_slots,
                 },
                 "note": (
-                    f"Doris table truncated, columns verified, snapshot started. "
+                    f"Doris table dropped and recreated from the source schema, snapshot started. "
                     f"CDC will resume from "
                     f"{source_position.get('position_type','?')}="
                     f"{source_position.get('position_value','?')} after the initial load completes."
@@ -1603,128 +1612,6 @@ data:
         return counts
 
 
-    async def _truncate_and_check_doris(
-        source_id: int,
-        session,
-        pipeline: Pipeline,
-        conn,
-        tbl: PipelineTable,
-        doris_db: str,
-        doris_tbl: str,
-    ) -> dict:
-        """
-        Truncate the Doris target table and check that columns match the source.
-
-        Returns a dict with:
-          rows_before  — row count before truncation
-          truncated    — True if TRUNCATE succeeded
-          column_check — 'ok' | 'schema_mismatch:<details>' | 'skipped:<reason>'
-          columns_matched — number of columns that matched
-        """
-        result: dict = {
-            "table":         f"{doris_db}.{doris_tbl}",
-            "rows_before":   0,
-            "truncated":     False,
-            "column_check":  "skipped:no_connection",
-            "columns_matched": 0,
-        }
-        try:
-            import pymysql
-            db_conn = pymysql.connect(
-                host=DORIS_HOST, port=int(DORIS_PORT),
-                user=DORIS_USER, password=DORIS_PASS,
-                connect_timeout=5,
-            )
-            cur = db_conn.cursor()
-
-            # 1. Count rows before truncation
-            try:
-                cur.execute(f"SELECT COUNT(*) FROM `{doris_db}`.`{doris_tbl}`")
-                result["rows_before"] = cur.fetchone()[0]
-            except Exception:
-                pass
-
-            # 2. Truncate
-            try:
-                cur.execute(f"TRUNCATE TABLE `{doris_db}`.`{doris_tbl}`")
-                db_conn.commit()
-                result["truncated"] = True
-                await _write_log(session, source_id, "apply", "INFO",
-                    f"[DATA REFRESH] TRUNCATE {doris_db}.{doris_tbl} — "
-                    f"{result['rows_before']} rows removed")
-            except Exception as te:
-                await _write_log(session, source_id, "apply", "WARN",
-                    f"[DATA REFRESH] Could not truncate {doris_db}.{doris_tbl}: {te}")
-                result["column_check"] = f"skipped:truncate_failed:{te}"
-                db_conn.close()
-                return result
-
-            # 3. Get Doris column list
-            doris_cols: list[str] = []
-            try:
-                cur.execute(f"DESCRIBE `{doris_db}`.`{doris_tbl}`")
-                doris_cols = [row[0] for row in cur.fetchall()
-                              if not row[0].startswith("__")]
-            except Exception:
-                pass
-
-            db_conn.close()
-
-            # 4. Get source column list via introspection
-            source_cols: list[str] = []
-            try:
-                from app.source_check import get_source_check
-                checker = get_source_check(conn)
-                raw = await checker.sample_collection(tbl.source_database, tbl.collection_name)
-                source_cols = [
-                    (r.get("field_name") or r.get("name") or "").upper()
-                    for r in raw
-                    if r.get("field_name") or r.get("name")
-                ]
-            except Exception as se:
-                result["column_check"] = f"skipped:source_introspect_failed:{se}"
-                await _write_log(session, source_id, "apply", "WARN",
-                    f"[DATA REFRESH] Column check skipped for {doris_db}.{doris_tbl}: "
-                    f"could not introspect source columns: {se}")
-                return result
-
-            if not doris_cols or not source_cols:
-                result["column_check"] = "skipped:empty_column_list"
-                return result
-
-            # Compare (case-insensitive; ignore CDC system cols on Doris side)
-            doris_set  = {c.upper() for c in doris_cols}
-            source_set = set(source_cols)
-            matched    = doris_set & source_set
-            only_doris = doris_set - source_set
-            only_src   = source_set - doris_set
-
-            result["columns_matched"] = len(matched)
-
-            if only_src or only_doris:
-                detail = ""
-                if only_src:
-                    detail += f"source-only:{','.join(sorted(only_src))}"
-                if only_doris:
-                    detail += (" " if detail else "") + f"doris-only:{','.join(sorted(only_doris))}"
-                result["column_check"] = f"schema_mismatch:{detail.strip()}"
-                await _write_log(session, source_id, "apply", "WARN",
-                    f"[DATA REFRESH] Column mismatch on {doris_db}.{doris_tbl}: "
-                    f"{len(matched)} matched, {len(only_src)} source-only, "
-                    f"{len(only_doris)} doris-only. Details: {detail}")
-            else:
-                result["column_check"] = "ok"
-                await _write_log(session, source_id, "apply", "INFO",
-                    f"[DATA REFRESH] Column check OK for {doris_db}.{doris_tbl}: "
-                    f"{len(matched)} columns matched between source and Doris.")
-
-        except Exception as e:
-            result["column_check"] = f"skipped:exception:{e}"
-            log.warning("_truncate_and_check_doris error for %s.%s: %s", doris_db, doris_tbl, e)
-
-        return result
-
-
     # ─────────────────────────────────────────────────────────────────────────────
     # Bulk add tables — add multiple tables in one call
     # ─────────────────────────────────────────────────────────────────────────────
@@ -1802,11 +1689,11 @@ data:
         """
         Data Refresh for multiple tables:
           1. Capture current SCN / LSN
-          2. For each table: TRUNCATE Doris target, verify column match
-          3. Cancel existing capture job
+          2. Cancel the existing capture job
+          3. For each table: DROP the Doris table and recreate it from the live source schema
           4. Restart capture (which re-snapshots all tables)
 
-        Returns per-table truncate/column-check results.
+        Returns per-table drop/recreate results.
         """
         if not body.tables:
             raise HTTPException(422, "No tables provided")
@@ -1831,7 +1718,9 @@ data:
             source_position = {"position_type": "unknown", "position_value": None, "warn": str(e)}
             log.warning("Could not capture source position for bulk refresh: %s", e)
 
-        # 2. Truncate + column check each table
+        # 2. Stop the running capture job FIRST so nothing writes into a table that is
+        #    about to be dropped, then drop + recreate each Doris table from the source.
+        await _cancel_all_jobs_by_name(f"cdc-capture-{p.source_type.lower()}-{p.id}")
         table_results = []
         for tbl_name in body.tables:
             tbl = (await session.execute(
@@ -1896,14 +1785,23 @@ data:
             tbl.status = "snapshotting"
             await session.commit()
 
-            truncate_result = await _truncate_and_check_doris(
-                source_id, session, p, conn, tbl, doris_db_name, doris_tbl_name
-            )
+            try:
+                recreate_result = await recreate_doris_table(session, p, conn, tbl)
+            except Exception as re_err:
+                tbl.status = "error"
+                table_results.append({
+                    "table": tbl_name, "doris_target": f"{doris_db_name}.{doris_tbl_name}",
+                    "ok": False, "error": f"drop/recreate failed: {re_err}",
+                })
+                await _write_log(session, source_id, "apply", "ERROR",
+                    f"[BULK REFRESH] {body.source_database}.{tbl_name}: drop/recreate failed: {re_err}")
+                await session.commit()
+                continue
             table_results.append({
                 "table":          tbl_name,
                 "doris_target":   f"{doris_db_name}.{doris_tbl_name}",
-                "ok":             truncate_result.get("truncated", False),
-                "truncate":       truncate_result,
+                "ok":             True,
+                "recreate":       recreate_result,
             })
             await session.commit()
 
@@ -1935,7 +1833,7 @@ data:
             failed    = [r for r in table_results if not r.get("ok")]
 
             await _write_log(session, source_id, "capture", "INFO",
-                f"[BULK REFRESH] {len(succeeded)}/{len(table_results)} tables truncated and verified. "
+                f"[BULK REFRESH] {len(succeeded)}/{len(table_results)} tables dropped and recreated from source schema. "
                 f"Flink job {new_job_id} started for full snapshot of all active tables. "
                 f"CDC resumes from {source_position.get('position_value', '?')} after load.")
             await session.commit()
@@ -1950,7 +1848,7 @@ data:
                 "source_position": source_position,
                 "table_results":   table_results,
                 "note": (
-                    f"{len(succeeded)}/{len(table_results)} tables truncated and verified. "
+                    f"{len(succeeded)}/{len(table_results)} tables dropped and recreated from source schema. "
                     f"Snapshot started. CDC resumes from "
                     f"{source_position.get('position_type','?')}="
                     f"{source_position.get('position_value','?')} after the initial load."
