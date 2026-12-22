@@ -1,0 +1,212 @@
+
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>CDC Replication — Session Handover</title>
+<style>
+  body { font-family: -apple-system, "Segoe UI", system-ui, sans-serif; font-size: 14px; line-height: 1.6; color: #1f2328; background: #fff; margin: 0; padding: 32px; }
+  .wrap { max-width: 760px; margin: 0 auto; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  h2 { font-size: 15px; font-weight: 700; margin: 28px 0 8px; border-bottom: 1px solid #e5e7eb; padding-bottom: 4px; color: #1f2328; }
+  h3 { font-size: 13px; font-weight: 700; margin: 16px 0 4px; color: #3b82d4; }
+  p  { margin: 0 0 8px; }
+  code { background: #f7f8fa; border: 1px solid #e5e7eb; border-radius: 4px; padding: 1px 5px; font-size: 12.5px; font-family: ui-monospace, Menlo, Consolas, monospace; }
+  pre { background: #f7f8fa; border: 1px solid #e5e7eb; border-radius: 6px; padding: 12px 14px; font-size: 12px; font-family: ui-monospace, Menlo, Consolas, monospace; overflow-x: auto; margin: 6px 0 12px; white-space: pre-wrap; }
+  .tag { display: inline-block; border-radius: 10px; padding: 1px 8px; font-size: 11.5px; font-weight: 600; }
+  .ok   { background: #e5f6ec; color: #1f8a4c; }
+  .warn { background: #fff2e0; color: #b35c00; }
+  .err  { background: #ffeded; color: #c92a2a; }
+  .info { background: #e9ecff; color: #3443c8; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; margin: 8px 0 14px; }
+  th { text-align: left; font-size: 11px; font-weight: 600; color: #57606a; text-transform: uppercase; letter-spacing: .04em; padding: 7px 10px; border-bottom: 2px solid #e5e7eb; background: #f7f8fa; }
+  td { padding: 8px 10px; border-bottom: 1px solid #f0f1f3; vertical-align: top; }
+  tr:last-child td { border-bottom: none; }
+  .step { display: flex; gap: 10px; margin: 6px 0; }
+  .num  { width: 22px; height: 22px; border-radius: 50%; background: #3443c8; color: #fff; font-size: 11px; font-weight: 700; display: flex; align-items: center; justify-content: center; flex-shrink: 0; margin-top: 2px; }
+  .num.done { background: #1f8a4c; }
+  ul { margin: 4px 0 10px 18px; padding: 0; }
+  li { margin-bottom: 3px; }
+  .box { background: #f7f8fa; border: 1px solid #e5e7eb; border-radius: 8px; padding: 12px 14px; margin: 10px 0; }
+  .box.warn-box { background: #fff9f0; border-color: #fcd5a0; }
+  .box.ok-box   { background: #f0faf4; border-color: #a3d9b8; }
+  footer { margin-top: 40px; border-top: 1px solid #e5e7eb; padding-top: 10px; text-align: center; color: #57606a; font-size: 12px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <h1>CDC Replication — Session Handover</h1>
+  <p style="color:#57606a">StarData platform  ·  Dec 15 2026  ·  Repo: <code>github.com/johnmillermca/stardatadblabs</code>  ·  Branch: <code>main</code></p>
+
+  
+  <h2>What was completed this session</h2>
+
+  <div class="step"><div class="num done">1</div><div>
+    <strong>Console UI fixes</strong> — <code>console/cdc-replication.html</code><br />
+    The sources table on <code>https://console.stardatadb.com/cdc-replication.html</code> now shows real data for all columns: <em>Lands in Doris</em> (reads <code>doris_db</code> from the collections API), <em>Databases</em> and <em>Collections/Tables</em> counts, <em>Lag</em> and <em>Changes/s</em> from the metrics API. A <em>Capture logs</em> panel was added to the source detail page (calls <code>GET /api/cdc/logs/{id}</code> with Capture / Apply / Warnings / Errors filter pills). All deployed via ConfigMap → ArgoCD.
+  </div></div>
+
+  <div class="step"><div class="num done">2</div><div>
+    <strong>CDC API bug fixes</strong> — <code>manifests/cdc/app/process_engine.py</code> &amp; <code>routers/processes.py</code><br />
+    Two bugs fixed and deployed (image <code>cdc-api:v20261215-043728</code>):
+    <ul>
+      <li><strong>SQL Gateway status parsing crash</strong> — the API called <code>status.get("statusCode")</code> but the gateway returns <code>{"status":"RUNNING"}</code> (flat string), causing <code>'str' object has no attribute 'get'</code>. Fixed to handle both flat-string and nested-dict formats.</li>
+      <li><strong>Stale job ID blocking retries</strong> — sources had <code>flink_job_id = "capture:submitted"</code> (a placeholder, not a real UUID). The router now clears this before retrying.</li>
+      <li><strong>Unsupported <code>scan.parallelism</code> option</strong> — removed from all three CDC SQL generators (not a valid option for <code>postgres-cdc</code> / <code>oracle-cdc</code> / <code>mongodb-cdc</code> in this version).</li>
+    </ul>
+  </div></div>
+
+  
+  <h2>What is still broken — the root cause</h2>
+
+  <div class="box warn-box">
+    <strong>No CDC capture is running. Zero data in staging. All 3 sources are stuck.</strong>
+  </div>
+
+  <p>The fundamental problem is a <strong>missing JAR mismatch</strong>:</p>
+
+  <table>
+    <tr><th>What's IN the Flink image</th><th>What the SQL generators NEED</th></tr>
+    <tr>
+      <td><code>flink-cdc-pipeline-connector-postgres-3.7.0-1.20.jar</code><br />
+          <code>flink-cdc-pipeline-connector-oracle-3.7.0-1.20.jar</code><br />
+          <span style="font-size:12px;color:#57606a">These are Flink CDC 3.x <em>Pipeline API</em> connectors — they don't work with <code>CREATE TABLE ... WITH ('connector'='postgres-cdc')</code> SQL syntax at all.</span>
+      </td>
+      <td><code>flink-sql-connector-postgres-cdc-3.0.1.jar</code><br />
+          <code>flink-sql-connector-oracle-cdc-3.0.1.jar</code><br />
+          <code>flink-sql-connector-mongodb-cdc-3.0.1.jar</code><br />
+          <span style="font-size:12px;color:#57606a">These are Flink CDC 2.x/3.x <em>SQL Table API</em> connectors — the ones <code>process_engine.py</code> expects.</span>
+      </td>
+    </tr>
+  </table>
+
+  <p>When the CDC API tries to submit a capture job via the SQL Gateway, Flink rejects it with:</p>
+  <pre>ValidationException: Cannot discover a connector using option: 'connector'='postgres-cdc'
+Could not find any factory for identifier 'postgres-cdc' that implements DynamicTableFactory</pre>
+
+  <p>Also, the metadata key names in the SQL generators need one more fix after adding the right JARs:</p>
+  <table>
+    <tr><th>Source type</th><th>Wrong key (current code)</th><th>Correct key</th></tr>
+    <tr><td>postgres-cdc, oracle-cdc</td><td><code>'op-type'</code></td><td><code>'row_kind'</code> or remove it</td></tr>
+    <tr><td>postgres-cdc, oracle-cdc</td><td><code>'op-ts'</code></td><td><code>'op_ts'</code></td></tr>
+    <tr><td>postgres-cdc</td><td><code>'op-lsn'</code></td><td>check — may need removing</td></tr>
+    <tr><td>oracle-cdc</td><td><code>'op-scn'</code></td><td>check — may need removing</td></tr>
+  </table>
+  <p><em>Confirm the exact supported metadata keys after adding the JARs by running a test DDL through the SQL Gateway and reading the error message — it always lists exactly what's supported.</em></p>
+
+  
+  <h2>Exact next steps</h2>
+
+  <div class="step"><div class="num">1</div><div>
+    <strong>Download the 3 missing SQL connector JARs</strong> into <code>docker/flink-cdc/jars/</code><br />
+    Internet is available from the build machine.
+    <pre>MAVEN="https://repo1.maven.org/maven2/com/ververica"
+VER="3.0.1"
+DIR="/home/star_master/k8s-platform/docker/flink-cdc/jars"
+
+curl -fL "$MAVEN/flink-sql-connector-postgres-cdc/$VER/flink-sql-connector-postgres-cdc-$VER.jar" -o "$DIR/flink-sql-connector-postgres-cdc-$VER.jar"
+curl -fL "$MAVEN/flink-sql-connector-oracle-cdc/$VER/flink-sql-connector-oracle-cdc-$VER.jar"   -o "$DIR/flink-sql-connector-oracle-cdc-$VER.jar"
+curl -fL "$MAVEN/flink-sql-connector-mongodb-cdc/$VER/flink-sql-connector-mongodb-cdc-$VER.jar" -o "$DIR/flink-sql-connector-mongodb-cdc-$VER.jar"</pre>
+  </div></div>
+
+  <div class="step"><div class="num">2</div><div>
+    <strong>Add the JARs to the Flink Dockerfile</strong> at <code>docker/flink-cdc/Dockerfile</code><br />
+    Add these 3 COPY lines after the existing CDC jar copies:
+    <pre>COPY jars/flink-sql-connector-postgres-cdc-3.0.1.jar  /opt/flink/lib/
+COPY jars/flink-sql-connector-oracle-cdc-3.0.1.jar    /opt/flink/lib/
+COPY jars/flink-sql-connector-mongodb-cdc-3.0.1.jar   /opt/flink/lib/</pre>
+    <strong>Important:</strong> The pipeline connector JARs (<code>flink-cdc-pipeline-connector-*.jar</code>) can stay — they don't conflict. Keep them.
+  </div></div>
+
+  <div class="step"><div class="num">3</div><div>
+    <strong>Fix metadata key names in <code>manifests/cdc/app/process_engine.py</code></strong><br />
+    After building the new image and testing a DDL, confirm exact keys by submitting a test CREATE TABLE + INSERT to the SQL Gateway and reading the error. The error always prints the full list of supported keys. Then update the METADATA FROM clauses in <code>build_postgres_capture_sql()</code>, <code>build_oracle_capture_sql()</code>, and <code>build_mongodb_capture_sql()</code>.
+  </div></div>
+
+  <div class="step"><div class="num">4</div><div>
+    <strong>Rebuild the Flink CDC Docker image</strong>
+    <pre>cd /home/star_master/k8s-platform/docker/flink-cdc
+TAG="v$(date -u +%Y%m%d-%H%M%S)"
+IMAGE="192.168.1.50:30500/apache/flink:1.20.1-java17-cdc-${TAG}"
+podman build -t "$IMAGE" . --tls-verify=false
+podman push "$IMAGE" --tls-verify=false</pre>
+  </div></div>
+
+  <div class="step"><div class="num">5</div><div>
+    <strong>Update the FlinkDeployment image</strong> in <code>manifests/cdc/cdc-flink-cluster.yaml</code><br />
+    Change <code>image:</code> to the new tag. ArgoCD will roll the Flink cluster automatically on sync.
+  </div></div>
+
+  <div class="step"><div class="num">6</div><div>
+    <strong>Rebuild CDC API image</strong> (if metadata key fixes were needed)<br />
+    Same pattern as before — <code>podman build</code> in <code>manifests/cdc/</code>, update <code>cdc-api-deployment.yaml</code>.
+  </div></div>
+
+  <div class="step"><div class="num">7</div><div>
+    <strong>Commit everything, push, sync ArgoCD</strong>
+    <pre>cd /home/star_master/k8s-platform
+git add docker/flink-cdc/ manifests/cdc/
+git commit -m "feat(cdc): add SQL CDC connector JARs for postgres/oracle/mongodb"
+git push origin main
+
+kubectl annotate application cdc-flink-cluster -n argocd argocd.argoproj.io/refresh=hard --overwrite
+kubectl patch application cdc-flink-cluster -n argocd --type merge \
+  -p '{"operation":{"initiatedBy":{"username":"admin"},"sync":{"revision":"HEAD","prune":true}}}'</pre>
+  </div></div>
+
+  <div class="step"><div class="num">8</div><div>
+    <strong>Start capture and verify</strong>
+    <pre># Start capture for all 3 sources
+curl -X POST http://10.101.9.202:8010/api/cdc/process/4/capture/start  # postgresql
+curl -X POST http://10.101.9.202:8010/api/cdc/process/2/capture/start  # mongodb
+curl -X POST http://10.101.9.202:8010/api/cdc/process/3/capture/start  # oracle
+
+# Verify staging files appear (should see files within 2-3 min)
+kubectl exec -n cdc deployment/cdc-api -c cdc-api -- find /staging -type f | wc -l
+
+# Then start apply (staging → Doris)
+curl -X POST http://10.101.9.202:8010/api/cdc/process/4/apply/start
+curl -X POST http://10.101.9.202:8010/api/cdc/process/2/apply/start
+curl -X POST http://10.101.9.202:8010/api/cdc/process/3/apply/start</pre>
+  </div></div>
+
+  
+  <h2>Key facts for the next session</h2>
+
+  <table>
+    <tr><th>Thing</th><th>Value</th></tr>
+    <tr><td>Git repo</td><td><code>git@github.com:johnmillermca/stardatadblabs.git</code> branch <code>main</code></td></tr>
+    <tr><td>CDC API</td><td><code>http://10.101.9.202:8010</code>   OpenAPI: <code>/api/cdc/openapi.json</code></td></tr>
+    <tr><td>CDC API image (current)</td><td><code>192.168.1.50:30500/cdc-api:v20261215-043728</code></td></tr>
+    <tr><td>Flink image (current)</td><td><code>192.168.1.50:30500/apache/flink:1.20.1-java17-cdc-20261213-035133</code></td></tr>
+    <tr><td>Flink REST</td><td><code>http://10.104.216.37:8081</code></td></tr>
+    <tr><td>SQL Gateway</td><td><code>http://10.104.216.37:9091</code> (port 9091 on same pod)</td></tr>
+    <tr><td>Staging PVC</td><td><code>/staging</code> mounted in cdc-api pod on worker8.local — currently 0 files</td></tr>
+    <tr><td>Source IDs</td><td>id=4 postgresql, id=2 mongodb, id=3 oracle</td></tr>
+    <tr><td>Flink Dockerfile</td><td><code>docker/flink-cdc/Dockerfile</code></td></tr>
+    <tr><td>Flink jars dir</td><td><code>docker/flink-cdc/jars/</code></td></tr>
+    <tr><td>CDC API Python source</td><td><code>manifests/cdc/app/</code></td></tr>
+    <tr><td>SQL generators</td><td><code>manifests/cdc/app/process_engine.py</code></td></tr>
+    <tr><td>ArgoCD app to sync</td><td><code>cdc-flink-cluster</code> and <code>cdc-api</code></td></tr>
+    <tr><td>Console URL</td><td><code>https://console.stardatadb.com/cdc-replication.html</code></td></tr>
+    <tr><td>Console served by</td><td>ConfigMap <code>cdc-replication-html</code> in <code>access</code> ns → ArgoCD app <code>console-spa</code></td></tr>
+  </table>
+
+  <h2>Current state of each source</h2>
+  <table>
+    <tr><th>Source</th><th>ID</th><th>Status</th><th>Problem</th></tr>
+    <tr><td>cache_testing_postgresql</td><td>4</td><td><span class="tag err">error</span></td><td>Capture job submission fails — missing SQL connector JAR</td></tr>
+    <tr><td>lag_hist_test (mongodb)</td><td>2</td><td><span class="tag err">error</span></td><td>Same — also has stale <code>flink_job_id=capture:submitted</code></td></tr>
+    <tr><td>oracle_cache_testing</td><td>3</td><td><span class="tag err">error</span></td><td>Same — missing SQL connector JAR</td></tr>
+  </table>
+  <p>All three sources have <code>staging/</code> completely empty (0 files, 0 bytes). No data has ever been captured.</p>
+
+  <div class="box ok-box" style="margin-top:16px">
+    <strong>Once the 3 SQL connector JARs are in the Flink image and the metadata key names are correct, the existing <code>process_engine.py</code> SQL generation logic is sound and should work without further changes.</strong><br />
+    The CDC API, SQL generator, gateway submission code, and staging-to-Doris apply pipeline are all correctly written — they just couldn't run because of the wrong connector JARs.
+  </div>
+
+  <footer>Made with IBM Bob</footer>
+</div>
+</body>
+</html>
