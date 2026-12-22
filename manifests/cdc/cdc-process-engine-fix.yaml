@@ -1015,6 +1015,44 @@ data:
                 "skipped": schema["skipped"]}
 
 
+    async def sync_doris_tables(session: AsyncSession, pipeline: Pipeline,
+                                 tables: list[PipelineTable], schemas: dict) -> None:
+        """Make sure every Doris target matches the live source schema before a job starts.
+
+        Missing table → create.  Column set differs (legacy layout, or the source schema
+        changed) → DROP + recreate.  Every job start re-snapshots with scan.startup.mode=initial
+        and the UNIQUE KEY makes the load idempotent, so recreating loses nothing.
+        """
+        db = _doris_connect()
+        try:
+            cur = db.cursor()
+            for t in tables:
+                sc = schemas[t.id]
+                doris_db, doris_tbl = _doris_names(pipeline, t)
+                want = {c["name"] for c in sc["columns"]} | {sc["created_at"] or _CREATED_AT}
+                ddl = build_doris_ddl(doris_db, doris_tbl, sc,
+                                      f"CDC from {pipeline.source_type}.{t.source_database}.{t.collection_name}")
+                cur.execute(f"CREATE DATABASE IF NOT EXISTS `{doris_db}`")
+                cur.execute("SELECT COLUMN_NAME FROM information_schema.columns "
+                            "WHERE TABLE_SCHEMA=%s AND TABLE_NAME=%s", (doris_db, doris_tbl))
+                have = {r[0] for r in cur.fetchall()}
+                if not have:
+                    cur.execute(ddl)
+                    msg = "created from source schema"
+                elif have != want:
+                    cur.execute(f"DROP TABLE `{doris_db}`.`{doris_tbl}` FORCE")
+                    cur.execute(ddl)
+                    msg = (f"recreated: columns differed from source "
+                           f"(missing={sorted(want - have)}, extra={sorted(have - want)})")
+                else:
+                    continue
+                await _write_log(session, pipeline.id, "apply", "INFO",
+                                 f"Doris table {doris_db}.{doris_tbl} {msg}", table_name=doris_tbl)
+            db.commit()
+        finally:
+            db.close()
+
+
     # ─────────────────────────────────────────────────────────────────────────────
     # Process submission — called by the router
     # ─────────────────────────────────────────────────────────────────────────────
@@ -1182,6 +1220,7 @@ data:
                 f"[JOB START] Schema {t.source_database}.{t.collection_name}: "
                 f"{len(schemas[t.id]['columns'])} columns, key={schemas[t.id]['pk'] or 'none'}"
                 + (f", skipped unsupported: {', '.join(sk)}" if sk else ""))
+        await sync_doris_tables(session, pipeline, tables, schemas)
         if stype == "oracle":
             sql = build_oracle_capture_sql(pipeline, conn, tables, s, schemas)
         elif stype == "postgresql":

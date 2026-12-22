@@ -787,7 +787,7 @@ class OracleSourceCheck(SourceCheck):
                 cur.execute(
                     "SELECT COLUMN_NAME, DATA_TYPE, NULLABLE, CHAR_LENGTH, "
                     "DATA_PRECISION, DATA_SCALE "
-                    "FROM ALL_TAB_COLUMNS WHERE OWNER=:1 AND TABLE_NAME=:2 "
+                    "FROM ALL_TAB_COLS WHERE OWNER=:1 AND TABLE_NAME=:2 "
                     "AND HIDDEN_COLUMN='NO' AND VIRTUAL_COLUMN='NO' ORDER BY COLUMN_ID",
                     [database.upper(), collection.upper()],
                 )
