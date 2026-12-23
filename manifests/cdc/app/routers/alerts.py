@@ -20,14 +20,15 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_session
-from app.models import Alert
+from app.models import Alert, Connection, FieldMap, Pipeline, PipelineTable
+from app.process_engine import _write_log, reconfigure_table
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/cdc/alerts", tags=["alerts"])
 
 
 class AlertApplyIn(BaseModel):
-    decision:  str           # mask_hash | mask_last4 | mask_redact | exclude | replicate
+    decision:  str           # replicate (own column) | extra | json_column | mask_hash | mask_last4 | exclude
     also_resync: bool = False
 
 
@@ -99,18 +100,51 @@ async def apply_alert(
     body: AlertApplyIn,
     session: AsyncSession = Depends(get_session),
 ):
-    """Apply decision for a new-field alert."""
+    """Apply the decision for a new-field alert: the column's rule is stored, and a running
+    table is restarted so the rule takes effect (also_resync=true re-reads the table so the
+    new column is also filled for rows that already exist)."""
     a = await session.get(Alert, alert_id)
     if not a:
         raise HTTPException(404, "Alert not found")
     if a.kind != "new_field":
         raise HTTPException(400, "apply is only for new_field alerts")
-
-    # Close this alert
+    rule = {"replicate": "column"}.get(body.decision, body.decision)
+    if rule not in ("column", "extra", "json_column", "mask_hash", "mask_last4", "exclude"):
+        raise HTTPException(422, "decision must be one of replicate, extra, json_column, "
+                                 "mask_hash, mask_last4, exclude")
+    # object_key = "<pipeline_id>:<source_database>.<collection>:<column>"
+    try:
+        pid, where, col = (a.object_key or "").split(":", 2)
+        pid = int(pid)
+    except ValueError:
+        raise HTTPException(422, f"alert has no usable object_key: {a.object_key!r}")
+    tbl = next((t for t in (await session.execute(
+        select(PipelineTable).where(PipelineTable.pipeline_id == pid))).scalars().all()
+        if f"{t.source_database}.{t.collection_name}" == where), None)
+    if not tbl:
+        raise HTTPException(404, f"table {where} is no longer part of the pipeline")
+    fm = (await session.execute(select(FieldMap).where(
+        FieldMap.pipeline_id == pid, FieldMap.source_database == tbl.source_database,
+        FieldMap.collection_name == tbl.collection_name, FieldMap.field_name == col))).scalars().first()
+    if fm:
+        fm.lands_as = rule
+    else:
+        session.add(FieldMap(pipeline_id=pid, source_database=tbl.source_database,
+                             collection_name=tbl.collection_name, field_name=col, lands_as=rule))
     a.status    = "closed"
     a.closed_at = datetime.utcnow()
     await session.commit()
-    return {"ok": True, "decision": body.decision, "also_resync": body.also_resync}
+    await _write_log(session, pid, "capture", "INFO",
+        f"[NEW FIELD] {where}.{col}: decision '{body.decision}' → rule {rule}")
+    p = await session.get(Pipeline, pid)
+    conn = await session.get(Connection, p.connection_id)
+    try:
+        applied = await reconfigure_table(session, p, conn, tbl,
+                                          start_mode="initial" if body.also_resync else None)
+    except Exception as e:
+        raise HTTPException(500, f"Decision saved, but applying it to the running table failed: {e}")
+    return {"ok": True, "decision": body.decision, "rule": rule, "also_resync": body.also_resync,
+            "applied": applied}
 
 
 @router.post("/{alert_id}/snooze")

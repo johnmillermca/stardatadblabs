@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_session
 from app.models import Connection, Tenant
 from app.source_check import get_source_check
+from app.process_engine import is_sensitive_name, preview_table_plan
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/cdc/connections", tags=["connections"])
@@ -299,12 +300,32 @@ async def list_columns(
         pct  = r.get("presence_pct") if r.get("presence_pct") is not None else r.get("pct")
         samp = r.get("sample_value") or r.get("sample") or ""
         key  = bool(r.get("key", False))
-        # Heuristic: flag fields whose name suggests PII
-        _PII = {"email", "phone", "ssn", "password", "secret", "token", "card", "dob", "birth"}
-        sensitive = any(p in name.lower() for p in _PII)
+        sensitive = is_sensitive_name(name)   # name heuristic shared with the new-field policy
         result.append({"name": name, "type": typ, "pct": pct, "sample": samp,
                         "key": key, "sensitive": sensitive})
     return result
+
+
+class PlanPreviewIn(BaseModel):
+    tables: list[dict]     # [{source_database, collection_name, doris_db?, doris_table?, write_mode?, delete_mode?, field_rules?}]
+
+
+@router.post("/{conn_id}/plan-preview")
+async def plan_preview(conn_id: int, body: PlanPreviewIn, session: AsyncSession = Depends(get_session)):
+    """What every listed table will look like in Doris for the chosen write mode, delete
+    handling and field rules (computed by the same code that generates the real jobs;
+    nothing is created or changed)."""
+    conn = await session.get(Connection, conn_id)
+    if not conn:
+        raise HTTPException(404, "Connection not found")
+    out = []
+    for spec in body.tables:
+        try:
+            out.append({"ok": True, **await preview_table_plan(conn, conn.source_type.lower(), spec)})
+        except Exception as exc:
+            out.append({"ok": False, "source_database": spec.get("source_database"),
+                        "collection_name": spec.get("collection_name"), "error": str(exc)})
+    return {"tables": out}
 
 
 @router.post("/{conn_id}/check-prerequisites")

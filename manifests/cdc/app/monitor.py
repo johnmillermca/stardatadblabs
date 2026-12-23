@@ -41,7 +41,7 @@ import httpx
 from sqlalchemy import select
 
 from app.database import get_session_factory, init_db
-from app.models import Alert, Connection, Metric, Pipeline, PipelineSetting, Setting
+from app.models import Alert, Connection, Metric, Pipeline, PipelineSetting, PipelineTable, Setting
 
 log = logging.getLogger(__name__)
 
@@ -925,15 +925,52 @@ async def collect_metrics() -> None:
     log.info("Metrics collected at %s", datetime.utcnow().isoformat())
 
 
+NEW_FIELD_CHECK_S = int(os.getenv("CDC_NEW_FIELD_CHECK_S", "300"))
+
+
+async def check_new_fields() -> None:
+    """Look for source columns that appeared after a table was set up, and apply each table's
+    new-field policy (extra / add as column / ask).  Only the leader monitor does this, and
+    only for tables that are running; a table whose layout changes is restarted from a
+    savepoint so the new column is picked up (see process_engine.reconfigure_table)."""
+    from app.process_engine import apply_new_field_policy, reconfigure_table, table_jobs
+    factory = get_session_factory()
+    async with factory() as session:
+        pipelines = (await session.execute(
+            select(Pipeline).where(Pipeline.status.in_(["running", "snapshotting"]))
+        )).scalars().all()
+        for p in pipelines:
+            conn = await session.get(Connection, p.connection_id)
+            tables = (await session.execute(select(PipelineTable).where(
+                PipelineTable.pipeline_id == p.id, PipelineTable.paused == False,   # noqa: E712
+                PipelineTable.status == "running"))).scalars().all()
+            live = await table_jobs(p, tables)
+            for t in [t for t in tables if t.id in live]:
+                try:
+                    found = (await apply_new_field_policy(session, p, conn, [t])).get(t.collection_name, [])
+                    if any(f["lands_as"] != "pending" for f in found):
+                        await reconfigure_table(session, p, conn, t)
+                except Exception as e:
+                    log.error("new-field check failed for %s.%s: %s", p.name, t.collection_name, e)
+
+
 async def run_loop(interval: int) -> None:
     await init_db()
     log.info("CDC monitor started — interval %d s, host=%s, pid=%d",
              interval, _HOSTNAME, os.getpid())
+    last_field_check = 0.0
     while True:
         try:
             await collect_metrics()
         except Exception as e:
             log.error("Monitor error: %s", e)
+        try:
+            now = asyncio.get_event_loop().time()
+            if now - last_field_check >= NEW_FIELD_CHECK_S and _acquire_leader_lock():
+                last_field_check = now
+                await check_new_fields()
+        except Exception as e:
+            log.error("New-field check error: %s", e)
         await asyncio.sleep(interval)
 
 

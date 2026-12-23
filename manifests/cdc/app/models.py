@@ -170,6 +170,16 @@ class PipelineTable(Base):
     delete_mode:     Mapped[str] = mapped_column(String(30), default="mark_deleted")
     history_on:      Mapped[bool] = mapped_column(Boolean, default=False)
     history_days:    Mapped[int]  = mapped_column(Integer, default=400)
+    # ── Field handling (see process_engine.effective_schema) ─────────────
+    # new_field_policy: what happens when a column appears in the source that has no
+    #   field rule yet:  extra = keep inside the _extra VARIANT column,
+    #   add_column = add a real Doris column, ask = hold it (not replicated) + raise an alert.
+    # hold_sensitive: new columns that look sensitive are held + alerted whatever the policy.
+    # applied_layout: JSON {role: {column: "doris_type|rule"}} last applied to Doris, used to
+    #   add/drop columns in place and to detect changes that need a re-load.
+    new_field_policy: Mapped[str]  = mapped_column(String(20), default="extra", server_default="extra")
+    hold_sensitive:   Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    applied_layout:   Mapped[Optional[str]] = mapped_column(Text)
     paused:          Mapped[bool] = mapped_column(Boolean, default=False)
     status:          Mapped[str]  = mapped_column(String(30), default="pending")
     # ── Per-table Task Manager assignment ─────────────────────────────────────

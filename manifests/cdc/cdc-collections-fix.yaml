@@ -11,6 +11,9 @@ data:
       POST   /api/cdc/collections                      — add a collection
       GET    /api/cdc/collections/{id}                 — collection detail
       PUT    /api/cdc/collections/{id}                 — update write/delete mode
+      PATCH  /api/cdc/collections/{id}/config          — change write mode / deletes / new-field policy / field rules
+      GET    /api/cdc/collections/{id}/columns         — live source columns + their rules (+ samples)
+      POST   /api/cdc/collections/{id}/check-new-fields — look for new source columns and apply the policy
       DELETE /api/cdc/collections/{id}                 — permanently delete collection + field map
       GET    /api/cdc/collections/{id}/fields          — field map
       POST   /api/cdc/collections/{id}/sample          — trigger re-sample
@@ -30,10 +33,26 @@ data:
 
     from app.database import get_session
     from app.models import Connection, FieldMap, Metric, Pipeline, PipelineTable
-    from app.process_engine import _write_log
+    from app.process_engine import (
+        _write_log, LANDS_AS, apply_new_field_policy, is_sensitive_name, load_table_schemas,
+        persist_table_config, reconfigure_table, table_targets,
+    )
 
     log = logging.getLogger(__name__)
     router = APIRouter(prefix="/api/cdc/collections", tags=["collections"])
+
+
+    async def _stype(session: AsyncSession, tbl: PipelineTable) -> str:
+        p = await session.get(Pipeline, tbl.pipeline_id)
+        return (p.source_type or "").lower() if p else ""
+
+
+    async def _pipeline_conn(session: AsyncSession, tbl: PipelineTable):
+        p = await session.get(Pipeline, tbl.pipeline_id)
+        conn = await session.get(Connection, p.connection_id) if p else None
+        if not p or not conn:
+            raise HTTPException(404, "Pipeline or connection not found")
+        return p, conn
 
 
     class CollectionIn(BaseModel):
@@ -50,7 +69,7 @@ data:
 
     class FieldRuleIn(BaseModel):
         field_name: str
-        lands_as:   str   # column | json_column | mask_hash | mask_last4 | mask_redact | exclude | extra
+        lands_as:   str   # column | json_column | mask_hash | mask_last4 | exclude | extra
         mask_type:  Optional[str] = None
 
 
@@ -91,6 +110,8 @@ data:
                 "write_mode":           r.write_mode,
                 "delete_mode":          r.delete_mode,
                 "history_on":           r.history_on,
+                "new_field_policy":     r.new_field_policy or "extra",
+                "hold_sensitive":       r.hold_sensitive is not False,
                 "paused":               r.paused,
                 "status":               r.status,
                 "lag_ms":               metric.lag_ms if metric else None,
@@ -138,6 +159,10 @@ data:
             "delete_mode":          tbl.delete_mode,
             "history_on":           tbl.history_on,
             "history_days":         tbl.history_days,
+            "new_field_policy":     tbl.new_field_policy or "extra",
+            "hold_sensitive":       tbl.hold_sensitive is not False,
+            "targets":              [{"role": x["role"], "db": x["db"], "table": x["tbl"], "kind": x["kind"]}
+                                     for x in table_targets((await _stype(session, tbl)), tbl)],
             "paused":               tbl.paused,
             "status":               tbl.status,
             # TM assignment — user-settable per table
@@ -298,6 +323,8 @@ data:
         tbl = await session.get(PipelineTable, col_id)
         if not tbl:
             raise HTTPException(404, "Collection not found")
+        if body.lands_as not in LANDS_AS or body.lands_as == "pending":
+            raise HTTPException(422, f"lands_as must be one of {', '.join(x for x in LANDS_AS if x != 'pending')}")
 
         # Update field_map
         fm = (await session.execute(
@@ -321,6 +348,93 @@ data:
             ))
         await session.commit()
         return {"ok": True}
+
+
+    @router.get("/{col_id}/columns")
+    async def collection_columns(col_id: int, session: AsyncSession = Depends(get_session)):
+        """Live source columns of the table merged with the rule stored for each, so the table
+        page can show and change them.  `is_new` = no rule stored yet (policy not applied yet)."""
+        tbl = await session.get(PipelineTable, col_id)
+        if not tbl:
+            raise HTTPException(404, "Collection not found")
+        p, conn = await _pipeline_conn(session, tbl)
+        from app.source_check import get_source_check
+        try:
+            raw = await get_source_check(conn).sample_collection(tbl.source_database, tbl.collection_name)
+        except Exception as exc:
+            raise HTTPException(502, f"Could not read the source table: {exc}")
+        rules = {r.field_name.lower(): r.lands_as for r in (await session.execute(
+            select(FieldMap).where(FieldMap.pipeline_id == tbl.pipeline_id,
+                                   FieldMap.source_database == tbl.source_database,
+                                   FieldMap.collection_name == tbl.collection_name))).scalars().all()}
+        return {"columns": [{
+            "name": r["field_name"], "type": r.get("bson_types"), "pct": r.get("presence_pct"),
+            "sample": r.get("sample_value") or "", "key": bool(r.get("key")),
+            "sensitive": is_sensitive_name(r["field_name"]),
+            "lands_as": rules.get(r["field_name"].lower(), "column"),
+            "is_new": bool(rules) and r["field_name"].lower() not in rules,
+        } for r in raw]}
+
+
+    class ConfigIn(BaseModel):
+        write_mode:       Optional[str]  = None   # current_state | current_state_history | append_every_change
+        delete_mode:      Optional[str]  = None   # mark_deleted | ignore_deletes
+        new_field_policy: Optional[str]  = None   # extra | add_column | ask
+        hold_sensitive:   Optional[bool] = None
+        field_rules:      Optional[dict[str, str]] = None
+        apply:            bool = True             # restart a running table so the change takes effect now
+
+
+    @router.patch("/{col_id}/config")
+    async def set_collection_config(col_id: int, body: ConfigIn, session: AsyncSession = Depends(get_session)):
+        """Change how a table is written (write mode, deletes, new-field policy, per-column rules).
+
+        The change is stored in the CDC database and applied by the job generator whenever the
+        table's jobs are (re)started.  With apply=true a running table is stopped with a
+        savepoint and started again right away: Doris is altered in place where possible, and
+        dropped + reloaded where old rows would otherwise keep the old rule (e.g. an un-masked
+        value) — the response says which happened.
+        """
+        tbl = await session.get(PipelineTable, col_id)
+        if not tbl:
+            raise HTTPException(404, "Collection not found")
+        p, conn = await _pipeline_conn(session, tbl)
+        try:
+            saved = await persist_table_config(
+                session, p, conn, tbl, write_mode=body.write_mode, delete_mode=body.delete_mode,
+                new_field_policy=body.new_field_policy, hold_sensitive=body.hold_sensitive,
+                field_rules=body.field_rules)
+        except ValueError as e:
+            await session.rollback()
+            raise HTTPException(422, str(e))
+        await session.commit()
+        await _write_log(session, p.id, "capture", "INFO",
+            f"[CONFIG] {tbl.source_database}.{tbl.collection_name}: write_mode={saved['write_mode']}, "
+            f"delete_mode={saved['delete_mode']}, new_field_policy={saved['new_field_policy']}, "
+            f"hold_sensitive={saved['hold_sensitive']}, rules changed: {sorted((body.field_rules or {}).keys())}")
+        applied = {"restarted": False, "note": "stored; applies on the table's next start"}
+        if body.apply:
+            try:
+                applied = await reconfigure_table(session, p, conn, tbl)
+            except Exception as e:
+                raise HTTPException(500, f"Saved, but applying to the running table failed: {e}")
+        return {"ok": True, **saved, "applied": applied}
+
+
+    @router.post("/{col_id}/check-new-fields")
+    async def check_new_fields(col_id: int, apply: bool = True, session: AsyncSession = Depends(get_session)):
+        """Compare the live source columns with the stored rules; every column without a rule is
+        new and follows the table's new-field policy (extra / add as column / ask)."""
+        tbl = await session.get(PipelineTable, col_id)
+        if not tbl:
+            raise HTTPException(404, "Collection not found")
+        p, conn = await _pipeline_conn(session, tbl)
+        found = await apply_new_field_policy(session, p, conn, [tbl])
+        new = found.get(tbl.collection_name, [])
+        applied = None
+        if apply and any(f["lands_as"] != "pending" for f in new):
+            applied = await reconfigure_table(session, p, conn, tbl)
+        return {"ok": True, "new_fields": new, "applied": applied}
 
 
     @router.delete("/{col_id}", status_code=200)

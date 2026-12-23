@@ -82,6 +82,9 @@ data:
                 "ALTER TABLE pipeline_table ADD COLUMN IF NOT EXISTS snapshot_chunk_size  INTEGER",
                 "ALTER TABLE pipeline_table ADD COLUMN IF NOT EXISTS timestamp_column     TEXT",
                 "ALTER TABLE pipeline_table ADD COLUMN IF NOT EXISTS snapshot_parallelism INTEGER",
+                "ALTER TABLE pipeline_table ADD COLUMN IF NOT EXISTS new_field_policy VARCHAR(20) NOT NULL DEFAULT 'extra'",
+                "ALTER TABLE pipeline_table ADD COLUMN IF NOT EXISTS hold_sensitive   BOOLEAN NOT NULL DEFAULT TRUE",
+                "ALTER TABLE pipeline_table ADD COLUMN IF NOT EXISTS applied_layout   TEXT",
                 # Enforce unique connection names per tenant (idempotent — skipped if already exists)
                 """
                 DO $$ BEGIN

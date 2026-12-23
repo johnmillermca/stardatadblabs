@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import Any
+from typing import Any, Optional
 
 log = logging.getLogger(__name__)
 
@@ -28,6 +28,21 @@ def get_source_check(conn) -> "SourceCheck":
     if t == "oracle":
         return OracleSourceCheck(conn)
     raise ValueError(f"Unknown source type: {t}")
+
+
+
+def _sample_summary(names: list[str], rows: list, max_len: int = 80) -> dict[str, tuple[Optional[str], float]]:
+    """{column: (first non-null value as short text | None, % of the sampled rows where it is set)}."""
+    out: dict[str, tuple[Optional[str], float]] = {}
+    n = len(rows)
+    for i, nm in enumerate(names):
+        vals = [r[i] for r in rows if r[i] is not None]
+        first = None
+        if vals:
+            first = str(vals[0])
+            first = first if len(first) <= max_len else first[:max_len] + "…"
+        out[nm] = (first, round(100.0 * len(vals) / n, 1) if n else 100.0)
+    return out
 
 
 class SourceCheck:
@@ -429,14 +444,22 @@ class PostgreSQLSourceCheck(SourceCheck):
             "  AND tc.table_schema = $1 AND tc.table_name = $2",
             schema, table,
         )
+        summ: dict = {}
+        try:
+            srows = await conn.fetch(f'SELECT * FROM "{schema}"."{table}" LIMIT 200')
+            if srows:
+                names = list(srows[0].keys())
+                summ = _sample_summary(names, [list(r.values()) for r in srows])
+        except Exception as e:
+            log.warning("postgres sample values for %s.%s unavailable: %s", schema, table, e)
         await conn.close()
         pk_cols = {r["column_name"] for r in pk_rows}
         return [
             {
                 "field_name":   r["column_name"],
                 "bson_types":   r["data_type"],
-                "presence_pct": 100.0,
-                "sample_value": None,
+                "presence_pct": summ.get(r["column_name"], (None, 100.0))[1],
+                "sample_value": summ.get(r["column_name"], (None, 100.0))[0],
                 "lands_as":     "column",
                 "key":          r["column_name"] in pk_cols,
             }
@@ -761,13 +784,25 @@ class OracleSourceCheck(SourceCheck):
             [database.upper(), collection.upper()],
         )
         pk_cols = {r[0] for r in cur.fetchall()}
+        # Real sample values / fill rate from the first rows of the table (CLOBs read as text)
+        summ: dict = {}
+        try:
+            def _lob_as_text(cursor, md):
+                if md.type_code in (oracledb.DB_TYPE_CLOB, oracledb.DB_TYPE_NCLOB):
+                    return cursor.var(oracledb.DB_TYPE_LONG, arraysize=cursor.arraysize)
+            cur2 = conn.cursor()
+            cur2.outputtypehandler = _lob_as_text
+            cur2.execute(f'SELECT * FROM "{database.upper()}"."{collection.upper()}" FETCH FIRST 200 ROWS ONLY')
+            summ = _sample_summary([d[0] for d in cur2.description], cur2.fetchall())
+        except Exception as e:
+            log.warning("oracle sample values for %s.%s unavailable: %s", database, collection, e)
         conn.close()
         return [
             {
                 "field_name":   r[0],
                 "bson_types":   r[1],
-                "presence_pct": 100.0,
-                "sample_value": None,
+                "presence_pct": summ.get(r[0], (None, 100.0))[1],
+                "sample_value": summ.get(r[0], (None, 100.0))[0],
                 "lands_as":     "column",
                 "key":          r[0] in pk_cols,
             }

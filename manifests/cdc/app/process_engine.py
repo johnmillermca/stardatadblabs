@@ -53,6 +53,7 @@ PARAMETER USAGE (all dynamic from pipeline settings):
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import re
@@ -67,7 +68,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import (
-    Connection, Pipeline, PipelineSetting, PipelineTable, Savepoint, Setting
+    Alert, Connection, FieldMap, Pipeline, PipelineSetting, PipelineTable, Savepoint, Setting
 )
 
 log = logging.getLogger(__name__)
@@ -420,16 +421,21 @@ def _slug(t: PipelineTable) -> str:
     return re.sub(r"[^a-z0-9_]+", "_", t.collection_name.lower()).strip("_")
 
 
-def _src_table_id(source_type: str, t: PipelineTable) -> str:
-    """Name of the Flink CDC source table generated for `t` (also shown in the job graph)."""
+def _src_table_id(source_type: str, t: PipelineTable, role: str = "main") -> str:
+    """Name of the Flink CDC source table generated for `t` (also shown in the job graph).
+
+    role="hist" is the second job of a "current state + history" table; its source gets an
+    `_h` suffix so the two jobs of one table can be told apart from the job graph."""
     st = source_type.lower()
     if st == "oracle":
-        return f"src_oracle_{t.source_database.upper()}_{t.collection_name.upper()}".lower()
-    if st == "postgresql":
+        base = f"src_oracle_{t.source_database.upper()}_{t.collection_name.upper()}".lower()
+    elif st == "postgresql":
         raw = t.collection_name
         schema, tbl = (raw.split(".", 1) if "." in raw else ("public", raw))
-        return f"src_pg_{schema}_{tbl}".lower()
-    return f"src_mongo_{t.source_database}_{t.collection_name}".lower()
+        base = f"src_pg_{schema}_{tbl}".lower()
+    else:
+        base = f"src_mongo_{t.source_database}_{t.collection_name}".lower()
+    return base + ("_h" if role == "hist" else "")
 
 
 def _job_prefix(pipeline: Pipeline) -> str:
@@ -437,7 +443,7 @@ def _job_prefix(pipeline: Pipeline) -> str:
 
 
 async def table_jobs(pipeline: Pipeline, tables: list[PipelineTable],
-                     states: tuple = _LIVE_JOB_STATES) -> dict[int, dict]:
+                     states: tuple = _LIVE_JOB_STATES, role: str = "main") -> dict[int, dict]:
     """{table.id: {jid, state, name}} for the live Flink job of every table of this pipeline.
 
     The table is identified from the job graph (its CDC source vertex), not from the job
@@ -459,7 +465,7 @@ async def table_jobs(pipeline: Pipeline, tables: list[PipelineTable],
             continue
         graph = " ".join(v.get("name", "") for v in detail.get("vertices", [])).lower()
         for t in tables:
-            if f"source: {_src_table_id(pipeline.source_type, t)}[" in graph:
+            if f"source: {_src_table_id(pipeline.source_type, t, role)}[" in graph:
                 out[t.id] = {"jid": j["jid"], "state": j["state"], "name": nm}
     return out
 
@@ -521,15 +527,19 @@ async def _stop_job_with_savepoint(job_id: str, target_dir: str) -> tuple[Option
     return None, "cancel (no savepoint)"
 
 
-def _sp_marker(pipeline: Pipeline, t: PipelineTable) -> str:
+def _role_slug(t: PipelineTable, role: str = "main") -> str:
+    return _slug(t) + ("__hist" if role == "hist" else "")
+
+
+def _sp_marker(pipeline: Pipeline, t: PipelineTable, role: str = "main") -> str:
     """Path recorded when a table has NO usable savepoint (same layout as a real one)."""
-    return f"none:/{pipeline.id}/{_slug(t)}/savepoint-none"
+    return f"none:/{pipeline.id}/{_role_slug(t, role)}/savepoint-none"
 
 
 async def latest_table_savepoint(session: AsyncSession, pipeline: Pipeline,
-                                 t: PipelineTable) -> Optional[str]:
+                                 t: PipelineTable, role: str = "main") -> Optional[str]:
     """Newest recorded savepoint for this table, or None if the newest record is a 'none' marker."""
-    slug, pid = _slug(t), str(pipeline.id)
+    slug, pid = _role_slug(t, role), str(pipeline.id)
     rows = (await session.execute(
         select(Savepoint).where(Savepoint.pipeline_id == pipeline.id).order_by(Savepoint.id.desc()).limit(500)
     )).scalars().all()
@@ -540,26 +550,42 @@ async def latest_table_savepoint(session: AsyncSession, pipeline: Pipeline,
     return None
 
 
+async def all_table_jobs(pipeline: Pipeline, tables: list[PipelineTable]) -> list[dict]:
+    """Every live Flink job of `tables` — the main job and, for "current state + history"
+    tables, the history job — as [{jid, state, name, table_id, role}]."""
+    out = []
+    for role in ("main", "hist"):
+        for tid, j in (await table_jobs(pipeline, tables, role=role)).items():
+            out.append({**j, "table_id": tid, "role": role})
+    return out
+
+
 async def stop_table_jobs(session: AsyncSession, pipeline: Pipeline,
                           tables: list[PipelineTable]) -> list[dict]:
-    """Stop ONLY the jobs of `tables`, each with a savepoint, and record the savepoint paths."""
-    jobs = await table_jobs(pipeline, tables)
+    """Stop ONLY the jobs of `tables`, each with a savepoint, and record the savepoint paths.
 
-    async def _one(t: PipelineTable) -> dict:
-        j = jobs.get(t.id)
+    A table in "current state + history" mode has two jobs; both are stopped.  The result
+    lists the main job of every table first (same order as `tables`), then the history jobs."""
+    jobs = {"main": await table_jobs(pipeline, tables),
+            "hist": await table_jobs(pipeline, tables, role="hist")}
+
+    async def _one(t: PipelineTable, role: str) -> dict:
+        j = jobs[role].get(t.id)
+        label = t.collection_name + (" (history)" if role == "hist" else "")
         if not j:
-            return {"table": t.collection_name, "stopped": False, "reason": "no running Flink job"}
-        target = f"{SAVEPOINT_DIR}/{pipeline.id}/{_slug(t)}"
+            return {"table": label, "stopped": False, "reason": "no running Flink job", "role": role}
+        target = f"{SAVEPOINT_DIR}/{pipeline.id}/{_role_slug(t, role)}"
         loc, how = await _stop_job_with_savepoint(j["jid"], target)
-        return {"table": t.collection_name, "stopped": True, "job_id": j["jid"],
+        return {"table": label, "stopped": True, "job_id": j["jid"], "role": role,
                 "savepoint": loc, "method": how, "_t": t}
 
-    results = await asyncio.gather(*[_one(t) for t in tables])
+    work = [(t, "main") for t in tables] + [(t, "hist") for t in tables if t.id in jobs["hist"]]
+    results = await asyncio.gather(*[_one(t, role) for t, role in work])
     for r in results:
         t = r.pop("_t", None)
         if t is not None:
             session.add(Savepoint(pipeline_id=pipeline.id, sp_type="stop" if r["savepoint"] else "none",
-                                  path=r["savepoint"] or _sp_marker(pipeline, t)))
+                                  path=r["savepoint"] or _sp_marker(pipeline, t, r["role"])))
     await session.commit()
     return list(results)
 
@@ -621,13 +647,15 @@ def _job_header(pipeline: Pipeline, source_type: str, s: dict[str, str],
     return header + [""]
 
 
-def _doris_sink_with(doris_db: str, doris_tbl: str, s: dict[str, str]) -> list[str]:
+def _doris_sink_with(doris_db: str, doris_tbl: str, s: dict[str, str],
+                     extra: Optional[list[str]] = None) -> list[str]:
     """WITH-clause for the Doris sink table (flink-doris-connector 26.3.0).
 
     sink.enable-delete=true: flink-doris-connector reads RowKind from the
     Flink changelog stream (INSERT/UPDATE_BEFORE/UPDATE_AFTER/DELETE) and
-    translates it to Doris StreamLoad __DORIS_DELETE_SIGN__ automatically.
-    No explicit __op or row_kind column needed in the DDL.
+    translates it to Doris StreamLoad __DORIS_DELETE_SIGN__ automatically (UNIQUE KEY
+    tables only).  `extra` carries the stream-load options that re-map that sign into
+    the delete-flag / change-log columns (see _sink_props).
 
     All values are read dynamically from pipeline settings (s).
     sink.buffer-flush.max-rows is clamped to the connector minimum of 10000.
@@ -637,7 +665,7 @@ def _doris_sink_with(doris_db: str, doris_tbl: str, s: dict[str, str]) -> list[s
     # Read from settings; flink-doris-connector enforces >= 10000 rows, >= 10485760 bytes
     max_rows    = max(int(s.get("sink_flush_max_rows",  "10000")),   10000)
     max_bytes   = max(int(s.get("sink_flush_max_bytes", "10485760")), 10485760)
-    return [
+    lines = [
         f"  'connector'                         = 'doris',",
         f"  'fenodes'                           = '{DORIS_HOST}:{DORIS_HTTP_PORT}',",
         f"  'table.identifier'                  = '{doris_db}.{doris_tbl}',",
@@ -651,6 +679,10 @@ def _doris_sink_with(doris_db: str, doris_tbl: str, s: dict[str, str]) -> list[s
         f"  'sink.buffer-flush.interval'        = '{flush_ms}ms',",
         f"  'sink.max-retries'                  = '{max_retries}'",
     ]
+    if extra:
+        lines[-1] += ","
+        lines += [x + "," for x in extra[:-1]] + [extra[-1]]
+    return lines
 
 
 # ── Oracle ────────────────────────────────────────────────────────────────────
@@ -691,7 +723,8 @@ def _oracle_pdb(conn: Connection) -> str:
 def build_oracle_capture_sql(pipeline: Pipeline, conn: Connection,
                               tables: list[PipelineTable], s: dict[str, str],
                               schemas: dict, job_suffix: str = "",
-                              restore_path: Optional[str] = None) -> str:
+                              restore_path: Optional[str] = None,
+                              role: str = "main") -> str:
     """Oracle redo logs (Debezium LogMiner) → Doris StreamLoad, one job.
 
     Parameters used (all from settings dict s):
@@ -714,14 +747,16 @@ def build_oracle_capture_sql(pipeline: Pipeline, conn: Connection,
     for t in tables:
         schema    = t.source_database.upper()
         tbl       = t.collection_name.upper()
-        doris_db  = t.doris_db  or _doris_db("oracle", t.source_database)
-        doris_tbl = t.doris_table or tbl.lower()
-        src_id    = _src_table_id("oracle", t)
+        _tg       = _target_for(schemas[t.id], role)
+        doris_db, doris_tbl = _tg["db"], _tg["tbl"]
+        src_id    = _src_table_id("oracle", t, role)
         sink_id   = f"sink_doris_oracle_{schema}_{tbl}".lower()
 
         # Snapshot chunk size / chunk key: use per-table values if set; otherwise
         # omit so the connector auto-sizes based on the detected PK range.
-        chunk_opts = _chunk_opts(t)
+        # CLOB/NCLOB columns are only read when LOB support is on; unchanged LOBs of an
+        # UPDATE then arrive as a placeholder, which the generated SELECT turns into NULL.
+        chunk_opts = _chunk_opts(t) + (["  'debezium.lob.enabled'                  = 'true',"] if schemas[t.id].get("has_lob") else [])
 
         lines += [
             f"-- ── {schema}.{tbl} → {doris_db}.{doris_tbl} ──────────────────────",
@@ -757,17 +792,7 @@ def build_oracle_capture_sql(pipeline: Pipeline, conn: Connection,
             f"  'scan.startup.mode'                      = 'initial'",
             f");",
             "",
-            f"CREATE TABLE `{sink_id}` (",
-            _flink_src_columns(schemas[t.id], with_pk=False),
-            f") WITH (",
-        ] + _doris_sink_with(doris_db, doris_tbl, s) + [
-            f");",
-            "",
-            f"INSERT INTO `{sink_id}`",
-            f"  SELECT {_flink_select_list(schemas[t.id])}",
-            f"  FROM `{src_id}`;",
-            "",
-        ]
+        ] + _sink_block(schemas[t.id], role, src_id, sink_id, s)
 
     return "\n".join(lines)
 
@@ -777,7 +802,8 @@ def build_oracle_capture_sql(pipeline: Pipeline, conn: Connection,
 def build_postgres_capture_sql(pipeline: Pipeline, conn: Connection,
                                 tables: list[PipelineTable], s: dict[str, str],
                                 schemas: dict, job_suffix: str = "",
-                                restore_path: Optional[str] = None) -> str:
+                                restore_path: Optional[str] = None,
+                              role: str = "main") -> str:
     """PostgreSQL WAL (Debezium) → Doris StreamLoad, one job.
 
     Parameters used (all from settings dict s):
@@ -798,9 +824,9 @@ def build_postgres_capture_sql(pipeline: Pipeline, conn: Connection,
         slot_base   = f"stardata_{pipeline.name.lower().replace('-','_').replace('.','_')}_{schema}_{tbl}"
         slot        = "".join(c if c.isalnum() or c == "_" else "_" for c in slot_base)[:63]
         chunk_opts  = _chunk_opts(t, enable_incremental=True)
-        doris_db    = t.doris_db  or _doris_db("postgresql", t.source_database)
-        doris_tbl   = t.doris_table or tbl.lower()
-        src_id      = _src_table_id("postgresql", t)
+        _tg       = _target_for(schemas[t.id], role)
+        doris_db, doris_tbl = _tg["db"], _tg["tbl"]
+        src_id      = _src_table_id("postgresql", t, role)
         sink_id     = f"sink_doris_pg_{schema}_{tbl}".lower()
 
         lines += [
@@ -826,17 +852,7 @@ def build_postgres_capture_sql(pipeline: Pipeline, conn: Connection,
             f"  'scan.startup.mode'               = 'initial'",
             f");",
             "",
-            f"CREATE TABLE `{sink_id}` (",
-            _flink_src_columns(schemas[t.id], with_pk=False),
-            f") WITH (",
-        ] + _doris_sink_with(doris_db, doris_tbl, s) + [
-            f");",
-            "",
-            f"INSERT INTO `{sink_id}`",
-            f"  SELECT {_flink_select_list(schemas[t.id])}",
-            f"  FROM `{src_id}`;",
-            "",
-        ]
+        ] + _sink_block(schemas[t.id], role, src_id, sink_id, s)
 
     return "\n".join(lines)
 
@@ -846,7 +862,8 @@ def build_postgres_capture_sql(pipeline: Pipeline, conn: Connection,
 def build_mongodb_capture_sql(pipeline: Pipeline, conn: Connection,
                                tables: list[PipelineTable], s: dict[str, str],
                                schemas: dict, job_suffix: str = "",
-                               restore_path: Optional[str] = None) -> str:
+                               restore_path: Optional[str] = None,
+                              role: str = "main") -> str:
     """MongoDB oplog/change streams → Doris StreamLoad, one job.
 
     Parameters used (all from settings dict s):
@@ -870,9 +887,9 @@ def build_mongodb_capture_sql(pipeline: Pipeline, conn: Connection,
     for t in tables:
         db        = t.source_database
         col       = t.collection_name
-        doris_db  = t.doris_db  or _doris_db("mongodb", db)
-        doris_tbl = t.doris_table or col.lower()
-        src_id    = _src_table_id("mongodb", t)
+        _tg       = _target_for(schemas[t.id], role)
+        doris_db, doris_tbl = _tg["db"], _tg["tbl"]
+        src_id    = _src_table_id("mongodb", t, role)
         sink_id   = f"sink_doris_mongo_{db}_{col}".lower()
 
         lines += [
@@ -898,17 +915,7 @@ def build_mongodb_capture_sql(pipeline: Pipeline, conn: Connection,
             f"  'scan.startup.mode'                       = 'initial'",
             f");",
             "",
-            f"CREATE TABLE `{sink_id}` (",
-            _flink_src_columns(schemas[t.id], with_pk=False),
-            f") WITH (",
-        ] + _doris_sink_with(doris_db, doris_tbl, s) + [
-            f");",
-            "",
-            f"INSERT INTO `{sink_id}`",
-            f"  SELECT {_flink_select_list(schemas[t.id])}",
-            f"  FROM `{src_id}`;",
-            "",
-        ]
+        ] + _sink_block(schemas[t.id], role, src_id, sink_id, s)
 
     return "\n".join(lines)
 
@@ -1039,6 +1046,7 @@ def build_table_schema(stype: str, raw_cols: list[dict]) -> dict:
             skipped.append(name)
             continue
         cols.append({"name": name, "flink": m[0], "doris": m[1],
+                     "lob": stype == "oracle" and (c.get("data_type") or "").strip().upper() in ("CLOB", "NCLOB", "LONG"),
                      "nullable": bool(c.get("nullable", True)),
                      "key": bool(c.get("key")), "key_pos": c.get("key_pos") or 0})
 
@@ -1075,43 +1083,281 @@ def _flink_src_columns(schema: dict, with_pk: bool = True) -> str:
     return ",\n".join(lines)
 
 
-def _flink_select_list(schema: dict) -> str:
-    out = []
-    for c in schema["columns"]:
-        n = f"`{c['name']}`"
-        if c["name"] == schema["created_at"] and c["nullable"]:
-            n = f"COALESCE({n}, CAST('{_CREATED_DEF}' AS {c['flink']}))"
-        out.append(n)
-    return ", ".join(out)
+# ─────────────────────────────────────────────────────────────────────────────
+# Field rules, write modes and delete handling
+#
+# Everything the wizard / table page lets the user choose is stored in the CDC database
+# (field_map.lands_as per column, pipeline_table.write_mode / delete_mode /
+# new_field_policy) and applied HERE every time a job is generated or a Doris table is
+# synced — nothing is hard-coded per table.
+#
+# Per-field landing rules (field_map.lands_as):
+#   column       replicate the column unchanged
+#   json_column  Doris VARIANT; text that is not valid JSON is stored as a JSON string
+#   mask_hash    SHA-256 hex digest (VARCHAR(64)); the original value never reaches Doris
+#   mask_last4   all but the last 4 characters replaced by '*'
+#   exclude      not read, not sent, no Doris column
+#   extra        folded into the `_extra` VARIANT column (JSON object name → value)
+#   pending      new field held for a decision (not replicated, an alert is open)
+# Key columns (and the created_at key part) are always `column`.
+#
+# Write modes (pipeline_table.write_mode):
+#   current_state          one row per source row (Doris UNIQUE KEY table, updated in place)
+#   current_state_history  the same + a second job keeping <table>_cdc_history (every change)
+#   append_every_change    only the change log: every change is a new row
+# Change-log tables carry  _cdc_event_id, _cdc_op ('U' insert/update, 'D' delete), _cdc_ts.
+#
+# Deletes (pipeline_table.delete_mode), for tables that keep a current state:
+#   mark_deleted     row stays, _cdc_deleted=1 and _cdc_deleted_at set
+#   ignore_deletes   delete events are dropped, the row stays untouched
+#   delete_in_doris  (legacy) the row is removed from Doris
+# ─────────────────────────────────────────────────────────────────────────────
+
+LANDS_AS = ("column", "json_column", "mask_hash", "mask_last4", "exclude", "extra", "pending")
+_LOB_PLACEHOLDER = "__debezium_unavailable_value"
+SENSITIVE_WORDS = ("email", "phone", "ssn", "password", "secret", "token", "card", "dob", "birth")
+_NUMERIC_FLINK = ("BIGINT", "INT", "SMALLINT", "TINYINT", "DOUBLE", "FLOAT", "DECIMAL", "BOOLEAN")
 
 
-def build_doris_ddl(doris_db: str, doris_tbl: str, schema: dict, comment: str) -> str:
-    by   = {c["name"]: c for c in schema["columns"]}
-    keys = [by[k] for k in schema["pk"]]
-    ca   = schema["created_at"]
-    lines = [f"  `{k['name']}` {k['doris']} NOT NULL" for k in keys]
-    if ca:
-        if ca not in schema["pk"]:
-            lines.append(f"  `{ca}` {by[ca]['doris']} NOT NULL")
+def is_sensitive_name(name: str) -> bool:
+    n = (name or "").lower()
+    return any(w in n for w in SENSITIVE_WORDS)
+
+
+def norm_write_mode(wm: Optional[str]) -> str:
+    wm = (wm or "").lower()
+    return wm if wm in ("current_state", "current_state_history", "append_every_change") else "current_state"
+
+
+def norm_delete_mode(dm: Optional[str]) -> str:
+    """→ 'mark' | 'ignore' | 'hard' (legacy 'delete' / 'delete_in_doris')."""
+    dm = (dm or "").lower()
+    if dm in ("delete", "delete_in_doris"):
+        return "hard"
+    return "ignore" if dm == "ignore_deletes" else "mark"
+
+
+def _doris_names_st(stype: str, t: PipelineTable) -> tuple[str, str]:
+    src = t.source_database
+    return (t.doris_db or _doris_db(stype, src),
+            t.doris_table or t.collection_name.lower().replace("public.", "").replace(".", "_"))
+
+
+def table_targets(stype: str, t: PipelineTable) -> list[dict]:
+    """The Doris tables (one Flink job each) a source table feeds, from its write mode."""
+    db, tbl = _doris_names_st(stype, t)
+    wm, dm = norm_write_mode(t.write_mode), norm_delete_mode(t.delete_mode)
+    if wm == "append_every_change":
+        return [{"role": "main", "db": db, "tbl": tbl, "kind": "event", "deletes": None}]
+    out = [{"role": "main", "db": db, "tbl": tbl, "kind": "current", "deletes": dm}]
+    if wm == "current_state_history":
+        out.append({"role": "hist", "db": db, "tbl": f"{tbl}_cdc_history", "kind": "event", "deletes": None})
+    return out
+
+
+def _out_col(c: dict, rule: str, created_at: Optional[str]) -> dict:
+    """One replicated column: its Flink SELECT expression and its Flink / Doris types."""
+    q = f"`{c['name']}`"
+    src = f"NULLIF({q}, '{_LOB_PLACEHOLDER}')" if c.get("lob") else q
+    s = src if c["flink"] == "STRING" else f"CAST({src} AS STRING)"
+    o = {"name": c["name"], "rule": rule, "key": bool(c.get("key")), "nullable": c["nullable"]}
+    if rule == "json_column":
+        o.update(expr=f"CASE WHEN {s} IS NULL THEN CAST(NULL AS STRING) WHEN {s} IS JSON THEN {s} "
+                      f"ELSE JSON_STRING({s}) END", flink="STRING", doris="VARIANT")
+    elif rule == "mask_hash":
+        o.update(expr=f"SHA2({s}, 256)", flink="STRING", doris="VARCHAR(64)")
+    elif rule == "mask_last4":
+        o.update(expr=(f"CASE WHEN {s} IS NULL THEN CAST(NULL AS STRING) "
+                       f"WHEN CHAR_LENGTH({s}) <= 4 THEN REPEAT('*', CHAR_LENGTH({s})) "
+                       f"ELSE CONCAT(REPEAT('*', CHAR_LENGTH({s}) - 4), SUBSTRING({s} FROM CHAR_LENGTH({s}) - 3)) END"),
+                 flink="STRING",
+                 doris=c["doris"] if (c["doris"].startswith("VARCHAR") or c["doris"] == "STRING") else "VARCHAR(512)")
     else:
-        lines.append(f"  `{_CREATED_AT}` DATETIME NOT NULL DEFAULT '{_CREATED_DEF}'")
-    for c in schema["columns"]:
-        if c["name"] in schema["pk"] or c["name"] == ca:
+        expr = src
+        if c["name"] == created_at and c["nullable"]:
+            expr = f"COALESCE({q}, CAST('{_CREATED_DEF}' AS {c['flink']}))"
+        o.update(expr=expr, flink=c["flink"], doris=c["doris"])
+    return o
+
+
+def effective_schema(raw: dict, rules: dict, t: PipelineTable, stype: str) -> dict:
+    """Apply the user's field rules to a raw source schema (build_table_schema output).
+
+    `columns` = what the Flink SOURCE reads (excluded / held columns are not read at all),
+    `out`     = what is written (expression + Flink type + Doris type per Doris column),
+    `all_columns` = every source column, `rules` = the rule applied to each.
+    """
+    rl = {str(k).lower(): v for k, v in (rules or {}).items()}
+    pk, ca = set(raw["pk"]), raw["created_at"]
+    kept, out, extra, applied = [], [], [], {}
+    for c in raw["columns"]:
+        r = rl.get(c["name"].lower(), "column")
+        if r not in LANDS_AS or c["name"] in pk or c["name"] == ca:
+            r = "column"
+        applied[c["name"]] = r
+        if r in ("exclude", "pending"):
             continue
-        lines.append(f"  `{c['name']}` {c['doris']} NULL")
-    key_cols = list(schema["pk"]) + ([ca or _CREATED_AT] if (ca or _CREATED_AT) not in schema["pk"] else [])
+        kept.append(c)
+        if r == "extra":
+            extra.append(c)
+        else:
+            out.append(_out_col(c, r, ca))
+    if extra:
+        parts = []
+        for c in extra:
+            v = f"`{c['name']}`"
+            if c.get("lob"):
+                v = f"NULLIF({v}, '{_LOB_PLACEHOLDER}')"
+            if c["flink"].split("(")[0] not in _NUMERIC_FLINK and c["flink"] != "STRING":
+                v = f"CAST({v} AS STRING)"
+            parts.append(f"KEY '{c['name']}' VALUE {v}")
+        out.append({"name": "_extra", "rule": "extra", "key": False, "nullable": True, "flink": "STRING",
+                    "doris": "VARIANT", "expr": "JSON_OBJECT(" + ", ".join(parts) + " ABSENT ON NULL)"})
+    sch = {**raw, "columns": kept, "out": out, "extra": [c["name"] for c in extra],
+           "all_columns": raw["columns"], "rules": applied,
+           "targets": table_targets(stype, t)}
+    sch["has_lob"] = any(c.get("lob") for c in kept)
+    return sch
+
+
+def _flink_sink_columns(schema: dict) -> str:
+    return ",\n".join(f"  `{o['name']}` {o['flink']}{' NOT NULL' if o['key'] else ''}" for o in schema["out"])
+
+
+def _flink_select_list(schema: dict) -> str:
+    return ", ".join(o["expr"] for o in schema["out"])
+
+
+def _sink_props(schema: dict, target: dict) -> list[str]:
+    """Extra Doris-sink options that implement the delete handling / change-log columns.
+
+    flink-doris-connector sends every row as JSON plus `__DORIS_DELETE_SIGN__` (1 for a delete)
+    — but only for UNIQUE KEY tables.  These options re-map that sign inside the Doris
+    stream load: `jsonpaths` names the JSON fields, `columns` turns the sign into the
+    columns the user asked for and neutralises the real delete, `where` drops rows."""
+    kind, dm = target["kind"], target.get("deletes")
+    if kind == "current" and dm == "hard":
+        return []
+    names = [o["name"] for o in schema["out"]]
+    cols = names + ["__cdc_sign"]
+    where = None
+    if kind == "event":
+        cols += ["__DORIS_DELETE_SIGN__=0", "_cdc_event_id=uuid()",
+                 "_cdc_op=if(__cdc_sign='1','D','U')", "_cdc_ts=now()"]
+    elif dm == "mark":
+        cols += ["__DORIS_DELETE_SIGN__=0", "_cdc_deleted=__cdc_sign",
+                 "_cdc_deleted_at=if(__cdc_sign='1',now(),null)"]
+    else:   # ignore deletes
+        cols += ["__DORIS_DELETE_SIGN__=0"]
+        where = "__cdc_sign='0'"
+    props = {"sink.properties.jsonpaths": json.dumps(["$." + n for n in names] + ["$.__DORIS_DELETE_SIGN__"],
+                                                     separators=(",", ":")),
+             "sink.properties.columns": ",".join(cols),
+             "sink.properties.hidden_columns": "__DORIS_DELETE_SIGN__"}
+    if where:
+        props["sink.properties.where"] = where
+    return [f"  '{k}' = '{v.replace(chr(39), chr(39) * 2)}'" for k, v in props.items()]
+
+
+def _target_for(schema: dict, role: str) -> dict:
+    return next((x for x in schema["targets"] if x["role"] == role), schema["targets"][0])
+
+
+def _sink_block(schema: dict, role: str, src_id: str, sink_id: str, s: dict[str, str]) -> list[str]:
+    """CREATE TABLE <doris sink> + INSERT … SELECT for one target of one source table."""
+    tg = _target_for(schema, role)
+    return [
+        f"CREATE TABLE `{sink_id}` (",
+        _flink_sink_columns(schema),
+        f") WITH (",
+    ] + _doris_sink_with(tg["db"], tg["tbl"], s, _sink_props(schema, tg)) + [
+        f");",
+        "",
+        f"INSERT INTO `{sink_id}`",
+        f"  SELECT {_flink_select_list(schema)}",
+        f"  FROM `{src_id}`;",
+        "",
+    ]
+
+
+# ── Doris layout of a target ─────────────────────────────────────────────────
+
+def _target_columns(schema: dict, target: dict) -> tuple[list[dict], list[str]]:
+    """Ordered Doris columns [{name, type, notnull, default, rule}] and the UNIQUE KEY columns."""
+    by = {o["name"]: o for o in schema["out"]}
+    pk, ca = schema["pk"], schema["created_at"]
+    event = target["kind"] == "event"
+    cols: list[dict] = []
+
+    def add(name, typ, notnull=False, default=None, rule="column"):
+        cols.append({"name": name, "type": typ, "notnull": notnull, "default": default, "rule": rule})
+
+    if event:
+        add("_cdc_event_id", "VARCHAR(36)", True, rule="sys")
+    else:
+        for k in pk:
+            add(k, by[k]["doris"], True)
+    if ca:
+        if event or ca not in pk:
+            add(ca, by[ca]["doris"], True)
+    else:
+        add(_CREATED_AT, "DATETIME", True, f"'{_CREATED_DEF}'", "sys")
+    placed = {c["name"] for c in cols}
+    for o in schema["out"]:
+        if o["name"] not in placed:
+            add(o["name"], o["doris"], False, rule=o["rule"])
+    if event:
+        add("_cdc_op", "VARCHAR(1)", rule="sys")
+        add("_cdc_ts", "DATETIME", rule="sys")
+        keys = ["_cdc_event_id", ca or _CREATED_AT]
+    else:
+        if target.get("deletes") == "mark":
+            add("_cdc_deleted", "TINYINT", False, "'0'", "sys")
+            add("_cdc_deleted_at", "DATETIME", rule="sys")
+        keys = list(pk) + ([ca or _CREATED_AT] if (ca or _CREATED_AT) not in pk else [])
+    return cols, keys
+
+
+def target_layout(schema: dict, target: dict) -> dict:
+    """{column: 'type|rule'} + '__kind' — compared against what was last applied to Doris."""
+    cols, keys = _target_columns(schema, target)
+    lay = {c["name"].lower(): f"{c['type']}|{c['rule']}" for c in cols}
+    lay["__kind"] = f"{target['kind']}:{','.join(k.lower() for k in keys)}"
+    return lay
+
+
+def build_doris_ddl(doris_db: str, doris_tbl: str, schema: dict, comment: str,
+                    target: Optional[dict] = None) -> str:
+    target = target or schema["targets"][0]
+    cols, keys = _target_columns(schema, target)
+    lines = []
+    for c in cols:
+        d = f"  `{c['name']}` {c['type']} {'NOT NULL' if c['notnull'] else 'NULL'}"
+        if c["default"]:
+            d += f" DEFAULT {c['default']}"
+        lines.append(d)
     return (
         f"CREATE TABLE `{doris_db}`.`{doris_tbl}` (\n" + ",\n".join(lines) + "\n) ENGINE=OLAP\n"
-        f"UNIQUE KEY(" + ", ".join(f"`{k}`" for k in key_cols) + ")\n"
+        f"UNIQUE KEY(" + ", ".join(f"`{k}`" for k in keys) + ")\n"
         f"COMMENT '{comment.replace(chr(39), '')}'\n"
-        f"DISTRIBUTED BY HASH(`{keys[0]['name']}`) BUCKETS 4\n"
+        f"DISTRIBUTED BY HASH(`{keys[0]}`) BUCKETS 4\n"
         f"PROPERTIES('replication_num'='1','stardata.disable_partition'='true')"
     )
 
 
+async def load_field_rules(session: AsyncSession, pipeline_id: int, t: PipelineTable) -> dict[str, str]:
+    rows = (await session.execute(
+        select(FieldMap).where(FieldMap.pipeline_id == pipeline_id,
+                               FieldMap.source_database == t.source_database,
+                               FieldMap.collection_name == t.collection_name))).scalars().all()
+    return {r.field_name: (r.lands_as or "column") for r in rows}
+
+
 async def load_table_schemas(conn: Connection, stype: str,
-                              tables: list[PipelineTable]) -> dict:
-    """Read every table's columns live from the source → {table.id: schema}."""
+                              tables: list[PipelineTable],
+                              session: Optional[AsyncSession] = None) -> dict:
+    """Read every table's columns live from the source and apply its stored field rules
+    → {table.id: effective schema}."""
     from app.source_check import get_source_check
     checker = get_source_check(conn)
     out = {}
@@ -1120,11 +1366,46 @@ async def load_table_schemas(conn: Connection, stype: str,
             raw = await checker.describe_table(t.source_database, t.collection_name)
             if not raw:
                 raise ValueError("no columns returned (table missing or no access)")
-            out[t.id] = build_table_schema(stype, raw)
+            rules = await load_field_rules(session, t.pipeline_id, t) if session is not None else {}
+            out[t.id] = effective_schema(build_table_schema(stype, raw), rules, t, stype)
         except Exception as e:
             raise RuntimeError(
                 f"cannot read source schema of {t.source_database}.{t.collection_name}: {e}") from e
     return out
+
+
+async def preview_table_plan(conn: Connection, stype: str, spec: dict) -> dict:
+    """What a table WOULD become in Doris for the chosen options — same code path as a real
+    job (`effective_schema` / `_target_columns`), nothing is created.  `spec` carries
+    source_database, collection_name, doris_db?, doris_table?, write_mode?, delete_mode?,
+    field_rules?."""
+    from app.source_check import get_source_check
+    t = PipelineTable(source_database=spec["source_database"], collection_name=spec["collection_name"],
+                      doris_db=spec.get("doris_db") or None, doris_table=spec.get("doris_table") or None,
+                      write_mode=spec.get("write_mode") or "current_state",
+                      delete_mode=spec.get("delete_mode") or "mark_deleted")
+    checker = get_source_check(conn)
+    live = await checker.describe_table(t.source_database, t.collection_name)
+    if not live:
+        raise ValueError("no columns returned (table missing or no access)")
+    sch = effective_schema(build_table_schema(stype, live), spec.get("field_rules") or {}, t, stype)
+    by_out = {o["name"]: o for o in sch["out"]}
+    cols = []
+    for c in sch["all_columns"]:
+        rule = sch["rules"].get(c["name"], "column")
+        o = by_out.get(c["name"])
+        cols.append({"name": c["name"], "source_type": c["flink"], "key": c["name"] in sch["pk"],
+                     "rule": rule,
+                     "doris_type": ("VARIANT (in _extra)" if rule == "extra" else
+                                    None if rule in ("exclude", "pending") else o["doris"] if o else None)})
+    targets = []
+    for tg in sch["targets"]:
+        tcols, keys = _target_columns(sch, tg)
+        targets.append({"role": tg["role"], "db": tg["db"], "table": tg["tbl"], "kind": tg["kind"],
+                        "deletes": tg.get("deletes"), "key": keys,
+                        "columns": [{"name": c["name"], "type": c["type"], "rule": c["rule"]} for c in tcols]})
+    return {"source_database": t.source_database, "collection_name": t.collection_name,
+            "key": sch["pk"], "skipped": sch["skipped"], "columns": cols, "targets": targets}
 
 
 def _doris_connect():
@@ -1139,24 +1420,19 @@ def _doris_names(pipeline: Pipeline, table: PipelineTable) -> tuple[str, str]:
             table.doris_table or table.collection_name.lower().replace("public.", "").replace(".", "_"))
 
 
+def _comment(pipeline: Pipeline, t: PipelineTable, target: dict) -> str:
+    return (f"CDC from {pipeline.source_type}.{t.source_database}.{t.collection_name}"
+            + (" (change history)" if target["role"] == "hist" else ""))
+
+
 async def ensure_doris_table(session: AsyncSession, pipeline: Pipeline,
                               conn: Connection, table: PipelineTable) -> str:
-    """Create the Doris table from the live source schema if it does not exist."""
+    """Create the Doris table(s) from the live source schema if they do not exist."""
     doris_db, doris_tbl = _doris_names(pipeline, table)
     full_name = f"{doris_db}.{doris_tbl}"
     try:
-        schema = (await load_table_schemas(conn, pipeline.source_type.lower(), [table]))[table.id]
-        ddl = build_doris_ddl(doris_db, doris_tbl, schema,
-                              f"CDC from {pipeline.source_type}.{table.source_database}.{table.collection_name}"
-                              ).replace("CREATE TABLE ", "CREATE TABLE IF NOT EXISTS ", 1)
-        db = _doris_connect()
-        try:
-            cur = db.cursor()
-            cur.execute(f"CREATE DATABASE IF NOT EXISTS `{doris_db}`")
-            cur.execute(ddl)
-            db.commit()
-        finally:
-            db.close()
+        schema = (await load_table_schemas(conn, pipeline.source_type.lower(), [table], session))[table.id]
+        await sync_doris_tables(session, pipeline, [table], {table.id: schema})
         log.info("Doris table ready: %s", full_name)
         await _write_log(session, pipeline.id, "apply", "INFO",
                          f"Doris table {full_name} ready", table_name=doris_tbl)
@@ -1169,71 +1445,131 @@ async def ensure_doris_table(session: AsyncSession, pipeline: Pipeline,
 
 async def recreate_doris_table(session: AsyncSession, pipeline: Pipeline,
                                 conn: Connection, table: PipelineTable) -> dict:
-    """Data Refresh: DROP the Doris table and CREATE it again from the source schema.
+    """Data Refresh: DROP the Doris table(s) and CREATE them again from the source schema.
 
     The source schema is read FIRST — if it cannot be read nothing is dropped.
     Raises on failure so the caller can report it.
     """
-    doris_db, doris_tbl = _doris_names(pipeline, table)
-    schema = (await load_table_schemas(conn, pipeline.source_type.lower(), [table]))[table.id]
-    ddl = build_doris_ddl(doris_db, doris_tbl, schema,
-                          f"CDC from {pipeline.source_type}.{table.source_database}.{table.collection_name}")
+    schema = (await load_table_schemas(conn, pipeline.source_type.lower(), [table], session))[table.id]
     db = _doris_connect()
     try:
         cur = db.cursor()
-        cur.execute(f"CREATE DATABASE IF NOT EXISTS `{doris_db}`")
-        cur.execute(f"DROP TABLE IF EXISTS `{doris_db}`.`{doris_tbl}` FORCE")
-        cur.execute(ddl)
+        for tg in schema["targets"]:
+            cur.execute(f"CREATE DATABASE IF NOT EXISTS `{tg['db']}`")
+            ddl = build_doris_ddl(tg["db"], tg["tbl"], schema, _comment(pipeline, table, tg), tg)
+            if tg["role"] == "hist":   # the change history is never dropped by a refresh
+                cur.execute(ddl.replace("CREATE TABLE ", "CREATE TABLE IF NOT EXISTS ", 1))
+                continue
+            cur.execute(f"DROP TABLE IF EXISTS `{tg['db']}`.`{tg['tbl']}` FORCE")
+            cur.execute(ddl)
         db.commit()
     finally:
         db.close()
+    await _save_layout(session, table, schema)
+    main = schema["targets"][0]
     await _write_log(session, pipeline.id, "apply", "INFO",
-                     f"Doris table {doris_db}.{doris_tbl} dropped and recreated from source "
-                     f"({len(schema['columns'])} columns, key={schema['pk']})", table_name=doris_tbl)
-    return {"table": f"{doris_db}.{doris_tbl}", "dropped": True, "recreated": True,
-            "columns": [c["name"] for c in schema["columns"]], "key": schema["pk"],
+                     f"Doris table {main['db']}.{main['tbl']} dropped and recreated from source "
+                     f"({len(schema['out'])} columns, key={schema['pk']})", table_name=main["tbl"])
+    return {"table": f"{main['db']}.{main['tbl']}", "dropped": True, "recreated": True,
+            "columns": [o["name"] for o in schema["out"]], "key": schema["pk"],
             "skipped": schema["skipped"]}
 
 
+async def _save_layout(session: AsyncSession, t: PipelineTable, schema: dict) -> None:
+    t.applied_layout = json.dumps({tg["role"]: target_layout(schema, tg) for tg in schema["targets"]})
+    await session.commit()
+
+
+def _doris_cols(cur, db: str, tbl: str) -> dict[str, str]:
+    cur.execute("SELECT COLUMN_NAME, COLUMN_TYPE FROM information_schema.columns "
+                "WHERE TABLE_SCHEMA=%s AND TABLE_NAME=%s", (db, tbl))
+    return {r[0].lower(): r[1] for r in cur.fetchall()}
+
+
+def _wait_columns(cur, db: str, tbl: str, want: set[str], timeout_s: int = 90) -> None:
+    import time
+    end = time.time() + timeout_s
+    while time.time() < end:
+        if want <= set(_doris_cols(cur, db, tbl)):
+            return
+        time.sleep(1)
+    raise RuntimeError(f"Doris schema change on {db}.{tbl} did not finish in {timeout_s}s")
+
+
 async def sync_doris_tables(session: AsyncSession, pipeline: Pipeline,
-                             tables: list[PipelineTable], schemas: dict) -> set[int]:
-    """Make sure every Doris target matches the live source schema before a job starts.
+                             tables: list[PipelineTable], schemas: dict) -> set[tuple[int, str]]:
+    """Make every Doris target match the live source schema + field rules before a job starts.
 
-    Missing table → create.  Column set differs (legacy layout, or the source schema
-    changed) → DROP + recreate.  A job that starts WITHOUT a savepoint re-snapshots
-    (scan.startup.mode=initial) and the UNIQUE KEY makes that load idempotent.
+      missing table                         → create
+      new columns                           → ALTER ADD COLUMN  (no reload)
+      columns that are no longer replicated → ALTER DROP COLUMN (excluded data is removed)
+      type / rule of a column changed, table kind or key changed → DROP + recreate, because
+        rows already in Doris would carry the old (e.g. un-masked) values
 
-    Returns the ids of tables whose Doris target was created/recreated (i.e. is empty):
+    Returns {(table.id, role)} of targets that were created/recreated (i.e. are empty):
     those MUST be started with an initial snapshot, never restored from a savepoint.
     """
-    reset: set[int] = set()
+    reset: set[tuple[int, str]] = set()
     db = _doris_connect()
     try:
         cur = db.cursor()
         for t in tables:
             sc = schemas[t.id]
-            doris_db, doris_tbl = _doris_names(pipeline, t)
-            want = {c["name"] for c in sc["columns"]} | {sc["created_at"] or _CREATED_AT}
-            ddl = build_doris_ddl(doris_db, doris_tbl, sc,
-                                  f"CDC from {pipeline.source_type}.{t.source_database}.{t.collection_name}")
-            cur.execute(f"CREATE DATABASE IF NOT EXISTS `{doris_db}`")
-            cur.execute("SELECT COLUMN_NAME FROM information_schema.columns "
-                        "WHERE TABLE_SCHEMA=%s AND TABLE_NAME=%s", (doris_db, doris_tbl))
-            have = {r[0] for r in cur.fetchall()}
-            if not have:
-                cur.execute(ddl)
-                msg = "created from source schema"
-            elif have != want:
-                cur.execute(f"DROP TABLE `{doris_db}`.`{doris_tbl}` FORCE")
-                cur.execute(ddl)
-                msg = (f"recreated: columns differed from source "
-                       f"(missing={sorted(want - have)}, extra={sorted(have - want)})")
-            else:
-                continue
-            reset.add(t.id)
-            await _write_log(session, pipeline.id, "apply", "INFO",
-                             f"Doris table {doris_db}.{doris_tbl} {msg}", table_name=doris_tbl)
+            try:
+                prev_all = json.loads(t.applied_layout) if t.applied_layout else {}
+            except Exception:
+                prev_all = {}
+            for tg in sc["targets"]:
+                ddl = build_doris_ddl(tg["db"], tg["tbl"], sc, _comment(pipeline, t, tg), tg)
+                want = target_layout(sc, tg)
+                cur.execute(f"CREATE DATABASE IF NOT EXISTS `{tg['db']}`")
+                have = _doris_cols(cur, tg["db"], tg["tbl"])
+                prev = prev_all.get(tg["role"])
+                recreate = None
+                add, drop = [], []
+                if not have:
+                    recreate = "created from source schema"
+                else:
+                    if prev is None:   # legacy table: only the column names are known
+                        if ("_cdc_event_id" in have) != ("_cdc_event_id" in want):
+                            recreate = "table kind changed (current state ↔ change log)"
+                        prev = {c: want.get(c, "?") for c in have}
+                        prev["__kind"] = want["__kind"]
+                    if recreate is None and prev.get("__kind") != want["__kind"]:
+                        recreate = "table kind / key changed"
+                    if recreate is None:
+                        for c, sig in want.items():
+                            if c == "__kind":
+                                continue
+                            if c not in have:
+                                add.append(c)
+                            elif c in prev and prev[c] != sig:
+                                recreate = f"column {c} changed ({prev[c]} → {sig})"
+                                break
+                        drop = [c for c in have if c not in want and c != "__kind"]
+                if recreate:
+                    cur.execute(f"DROP TABLE IF EXISTS `{tg['db']}`.`{tg['tbl']}` FORCE")
+                    cur.execute(ddl)
+                    reset.add((t.id, tg["role"]))
+                    msg = recreate
+                elif add or drop:
+                    cols, _ = _target_columns(sc, tg)
+                    spec = {c["name"].lower(): c for c in cols}
+                    for c in add:
+                        d = spec[c]
+                        cur.execute(f"ALTER TABLE `{tg['db']}`.`{tg['tbl']}` ADD COLUMN `{d['name']}` {d['type']} "
+                                    f"NULL" + (f" DEFAULT {d['default']}" if d["default"] else ""))
+                        _wait_columns(cur, tg["db"], tg["tbl"], {c})
+                    for c in drop:
+                        cur.execute(f"ALTER TABLE `{tg['db']}`.`{tg['tbl']}` DROP COLUMN `{c}`")
+                    msg = f"altered in place (added={add}, dropped={drop})"
+                else:
+                    continue
+                await _write_log(session, pipeline.id, "apply", "INFO",
+                                 f"Doris table {tg['db']}.{tg['tbl']} {msg}", table_name=tg["tbl"])
+            t.applied_layout = json.dumps({tg["role"]: target_layout(sc, tg) for tg in sc["targets"]})
         db.commit()
+        await session.commit()
     finally:
         db.close()
     return reset
@@ -1276,6 +1612,154 @@ async def start_capture_process(session: AsyncSession, pipeline: Pipeline,
     return res["job_id"]
 
 
+NEW_FIELD_POLICIES = ("extra", "add_column", "ask")
+WRITE_MODES = ("current_state", "current_state_history", "append_every_change")
+DELETE_MODES = ("mark_deleted", "ignore_deletes")
+
+
+async def persist_table_config(session: AsyncSession, pipeline: Pipeline, conn: Connection,
+                               t: PipelineTable, *, write_mode: Optional[str] = None,
+                               delete_mode: Optional[str] = None,
+                               new_field_policy: Optional[str] = None,
+                               hold_sensitive: Optional[bool] = None,
+                               field_rules: Optional[dict] = None) -> dict:
+    """Validate and store a table's write mode, delete handling, new-field policy and
+    per-column rules (everything the wizard / table page lets the user choose).
+
+    Every live source column gets a field_map row — that set is the table's baseline, which
+    `apply_new_field_policy` later compares the source against.  Raises ValueError on a bad
+    value (nothing is stored then).  Does not touch Flink or Doris.
+    """
+    if write_mode is not None and write_mode not in WRITE_MODES:
+        raise ValueError(f"write_mode must be one of {', '.join(WRITE_MODES)}")
+    if delete_mode is not None and delete_mode not in DELETE_MODES:
+        raise ValueError(f"delete_mode must be one of {', '.join(DELETE_MODES)}")
+    if new_field_policy is not None and new_field_policy not in NEW_FIELD_POLICIES:
+        raise ValueError(f"new_field_policy must be one of {', '.join(NEW_FIELD_POLICIES)}")
+    rules = {str(k).lower(): v for k, v in (field_rules or {}).items()}
+    bad = {k: v for k, v in rules.items() if v not in LANDS_AS or v == "pending"}
+    if bad:
+        raise ValueError(f"unknown field rule(s) {bad}; allowed: "
+                         f"{', '.join(x for x in LANDS_AS if x != 'pending')}")
+
+    from app.source_check import get_source_check
+    live = await get_source_check(conn).describe_table(t.source_database, t.collection_name)
+    if not live:
+        raise ValueError(f"cannot read columns of {t.source_database}.{t.collection_name}")
+    names = {c["name"].lower(): c for c in live}
+    unknown = [k for k in rules if k not in names]
+    if unknown:
+        raise ValueError(f"field_rules names columns that do not exist in the source: {unknown}")
+    keys = {c["name"].lower() for c in live if c.get("key")}
+    bad_key = [k for k in rules if k in keys and rules[k] != "column"]
+    if bad_key:
+        raise ValueError(f"key column(s) {bad_key} must stay as plain columns")
+
+    if write_mode is not None:
+        t.write_mode = write_mode
+    if delete_mode is not None:
+        t.delete_mode = delete_mode
+    if new_field_policy is not None:
+        t.new_field_policy = new_field_policy
+    if hold_sensitive is not None:
+        t.hold_sensitive = bool(hold_sensitive)
+    rows = {r.field_name.lower(): r for r in (await session.execute(
+        select(FieldMap).where(FieldMap.pipeline_id == pipeline.id,
+                               FieldMap.source_database == t.source_database,
+                               FieldMap.collection_name == t.collection_name))).scalars().all()}
+    for low, c in names.items():
+        if low in rows:
+            if low in rules:
+                rows[low].lands_as = rules[low]
+        else:
+            session.add(FieldMap(pipeline_id=pipeline.id, source_database=t.source_database,
+                                 collection_name=t.collection_name, field_name=c["name"],
+                                 lands_as=rules.get(low, "column")))
+    await session.flush()
+    return {"write_mode": t.write_mode, "delete_mode": t.delete_mode,
+            "new_field_policy": t.new_field_policy, "hold_sensitive": t.hold_sensitive}
+
+
+async def reconfigure_table(session: AsyncSession, pipeline: Pipeline, conn: Connection,
+                            t: PipelineTable, start_mode: Optional[str] = None) -> dict:
+    """Make a changed configuration take effect on a table that is running.
+
+    The table's jobs are stopped with a savepoint and started again; `start_table_jobs`
+    syncs the Doris table(s) first (ALTER in place where possible, DROP+recreate + initial
+    snapshot when old rows would carry the old rule) and decides restore vs. snapshot.
+    A table without live jobs is left alone — it picks the change up on its next start.
+    """
+    live = await all_table_jobs(pipeline, [t])
+    if not live:
+        return {"restarted": False, "note": "table is not running; the change applies on its next start"}
+    stopped = await stop_table_jobs(session, pipeline, [t])
+    res = await start_table_jobs(session, pipeline, conn, [t], start_mode=start_mode)
+    return {"restarted": True, "stopped": [{k: v for k, v in x.items() if k != "_t"} for x in stopped],
+            "start": res["tables"].get(t.collection_name, {})}
+
+
+async def apply_new_field_policy(session: AsyncSession, pipeline: Pipeline, conn: Connection,
+                                 tables: list[PipelineTable]) -> dict[str, list[dict]]:
+    """Find source columns that have no field rule yet and decide what to do with each.
+
+    A table's rules (field_map) are its baseline: a table that has none (created before
+    rules existed) gets a baseline of `column` for every live column.  Any live column
+    without a rule afterwards is NEW and follows the table's `new_field_policy`:
+      extra       → lands in the `_extra` VARIANT column (rule `extra`)
+      add_column  → its own Doris column (rule `column`)
+      ask         → held (`pending`, not replicated) and an alert is opened for a decision
+    A sensitive-looking name is held too when `hold_sensitive` is on, whatever the policy.
+    Returns {collection_name: [{field, lands_as}]} for the new fields found.
+    """
+    from app.source_check import get_source_check
+    checker = get_source_check(conn)
+    found: dict[str, list[dict]] = {}
+    for t in tables:
+        try:
+            live = [c["name"] for c in (await checker.describe_table(t.source_database, t.collection_name) or [])]
+        except Exception as e:
+            await _write_log(session, pipeline.id, "capture", "WARN",
+                             f"[NEW FIELDS] cannot read {t.source_database}.{t.collection_name}: {e}")
+            continue
+        have = {r.field_name.lower() for r in (await session.execute(
+            select(FieldMap).where(FieldMap.pipeline_id == pipeline.id,
+                                   FieldMap.source_database == t.source_database,
+                                   FieldMap.collection_name == t.collection_name))).scalars().all()}
+        baseline = not have
+        policy = t.new_field_policy if t.new_field_policy in NEW_FIELD_POLICIES else "extra"
+        for name in live:
+            if name.lower() in have:
+                continue
+            if baseline:
+                land = "column"
+            elif t.hold_sensitive is not False and is_sensitive_name(name):
+                land = "pending"
+            else:
+                land = {"extra": "extra", "add_column": "column", "ask": "pending"}[policy]
+            session.add(FieldMap(pipeline_id=pipeline.id, source_database=t.source_database,
+                                 collection_name=t.collection_name, field_name=name, lands_as=land))
+            if not baseline:
+                found.setdefault(t.collection_name, []).append({"field": name, "lands_as": land})
+            if land == "pending":
+                key = f"{pipeline.id}:{t.source_database}.{t.collection_name}:{name}"
+                open_ = (await session.execute(select(Alert).where(
+                    Alert.pipeline_id == pipeline.id, Alert.object_key == key,
+                    Alert.status == "open"))).scalars().first()
+                if not open_:
+                    session.add(Alert(
+                        pipeline_id=pipeline.id, kind="new_field", object_key=key,
+                        title=f"New field {name} in {t.collection_name}",
+                        body=(f"Column {name} appeared in {t.source_database}.{t.collection_name}. It is "
+                              f"held (not replicated) until you choose: add as column, keep in _extra, "
+                              f"mask or exclude.")))
+        if not baseline and found.get(t.collection_name):
+            await _write_log(session, pipeline.id, "capture", "INFO",
+                f"[NEW FIELDS] {t.collection_name}: policy={policy} → "
+                + ", ".join(f"{f['field']}={f['lands_as']}" for f in found[t.collection_name]))
+    await session.commit()
+    return found
+
+
 async def start_table_jobs(session: AsyncSession, pipeline: Pipeline,
                            conn: Connection, tables: list[PipelineTable],
                            start_mode: Optional[str] = None) -> dict:
@@ -1301,15 +1785,23 @@ async def start_table_jobs(session: AsyncSession, pipeline: Pipeline,
     s     = await _get_settings(session, pipeline.id)
     stype = pipeline.source_type.lower()
 
-    # Only start tables that do not already have a live job (idempotent, never duplicates).
+    # Only start jobs that are not already live (idempotent, never duplicates).  A table in
+    # "current state + history" mode has a second (history) job; a missing one is started.
     all_tables = list(tables)
     running    = await table_jobs(pipeline, all_tables)
+    running_h  = await table_jobs(pipeline, all_tables, role="hist")
     report: dict[str, dict] = {
         t.collection_name: {"job_id": running[t.id]["jid"], "mode": "already_running",
                             "savepoint": None, "reason": "table already has a live Flink job"}
         for t in all_tables if t.id in running
     }
-    tables = [t for t in all_tables if t.id not in running]
+
+    def _has_hist(t: PipelineTable) -> bool:
+        return any(x["role"] == "hist" for x in table_targets(stype, t))
+
+    todo = [(t, "main") for t in all_tables if t.id not in running] + \
+           [(t, "hist") for t in all_tables if _has_hist(t) and t.id not in running_h]
+    tables = [t for t in all_tables if any(x is t for x, _ in todo)]
     if not tables:
         await _write_log(session, pipeline.id, "capture", "INFO",
             "[START] All requested tables already have a running Flink job — nothing to start.")
@@ -1414,7 +1906,8 @@ async def start_table_jobs(session: AsyncSession, pipeline: Pipeline,
         f"enable_delete=true, format=json")
 
     # ── Build SQL (columns are read live from the source tables) ─────────────
-    schemas = await load_table_schemas(conn, stype, tables)
+    await apply_new_field_policy(session, pipeline, conn, tables)
+    schemas = await load_table_schemas(conn, stype, tables, session)
     for t in tables:
         sk = schemas[t.id]["skipped"]
         await _write_log(session, pipeline.id, "capture", "INFO",
@@ -1424,30 +1917,31 @@ async def start_table_jobs(session: AsyncSession, pipeline: Pipeline,
     reset_ids = await sync_doris_tables(session, pipeline, tables, schemas)
 
     # ── Decide per table: RESTORE from savepoint, or INITIAL snapshot (and say why) ──
-    plan: dict[int, tuple[Optional[str], str]] = {}     # table.id -> (restore_path, reason)
-    for t in tables:
+    plan: dict[tuple[int, str], tuple[Optional[str], str]] = {}   # (table.id, role) -> (restore_path, reason)
+    for t, role in todo:
         if (start_mode or "").lower() == "initial":
-            plan[t.id] = (None, "initial snapshot requested explicitly")
-            session.add(Savepoint(pipeline_id=pipeline.id, sp_type="none", path=_sp_marker(pipeline, t)))
-        elif t.id in reset_ids:
-            plan[t.id] = (None, "Doris target table was created/recreated (empty) — must be re-loaded")
-            session.add(Savepoint(pipeline_id=pipeline.id, sp_type="none", path=_sp_marker(pipeline, t)))
+            plan[t.id, role] = (None, "initial snapshot requested explicitly")
+            session.add(Savepoint(pipeline_id=pipeline.id, sp_type="none", path=_sp_marker(pipeline, t, role)))
+        elif (t.id, role) in reset_ids:
+            plan[t.id, role] = (None, "Doris target table was created/recreated (empty) — must be re-loaded")
+            session.add(Savepoint(pipeline_id=pipeline.id, sp_type="none", path=_sp_marker(pipeline, t, role)))
         else:
-            sp = await latest_table_savepoint(session, pipeline, t)
-            plan[t.id] = (sp, "resumed from savepoint") if sp else \
-                         (None, "no savepoint recorded for this table (first start, or it was not stopped gracefully)")
+            sp = await latest_table_savepoint(session, pipeline, t, role)
+            plan[t.id, role] = (sp, "resumed from savepoint") if sp else \
+                (None, "no savepoint recorded for this table (first start, or it was not stopped gracefully)")
     await session.commit()
 
-    n_init = sum(1 for t in tables if not plan[t.id][0])
-    for t in tables:
-        sp, reason = plan[t.id]
+    n_init = sum(1 for t, role in todo if not plan[t.id, role][0])
+    for t, role in todo:
+        sp, reason = plan[t.id, role]
+        lbl = f"{t.source_database}.{t.collection_name}" + (" [history]" if role == "hist" else "")
         if sp:
             await _write_log(session, pipeline.id, "capture", "INFO",
-                f"[JOB START] {t.source_database}.{t.collection_name}: RESUME from savepoint {sp} — "
+                f"[JOB START] {lbl}: RESUME from savepoint {sp} — "
                 f"NO initial snapshot; changes made while stopped are replayed from the saved source position.")
         else:
             await _write_log(session, pipeline.id, "capture", "INFO",
-                f"[JOB START] {t.source_database}.{t.collection_name}: INITIAL SNAPSHOT — {reason}.")
+                f"[JOB START] {lbl}: INITIAL SNAPSHOT — {reason}.")
 
     # ── Capture current source position (SCN/LSN/oplog) — only meaningful for snapshots ──
     if n_init:
@@ -1469,19 +1963,24 @@ async def start_table_jobs(session: AsyncSession, pipeline: Pipeline,
     builder = {"oracle": build_oracle_capture_sql,
                "postgresql": build_postgres_capture_sql}.get(stype, build_mongodb_capture_sql)
     first_job: Optional[str] = None
-    for t in tables:
-        sp, reason = plan[t.id]
-        sql = builder(pipeline, conn, [t], s, schemas, job_suffix=_slug(t), restore_path=sp)
+    for t, role in todo:
+        sp, reason = plan[t.id, role]
+        sql = builder(pipeline, conn, [t], s, schemas, job_suffix=_role_slug(t, role),
+                      restore_path=sp, role=role)
+        lbl = t.collection_name + (" (history)" if role == "hist" else "")
         await _write_log(session, pipeline.id, "capture", "INFO",
-            f"[JOB START] Submitting {t.collection_name} to SQL Gateway: {len(sql)} chars, "
+            f"[JOB START] Submitting {lbl} to SQL Gateway: {len(sql)} chars, "
             f"gateway={FLINK_GW}, mode={'RESTORE' if sp else 'INITIAL'}")
         await session.commit()
-        job_id = await _submit_sql_via_gateway(sql, f"capture-{stype}-{pipeline.id}-{_slug(t)}")
+        job_id = await _submit_sql_via_gateway(sql, f"capture-{stype}-{pipeline.id}-{_role_slug(t, role)}")
         first_job = first_job or job_id
-        report[t.collection_name] = {"job_id": job_id, "mode": "restore" if sp else "initial",
-                                     "savepoint": sp, "reason": reason}
+        info = {"job_id": job_id, "mode": "restore" if sp else "initial", "savepoint": sp, "reason": reason}
+        if role == "hist":
+            report.setdefault(t.collection_name, {})["history"] = info
+        else:
+            report[t.collection_name] = {**report.get(t.collection_name, {}), **info}
         await _write_log(session, pipeline.id, "capture", "INFO",
-            f"[JOB START] Flink job submitted successfully: table={t.collection_name} job_id={job_id} | "
+            f"[JOB START] Flink job submitted successfully: table={lbl} job_id={job_id} | "
             f"status=RUNNING | mode=direct_CDC_to_Doris | start={'RESTORE (no snapshot)' if sp else 'INITIAL SNAPSHOT'} | "
             f"source={stype}, parallelism={effective_par}")
     return {"job_id": first_job, "tables": report}

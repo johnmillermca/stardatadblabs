@@ -52,6 +52,7 @@ from app.process_engine import (
     recreate_doris_table, load_table_schemas,
     _flink_get, _flink_post, _cancel_flink_job,
     table_jobs, stop_table_jobs, start_table_jobs, _job_prefix,
+    all_table_jobs, persist_table_config,
 )
 
 log = logging.getLogger(__name__)
@@ -120,6 +121,12 @@ class AddTableIn(BaseModel):
     resume_only:          bool = False
     # Skip prerequisite checks (e.g. for testing / re-add after verified)
     skip_checks:          bool = False
+    # How the table is written and which per-column rules apply (all optional; stored in the DB)
+    write_mode:       Optional[str]  = None   # current_state | current_state_history | append_every_change
+    delete_mode:      Optional[str]  = None   # mark_deleted | ignore_deletes
+    new_field_policy: Optional[str]  = None   # extra | add_column | ask
+    hold_sensitive:   Optional[bool] = None   # hold sensitive-looking new fields for a decision
+    field_rules:      Optional[dict[str, str]] = None   # {column: column|json_column|mask_hash|mask_last4|exclude|extra}
 
 class RemoveTableIn(BaseModel):
     collection_name: str
@@ -819,6 +826,7 @@ async def add_table(
         if body.timestamp_column is not None: existing.timestamp_column  = resolved_ts
         if body.snapshot_parallelism: existing.snapshot_parallelism  = body.snapshot_parallelism
         tbl = existing
+        await _persist_cfg(session, p, conn, tbl, body)
     else:
         # resume_only=True — table was deleted; refuse to recreate it
         if body.resume_only:
@@ -838,6 +846,8 @@ async def add_table(
             doris_table=body.doris_table or body.collection_name.lower().replace("public.", "").replace(".", "_"),
             write_mode="current_state",
             delete_mode="mark_deleted",
+            new_field_policy="extra",
+            hold_sensitive=True,
             paused=False,
             status="configured",   # promoted to 'running' only on Start (resume_only) below
             pk_column=pk_col,
@@ -846,6 +856,8 @@ async def add_table(
             timestamp_column=resolved_ts,
         )
         session.add(tbl)
+        await session.flush()
+        await _persist_cfg(session, p, conn, tbl, body)
         # Ensure Doris target table exists for brand-new additions
         try:
             await ensure_doris_table(session, p, conn, tbl)
@@ -926,6 +938,21 @@ async def add_table(
             f"Table {action} — capture start failed. Use POST /process/{source_id}/capture/start to retry.{restart_note}"
         ),
     }
+
+
+async def _persist_cfg(session: AsyncSession, p: Pipeline, conn: Connection,
+                       tbl: PipelineTable, body: "AddTableIn") -> None:
+    """Store the write mode / delete mode / new-field policy / field rules sent with a table."""
+    if all(v is None for v in (body.write_mode, body.delete_mode, body.new_field_policy,
+                               body.hold_sensitive, body.field_rules)):
+        return   # nothing sent: keep what is stored (a table's baseline rules are created at first start)
+    try:
+        await persist_table_config(
+            session, p, conn, tbl, write_mode=body.write_mode, delete_mode=body.delete_mode,
+            new_field_policy=body.new_field_policy, hold_sensitive=body.hold_sensitive,
+            field_rules=body.field_rules)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
 
 
 @router.post("/{source_id}/tables/remove")
@@ -1358,7 +1385,7 @@ async def data_refresh(
     doris_db_name  = tbl.doris_db  or _doris_db(p.source_type, tbl.source_database)
     doris_tbl_name = tbl.doris_table or tbl.collection_name.lower().replace("public.", "").replace(".", "_")
     # Cancel ONLY this table's job — the other tables keep replicating.
-    for _j in (await table_jobs(p, [tbl])).values():
+    for _j in await all_table_jobs(p, [tbl]):          # main job + history job (if any)
         await _cancel_flink_job(_j["jid"])
     try:
         recreate_result = await recreate_doris_table(session, p, conn, tbl)
@@ -1708,7 +1735,7 @@ async def data_refresh_bulk(
             PipelineTable.collection_name.in_(body.tables),
             PipelineTable.source_database == body.source_database,
         ))).scalars().all()
-    for _j in (await table_jobs(p, list(_sel))).values():     # only the refreshed tables
+    for _j in await all_table_jobs(p, list(_sel)):     # only the refreshed tables (main + history jobs)
         await _cancel_flink_job(_j["jid"])
     table_results = []
     for tbl_name in body.tables:
