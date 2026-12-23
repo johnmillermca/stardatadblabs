@@ -227,7 +227,19 @@ async def _submit_sql_via_gateway(sql_script: str, job_label: str) -> str:
         return ""
 
     raw_parts = [_strip_leading_comments(st) for st in sql_script.split(";")]
-    stmts = [st for st in raw_parts if st]
+    # An EXECUTE STATEMENT SET BEGIN … END block holds several ';'-terminated INSERTs but must be
+    # sent to the Gateway as ONE statement (one job); re-join the fragments up to its END.
+    stmts: list[str] = []
+    in_set = False
+    for st in raw_parts:
+        if not st:
+            continue
+        if in_set:
+            stmts[-1] += ";\n" + st
+            in_set = st.upper() != "END"
+        else:
+            stmts.append(st)
+            in_set = st.upper().startswith("EXECUTE STATEMENT SET")
 
     for stmt in stmts:
         op_resp = await _gw_post(
@@ -251,7 +263,7 @@ async def _submit_sql_via_gateway(sql_script: str, job_label: str) -> str:
         #      → raise immediately.  If it is a gateway-internal fetchResults failure (which
         #      happens on streaming jobs that started successfully) → fall through to
         #      the /jobs/overview fallback below.
-        if stmt.upper().lstrip().startswith("INSERT"):
+        if stmt.upper().lstrip().startswith(("INSERT", "EXECUTE STATEMENT SET")):
             try:
                 snap = await _flink_get("/jobs/overview")
                 jobs_snapshot_before = [j["jid"] for j in snap.get("jobs", [])]
