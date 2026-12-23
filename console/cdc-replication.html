@@ -428,7 +428,7 @@ table.t tbody tr:hover td{background:#fafbfc;cursor:pointer}
       <button class="btn sm p" onclick="openAddTableModal()">+ Add table</button>
     </div>
     <div class="pr" style="padding:10px 16px;border-bottom:1px solid var(--line2)" id="coll-pills"></div>
-    <div style="overflow-x:auto"><table class="t"><thead><tr><th style="width:28px"><input type="checkbox" id="coll-select-all" onclick="toggleAllCollCheckboxes(this)" title="Select all" style="cursor:pointer"></th><th>Collection / table</th><th>Lands in Doris</th><th>State</th><th>Lag</th><th>Changes / s</th><th>Deletes</th><th>History</th><th style="min-width:160px"></th></tr></thead><tbody id="coll-tbody"></tbody></table></div>
+    <div style="overflow-x:auto"><table class="t"><thead><tr><th style="width:28px"><input type="checkbox" id="coll-select-all" onclick="toggleAllCollCheckboxes(this)" title="Select all" style="cursor:pointer"></th><th>Collection / table</th><th>Lands in Doris</th><th>State</th><th>Lag</th><th>Changes / s</th><th>Deletes</th><th>Write mode</th><th style="min-width:160px"></th></tr></thead><tbody id="coll-tbody"></tbody></table></div>
   </div>
   </div>
 
@@ -528,34 +528,17 @@ table.t tbody tr:hover td{background:#fafbfc;cursor:pointer}
   </div>
   <!-- Collection settings row -->
   <div class="card" style="margin-bottom:16px;padding:14px 16px">
-    <div style="display:flex;gap:24px;flex-wrap:wrap;align-items:center">
-      <div>
-        <span class="sub" style="font-size:11px;display:block">Write mode</span>
-        <select class="sel" id="coll-write-mode" style="width:180px;margin-top:3px" onchange="saveCollSetting('write_mode',this.value)">
-          <option value="current_state">Current state</option>
-          <option value="current_state_history">Current state + history</option>
-          <option value="append">Append every change</option>
-        </select>
-      </div>
-      <div>
-        <span class="sub" style="font-size:11px;display:block">Deletes</span>
-        <select class="sel" id="coll-delete-mode" style="width:170px;margin-top:3px" onchange="saveCollSetting('delete_mode',this.value)">
-          <option value="mark_deleted">Mark deleted</option>
-          <option value="delete">Delete in Doris</option>
-          <option value="ignore">Ignore deletes</option>
-        </select>
-      </div>
-      <div>
-        <span class="sub" style="font-size:11px;display:block">History tracking</span>
-        <select class="sel" id="coll-history" style="width:100px;margin-top:3px" onchange="saveCollSetting('history_on',this.value==='true')">
-          <option value="false">Off</option>
-          <option value="true">On</option>
-        </select>
-      </div>
-      <div>
-        <span class="sub" style="font-size:11px;display:block">Doris target table</span>
-        <input class="inp" id="coll-doris-table" style="width:220px;margin-top:3px" placeholder="e.g. ods_oracle_cache_testing.customers" onblur="saveCollDorisTarget()">
-      </div>
+    <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:6px">
+      <b>How this table is written</b>
+      <span class="sub" style="flex:1">Stored in the CDC database and applied whenever the table starts. Field rules are changed in the Fields list below and saved with the same button.</span>
+      <span id="tp-save-status" style="font-size:12.5px"></span>
+      <button class="btn p" id="tp-save-btn" onclick="saveCollConfig()" disabled>Save &amp; apply</button>
+    </div>
+    <div id="tp-legacy-note" style="font-size:12.5px;color:var(--warn)"></div>
+    <div id="tp-dest-cards" style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin-top:8px"></div>
+    <div style="margin-top:12px">
+      <span class="sub" style="font-size:11px;display:block">Doris target table</span>
+      <input class="inp" id="coll-doris-table" style="width:320px;margin-top:3px" placeholder="e.g. ods_oracle_cache_testing.customers" onblur="saveCollDorisTarget()">
     </div>
   </div>
 
@@ -588,11 +571,11 @@ table.t tbody tr:hover td{background:#fafbfc;cursor:pointer}
   </div>
 
   <div style="display:grid;grid-template-columns:1.05fr 1fr;gap:18px">
-    <div class="card"><div style="padding:12px 16px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between"><div><b>Fields</b> <span class="sub" id="fields-sub"></span></div><div style="display:flex;gap:6px"><button class="btn sm" onclick="refreshTableMeta()">↻ Refresh metadata</button></div></div><div style="overflow-x:auto"><table class="t"><thead><tr><th>Field / column</th><th>Type · in %</th><th>Landing in Doris</th><th>Action</th></tr></thead><tbody id="fields-tbody"></tbody></table></div></div>
+    <div class="card"><div style="padding:12px 16px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between"><div><b>Fields</b> <span class="sub" id="fields-sub"></span></div><div style="display:flex;gap:6px"><button class="btn sm" onclick="checkNewFields()" title="Compare the source columns with the stored rules; new ones follow this table's new-field choice">Check for new fields</button><button class="btn sm" onclick="refreshTableMeta()" title="Read the columns and samples from the source again">↻ Re-read source</button></div></div><div style="overflow-x:auto"><table class="t"><thead><tr><th>Field / column</th><th>Type · in %</th><th>Sample</th><th>Lands in Doris as</th></tr></thead><tbody id="fields-tbody"></tbody></table></div></div>
     <div style="display:grid;gap:18px">
       <div class="card" style="padding:14px 16px">
-        <div style="display:flex;justify-content:space-between"><b>Delete tracking</b><span class="chip a" id="del-chip">Mark deleted</span></div>
-        <p class="sub" style="margin:6px 0 10px">Deleted rows stay in Doris with <code>_cdc_deleted = true</code> and the delete time.</p>
+        <div style="display:flex;justify-content:space-between"><b>Delete handling</b><span class="chip a" id="del-chip">Mark deleted</span></div>
+        <p class="sub" style="margin:6px 0 10px">“Mark deleted”: deleted rows stay in Doris with <code>_cdc_deleted = 1</code> and the delete time. “Ignore deletes”: delete events are dropped.</p>
         <div class="kpi-g" style="grid-template-columns:repeat(3,1fr)">
           <div class="kc"><small>Marked deleted</small><b style="font-size:20px" id="del-count">—</b></div>
           <div class="kc"><small>Deleted today</small><b style="font-size:20px" id="del-today">—</b></div>
@@ -600,13 +583,9 @@ table.t tbody tr:hover td{background:#fafbfc;cursor:pointer}
         </div>
       </div>
       <div class="card" style="padding:14px 16px">
-        <div style="display:flex;justify-content:space-between"><b>History tracking</b><span class="chip a" id="hist-chip">Off</span></div>
-        <p class="sub" style="margin:6px 0 10px">Every version with valid from / to. Query <code id="hist-tbl">—</code>.</p>
-        <div class="kpi-g" style="grid-template-columns:repeat(3,1fr)">
-          <div class="kc"><small>Versions kept</small><b style="font-size:20px" id="hist-vers">—</b></div>
-          <div class="kc"><small>Kept for</small><b style="font-size:20px">400 days</b></div>
-          <div class="kc"><small>Storage</small><b style="font-size:20px" id="hist-size">—</b></div>
-        </div>
+        <div style="display:flex;justify-content:space-between"><b>Doris tables</b><span class="chip a" id="wm-chip">—</span></div>
+        <p class="sub" style="margin:6px 0 10px">The Doris tables this source table feeds, from its write mode. With “Current state + history” the history table is written by a second Flink job.</p>
+        <div id="tp-targets"></div>
       </div>
     </div>
   </div>
@@ -772,8 +751,8 @@ table.t tbody tr:hover td{background:#fafbfc;cursor:pointer}
   <!-- ── Step 3: Destination & write mode ── -->
   <div id="s3" style="display:none">
     <h2 style="font-size:22px">Where do collections land, and how are changes written?</h2>
-    <p class="sub" style="margin:4px 0 18px">Defaults apply to every collection. Override per collection in the list below.</p>
-    <div style="display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:14px;margin-bottom:16px">
+    <p class="sub" style="margin:4px 0 18px">Applies to every selected table. Each table can be changed later on its own page.</p>
+    <div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin-bottom:16px">
 
       <!-- ── Doris target ── -->
       <div class="card" style="padding:14px 16px">
@@ -793,7 +772,6 @@ table.t tbody tr:hover td{background:#fafbfc;cursor:pointer}
           <select class="sel" id="s3-tbl-names">
             <option value="same">Same as collection</option>
             <option value="lower">Lowercase</option>
-            <option value="prefix">Add a prefix</option>
           </select>
         </div>
         <label class="ck" id="s3-auto-create-ck" style="margin-top:8px;display:flex;align-items:center;gap:7px;cursor:pointer" onclick="toggleCk(this)">
@@ -802,58 +780,8 @@ table.t tbody tr:hover td{background:#fafbfc;cursor:pointer}
         </label>
       </div>
 
-      <!-- ── Write mode ── -->
-      <div class="card" style="padding:14px 16px">
-        <b>Write mode</b> <span class="sub" id="s3-write-mode-sub">· current state</span>
-        <div class="og" style="margin-top:8px" id="write-mode-og">
-          <div class="opt on" onclick="optPick(this)"><i></i><div><b>Current state</b><span>One row per document, updated in place</span></div></div>
-          <div class="opt" onclick="optPick(this)"><i></i><div><b>Current state + history</b><span>Keeps every version in <code>_cdc_history</code></span></div></div>
-          <div class="opt" onclick="optPick(this)"><i></i><div><b>Append every change</b><span>Insert only; each event is a new row</span></div></div>
-        </div>
-      </div>
-
-      <!-- ── Deletes ── -->
-      <div class="card" style="padding:14px 16px">
-        <b>Deletes</b> <span class="sub" id="s3-delete-sub">· mark deleted</span>
-        <div class="og" style="margin-top:8px" id="delete-og">
-          <div class="opt" onclick="optPick(this)"><i></i><div><b>Delete in Doris</b><span>Row disappears</span></div></div>
-          <div class="opt on" onclick="optPick(this)"><i></i><div><b>Mark deleted</b><span><code>_cdc_deleted = true</code> and time</span></div></div>
-          <div class="opt" onclick="optPick(this)"><i></i><div><b>Ignore deletes</b><span>Row stays, nothing marked</span></div></div>
-        </div>
-      </div>
-
-      <!-- ── New fields ── -->
-      <div class="card" style="padding:14px 16px">
-        <b>New fields</b>
-        <div class="og" style="margin-top:8px" id="new-fields-og">
-          <div class="opt on" onclick="optPick(this)"><i></i><div><b>Keep in _extra</b><span>Promote to column later</span></div></div>
-          <div class="opt" onclick="optPick(this)"><i></i><div><b>Add as columns</b><span>When in ≥ 5% of new documents</span></div></div>
-          <div class="opt" onclick="optPick(this)"><i></i><div><b>Ask me</b><span>Every new field opens an alert</span></div></div>
-        </div>
-        <label class="ck" id="s3-hold-sensitive-ck" style="margin-top:10px;display:flex;align-items:center;gap:7px;cursor:pointer" onclick="toggleCk(this)">
-          <i style="width:15px;height:15px;border:1.5px solid var(--acc);border-radius:4px;display:grid;place-items:center;font-style:normal;font-size:10px;color:#fff;background:var(--acc);flex-shrink:0">✓</i>
-          Hold sensitive-looking new fields
-        </label>
-      </div>
-
-      <!-- ── History tracking ── -->
-      <div class="card" style="padding:14px 16px">
-        <b>History tracking</b>
-        <p class="sub" style="margin:4px 0 8px;font-size:12px">Keep a full change history for every row in a sidecar <code>_cdc_history</code> table. Useful for audits and time-travel queries.</p>
-        <label class="ck" id="s3-history-ck" style="display:flex;align-items:center;gap:7px;cursor:pointer;margin-bottom:10px" onclick="toggleCk(this);s3HistoryChange()">
-          <i style="width:15px;height:15px;border:1.5px solid #9aa3b2;border-radius:4px;display:grid;place-items:center;font-style:normal;font-size:10px;color:#fff;flex-shrink:0"><!-- unchecked --></i>
-          Enable history tracking
-        </label>
-        <div id="s3-history-opts" style="display:none">
-          <div class="f"><label>Retention (days)</label>
-            <input class="inp" id="s3-history-days" type="number" min="1" max="3650" value="400" placeholder="400">
-          </div>
-          <div class="og" style="margin-top:8px" id="s3-history-og">
-            <div class="opt on" onclick="optPick(this)"><i></i><div><b>All tables</b><span>Track history for every selected table</span></div></div>
-            <div class="opt" onclick="optPick(this)"><i></i><div><b>Selected tables only</b><span>Tick per table in Step 2</span></div></div>
-          </div>
-        </div>
-      </div>
+      <!-- ── Write mode / deletes / new fields (shared with the add-table modal and the table page) ── -->
+      <div id="wz-dest-cards" style="display:contents"></div>
 
     </div>
     <div style="display:flex;justify-content:space-between;margin-top:18px">
@@ -883,6 +811,7 @@ table.t tbody tr:hover td{background:#fafbfc;cursor:pointer}
           <div style="padding:12px 16px;border-bottom:1px solid var(--line)">
             <b id="s4-preview-title">Preview rows</b>
             <span class="sub" id="s4-preview-sub"> · loading…</span>
+            <span id="s4-nav-wrap" style="display:none;float:right"><span class="sub" id="s4-nav-label" style="margin-right:8px"></span><button class="btn sm" id="s4-prev" onclick="s4Nav(-1)">‹</button> <button class="btn sm" id="s4-next" onclick="s4Nav(1)">›</button></span>
           </div>
           <div style="overflow-x:auto"><table class="t"><thead id="s4-preview-head"></thead><tbody id="s4-preview-body"><tr><td class="empty">Loading preview…</td></tr></tbody></table></div>
         </div>
@@ -897,13 +826,6 @@ table.t tbody tr:hover td{background:#fafbfc;cursor:pointer}
               <b>Snapshot, then stream changes</b>
               <span>Copy every selected table, then stream CDC events from the oplog / WAL / LogMiner.</span>
             </div></div>
-            <div class="opt" onclick="optPick(this)"><i></i><div>
-              <b>Changes only, from a time</b>
-              <span>No initial copy — stream from a past log position. The source log must still hold that position.</span>
-            </div></div>
-          </div>
-          <div id="s4-from-time-wrap" style="display:none;margin-top:8px">
-            <div class="f"><label>Start from (UTC)</label><input class="inp" id="s4-from-time" type="datetime-local"></div>
           </div>
         </div>
         <div>
@@ -1109,7 +1031,9 @@ table.t tbody tr:hover td{background:#fafbfc;cursor:pointer}
     <div class="steps" id="at-steps">
       <div class="step cu" data-step="1">1 · Select tables</div>
       <div class="step" data-step="2">2 · Source checks</div>
-      <div class="step" data-step="3">3 · Confirm &amp; add</div>
+      <div class="step" data-step="3">3 · Fields</div>
+      <div class="step" data-step="4">4 · Write mode</div>
+      <div class="step" data-step="5">5 · Confirm &amp; add</div>
     </div>
 
     <!-- ── STEP 1: Select schema + multiple tables ── -->
@@ -1210,12 +1134,43 @@ table.t tbody tr:hover td{background:#fafbfc;cursor:pointer}
 
       <div class="modal-foot">
         <button class="btn" onclick="atGoStep1()">← Back</button>
-        <button class="btn p" id="at-checks-next-btn" disabled onclick="atGoStep3()">Next: Confirm →</button>
+        <button class="btn p" id="at-checks-next-btn" disabled onclick="atGoFields()">Next: Fields →</button>
       </div>
     </div>
 
-    <!-- ── STEP 3: PK / unique column + confirm ── -->
+    <!-- ── STEP 3: how each column lands in Doris (one table per page) ── -->
     <div id="at-step3" style="display:none">
+      <p class="sub" style="margin-bottom:10px">Choose how each column lands in Doris. Key columns always stay plain; columns that look sensitive start as <b>Mask: hash</b>. You can change all of this later on the table page.</p>
+      <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px">
+        <b id="at-f-title" style="font-family:var(--mono);font-size:13px"></b>
+        <span class="sub" id="at-f-sub"></span>
+        <span style="flex:1"></span>
+        <span class="sub" id="at-f-nav-label" style="font-size:12px"></span>
+        <button class="btn sm" id="at-f-prev" onclick="atFieldNav(-1)" title="Previous table" style="padding:3px 8px;font-size:14px;line-height:1">‹</button>
+        <button class="btn sm" id="at-f-next" onclick="atFieldNav(1)" title="Next table" style="padding:3px 8px;font-size:14px;line-height:1">›</button>
+      </div>
+      <div style="max-height:340px;overflow:auto;border:1px solid var(--line);border-radius:8px">
+        <table class="t"><thead><tr><th>Field / column</th><th>Type · in %</th><th>Sample</th><th>Lands in Doris as</th></tr></thead>
+        <tbody id="at-f-tbody"></tbody></table>
+      </div>
+      <div class="modal-foot">
+        <button class="btn" onclick="atGoStep2()">← Back</button>
+        <button class="btn p" onclick="atGoDest()">Next: Write mode →</button>
+      </div>
+    </div>
+
+    <!-- ── STEP 4: write mode, deletes, new fields ── -->
+    <div id="at-step4" style="display:none">
+      <p class="sub" style="margin-bottom:10px">Applies to every table you are adding now. It can be changed per table later.</p>
+      <div id="at-dest-cards" style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px"></div>
+      <div class="modal-foot">
+        <button class="btn" onclick="atGoFields()">← Back</button>
+        <button class="btn p" onclick="atGoConfirm()">Next: Confirm →</button>
+      </div>
+    </div>
+
+    <!-- ── STEP 5: PK / unique column + confirm ── -->
+    <div id="at-step5" style="display:none">
       <!-- PK status banner -->
       <div id="at-pk-banner" style="padding:10px 14px;border-radius:8px;font-size:12.5px;margin-bottom:12px"></div>
 
@@ -1233,11 +1188,11 @@ table.t tbody tr:hover td{background:#fafbfc;cursor:pointer}
       </div>
 
       <!-- Summary of what will be added -->
-      <div id="at-step3-summary" style="background:#f7f8fa;border:1px solid var(--line);border-radius:8px;padding:12px 14px;font-size:13px;margin-bottom:14px"></div>
+      <div id="at-step5-summary" style="background:#f7f8fa;border:1px solid var(--line);border-radius:8px;padding:12px 14px;font-size:13px;margin-bottom:14px"></div>
 
       <div id="at-status" style="font-size:12.5px;margin-bottom:8px"></div>
       <div class="modal-foot">
-        <button class="btn" onclick="atGoStep2()">← Back</button>
+        <button class="btn" onclick="atGoDest()">← Back</button>
         <button class="btn p" id="at-add-btn" onclick="execAddTable()">Add table</button>
       </div>
     </div>
@@ -1320,40 +1275,6 @@ table.t tbody tr:hover td{background:#fafbfc;cursor:pointer}
     <div class="modal-foot">
       <button class="btn" onclick="closeModal('data-refresh-modal')">Cancel</button>
       <button class="btn p" id="dr-start-btn" onclick="execDataRefresh()">Start data refresh</button>
-    </div>
-  </div>
-</div>
-
-<!-- ══════════════════════════════════════════════════════════
-     FIELD RULE MODAL
-══════════════════════════════════════════════════════════ -->
-<div class="modal-bg" id="field-rule-modal" onclick="if(event.target===this)closeModal('field-rule-modal')">
-  <div class="modal">
-    <h3 id="frm-title">Set field rule</h3>
-    <p class="sub" style="margin-bottom:14px" id="frm-sub">Changes are saved permanently to the API and applied on next capture restart.</p>
-    <div class="f">
-      <label>Field</label>
-      <input class="inp" id="frm-field" readonly style="background:#f7f8fa">
-    </div>
-    <div class="f">
-      <label>How this field lands in Doris</label>
-      <select class="sel" id="frm-action" onchange="onFrmActionChange()">
-        <option value="column">Column as-is (default)</option>
-        <option value="mask_hash">Mask: SHA-256 hash</option>
-        <option value="mask_last4">Mask: show last 4 chars only</option>
-        <option value="mask_redact">Mask: redact entirely (replace with ***)</option>
-        <option value="json_column">JSON/VARIANT column</option>
-        <option value="exclude">Exclude — never replicate</option>
-        <option value="extra">Into _extra (keep but not promoted)</option>
-      </select>
-    </div>
-    <div id="frm-mask-hint" style="display:none;padding:8px 12px;border-radius:7px;font-size:12px;background:var(--warn-bg);color:var(--warn);margin-bottom:8px">
-      Masked value is stored in Doris. Original is never written to staging files.
-    </div>
-    <div id="frm-status" style="font-size:12.5px;margin-bottom:8px"></div>
-    <div class="modal-foot">
-      <button class="btn" onclick="closeModal('field-rule-modal')">Cancel</button>
-      <button class="btn p" onclick="execFieldRule()">Save rule</button>
     </div>
   </div>
 </div>
@@ -1925,7 +1846,7 @@ function renderCollections(){
       '<td onclick="showCollDetail('+c.id+')" style="cursor:pointer">'+esc(lagTxt)+'</td>'+
       '<td onclick="showCollDetail('+c.id+')" style="cursor:pointer">'+esc(cpsTxt)+'</td>'+
       '<td onclick="showCollDetail('+c.id+')" style="cursor:pointer">'+esc(c.delete_mode||c.del_mode||'—')+'</td>'+
-      '<td onclick="showCollDetail('+c.id+')" style="cursor:pointer">'+(c.history_on?'<span class="chip a">on</span>':'<span class="sub">off</span>')+'</td>'+
+      '<td onclick="showCollDetail('+c.id+')" style="cursor:pointer">'+'<span class="sub">'+esc(optLabel(WRITE_MODE_OPTS,c.write_mode))+'</span>'+'</td>'+
       '<td style="white-space:nowrap;text-align:right">'+actMenu+'</td></tr>';
   }).join('');
   // Update bulk-actions bar based on current checkbox state
@@ -2770,40 +2691,35 @@ function togglePause(){
 // ═══════════════════════════════════════════════════════════
 // COLLECTION DETAIL
 // ═══════════════════════════════════════════════════════════
+function showCollHeader(c){
+  var src = _sources.find(function(s){ return s.id==_curSrcId; }) || {};
+  var conn = _allConns.find(function(x){ return x.id===src.connection_id; }) || {};
+  document.getElementById('coll-bc').textContent = '‹ '+(src.name||_curSrcId)+' · '+(c.source_database||conn.database||'');
+  document.getElementById('coll-title').textContent = (c.source_database||'?')+'.'+(c.collection_name||'?')+' → '+(c.doris_db||'ods_'+src.name)+'.'+(c.doris_table||c.collection_name||'?');
+  document.getElementById('coll-sub').textContent = (c.status||'pending')+' · paused: '+(c.paused?'yes':'no');
+  document.getElementById('del-chip').textContent = c.write_mode==='append_every_change' ? 'Recorded as D' : optLabel(DELETE_OPTS, c.delete_mode);
+  document.getElementById('wm-chip').textContent = optLabel(WRITE_MODE_OPTS, c.write_mode);
+}
+
 function showCollDetail(colId){
   _curCollName = colId;
-  var src = _sources.find(function(s){ return s.id==_curSrcId; }) || {};
-  var conn = _allConns.find(function(c){ return c.id===src.connection_id; }) || {};
   apiGet('/collections/'+colId, function(c){
     showPg('coll');
-    document.getElementById('coll-bc').textContent = '‹ '+(src.name||_curSrcId)+' · '+(c.source_database||conn.database||'');
-    document.getElementById('coll-title').textContent = (c.source_database||'?')+'.'+esc(c.collection_name||'?')+' → '+(c.doris_db||'ods_'+src.name)+'.'+esc(c.doris_table||c.collection_name||'?');
-    document.getElementById('coll-sub').textContent = (c.status||'pending')+' · paused: '+(c.paused?'yes':'no');
-    document.getElementById('del-chip').textContent = c.delete_mode||'mark_deleted';
-    document.getElementById('hist-chip').textContent = c.history_on ? 'On' : 'Off';
-    document.getElementById('hist-tbl').textContent = (c.doris_db||'ods_'+src.name)+'.'+(c.collection_name||'?')+'_history';
+    showCollHeader(c);
     document.getElementById('del-count').textContent = '—';
     document.getElementById('del-today').textContent = '—';
     document.getElementById('del-last').textContent  = '—';
-    document.getElementById('hist-vers').textContent = '—';
-    document.getElementById('hist-size').textContent = '—';
-    // Populate the settings row selects from real API data
-    var wm = document.getElementById('coll-write-mode');
-    if(wm) wm.value = c.write_mode || 'current_state';
-    var dm = document.getElementById('coll-delete-mode');
-    if(dm) dm.value = c.delete_mode || 'mark_deleted';
-    var hi = document.getElementById('coll-history');
-    if(hi) hi.value = c.history_on ? 'true' : 'false';
+    _tpApplyColl(c);
     var dt = document.getElementById('coll-doris-table');
     if(dt) dt.value = (c.doris_db||'')+'.'+(c.doris_table||c.collection_name||'');
     // Populate TM assignment card from API data
     _loadTmAssignment(c);
-    // Load fields from /api/cdc/collections/{id}/fields
-    apiGet('/collections/'+colId+'/fields', function(fields){
-      renderFieldsFromApi(fields, colId);
-    }, function(){ renderFieldsFromApi([], colId); });
+    // Live source columns merged with the stored rule of each
+    loadCollColumns(colId);
   }, function(){ toast('Could not load collection details'); });
 }
+
+// ═══════════════════════════════════════════════════════════
 
 // ── TM assignment helpers ────────────────────────────────────────
 function _loadTmAssignment(c){
@@ -2852,70 +2768,99 @@ function saveTmAssignment(){
     function(e){ if(nt) nt.textContent = '⚠ '+(e.message||e); toast('⚠ '+(e.message||e)); }
   );
 }
+// ── Table page: how the table is written + per-column rules ──────────────────
+// Everything is stored in the CDC database through PATCH /collections/{id}/config and applied by
+// the job generator; a running table is restarted (with a savepoint) so the change takes effect.
+var _tpColl = null;      // GET /collections/{id}
 
-function renderFieldsFromApi(fields, colId){
-  var cols = fields.filter(function(f){ return f.lands_as==='column' || !f.lands_as; }).length;
-  document.getElementById('fields-sub').textContent = '· '+fields.length+' fields · '+cols+' as columns';
-  if(!fields.length){
-    document.getElementById('fields-tbody').innerHTML = '<tr><td colspan="4" class="empty">No fields sampled yet — click ↻ Refresh metadata to sample from source.</td></tr>';
-    return;
-  }
-  var LANDS_LABELS = {
-    'column':'Column', 'mask_hash':'Mask:hash', 'mask_last4':'Mask:last4',
-    'mask_redact':'Mask:redact', 'json_column':'JSON', 'exclude':'Exclude', 'extra':'_extra'
-  };
-  document.getElementById('fields-tbody').innerHTML = fields.map(function(f){
-    var fn  = f.field_name || f.name || '';
-    var typ = esc(f.bson_types||f.type||'—');
-    var pct = f.presence_pct != null ? f.presence_pct+'%' : '—';
-    var la  = f.lands_as || 'column';
-    var laLabel = LANDS_LABELS[la] || esc(la);
-    var laChipCls = la.startsWith('mask') ? 'w' : la==='exclude'?'e': la==='column'?'ok':'a';
-    var laChip = '<span class="chip '+laChipCls+'" style="font-size:10.5px">'+laLabel+'</span>';
-    if(f.mask_type) laChip += ' <span class="chip" style="font-size:10px">'+esc(f.mask_type)+'</span>';
-    var sampleTxt = f.sample_value ? '<span style="font-family:var(--mono);font-size:11px;color:var(--faint)">'+esc(String(f.sample_value).substring(0,30))+'</span>' : '<span class="sub">—</span>';
-    var editBtn = colId
-      ? '<button class="btn sm" onclick="openFieldRuleModal('+colId+',\''+esc(fn)+'\',\''+la+'\')">Edit rule</button>'
-      : '';
-    return '<tr>'+
-      '<td style="font-family:var(--mono);font-size:12px">'+esc(fn)+'</td>'+
-      '<td class="sub" style="font-size:11.5px">'+typ+' · '+pct+'</td>'+
-      '<td>'+laChip+'</td>'+
-      '<td>'+sampleTxt+' '+editBtn+'</td>'+
-    '</tr>';
-  }).join('');
+function _tpMarkDirty(){
+  var b = document.getElementById('tp-save-btn'); if(b) b.disabled = false;
+  var s = document.getElementById('tp-save-status'); if(s) s.innerHTML = '<span class="sub">Unsaved changes</span>';
 }
 
-// ── Collection settings actions ───────────────────────────────────────────────
-
-function saveCollSetting(field, value){
-  if(!_curCollName) return;
-  var body = {}; body[field] = value;
-  // PUT /api/cdc/collections/{id} with the full CollectionIn model
-  // We read the current state and merge
-  apiGet('/collections/'+_curCollName, function(c){
-    var merged = {
-      pipeline_id:     c.pipeline_id,
-      source_database: c.source_database,
-      collection_name: c.collection_name,
-      doris_db:        c.doris_db,
-      doris_table:     c.doris_table,
-      write_mode:      c.write_mode      || 'current_state',
-      delete_mode:     c.delete_mode     || 'mark_deleted',
-      history_on:      c.history_on      || false,
-      history_days:    c.history_days    || 400,
-    };
-    merged[field] = value;
-    apiPut('/collections/'+_curCollName, merged, function(){
-      toast('Setting saved ✓');
-      // Update sidebar chips
-      var dm = document.getElementById('del-chip');
-      if(dm && field==='delete_mode') dm.textContent = value;
-      var hc = document.getElementById('hist-chip');
-      if(hc && field==='history_on') hc.textContent = value ? 'On' : 'Off';
-    }, function(e){ toast('⚠ Save failed: '+(e.message||e)); });
-  }, function(){ toast('⚠ Could not load current settings'); });
+function _tpApplyColl(c){
+  _tpColl = c;
+  var box = document.getElementById('tp-dest-cards');
+  box.innerHTML = destCardsHtml('tp');
+  setDest('tp', c);
+  box.querySelectorAll('.opt, label.ck').forEach(function(el){
+    el.addEventListener('click', _tpMarkDirty);
+  });
+  var legacy = [];
+  if(!WRITE_MODE_OPTS.some(function(o){ return o[0]===c.write_mode; })) legacy.push('write mode “'+(c.write_mode||'')+'”');
+  if(!DELETE_OPTS.some(function(o){ return o[0]===c.delete_mode; })) legacy.push('delete handling “'+(c.delete_mode||'')+'”');
+  document.getElementById('tp-legacy-note').innerHTML = legacy.length
+    ? '⚠ This table still uses an old '+legacy.join(' and ')+' that is no longer offered. It keeps working as before until you pick a choice below and save.'
+    : '';
+  document.getElementById('tp-targets').innerHTML = (c.targets||[]).map(function(t){
+    return '<div class="res"><div style="flex:1"><b style="font-family:var(--mono);font-size:12px">'+esc(t.db)+'.'+esc(t.table)+'</b>'+
+      '<div class="sub">'+(t.kind==='event' ? 'change table — every change is a row' : 'current state — updated in place')+'</div></div></div>';
+  }).join('') || '<div class="sub">—</div>';
+  var b = document.getElementById('tp-save-btn'); if(b) b.disabled = true;
+  document.getElementById('tp-save-status').innerHTML = '';
 }
+
+function loadCollColumns(colId){
+  var tb = document.getElementById('fields-tbody');
+  document.getElementById('fields-sub').textContent = '· reading the source…';
+  tb.innerHTML = '<tr><td colspan="4" class="empty">Loading…</td></tr>';
+  return _pj('GET', '/collections/'+colId+'/columns').then(function(r){
+    if(_curCollName != colId) return;
+    var w = _tpState.tp = {cols:r.columns||[], user:{}, nameRules:false};
+    var held = w.cols.filter(function(c){ return c.lands_as==='pending'; }).length;
+    var nw   = w.cols.filter(function(c){ return c.is_new; }).length;
+    document.getElementById('fields-sub').textContent = '· '+w.cols.length+' fields'+(held?' · '+held+' held':'')+(nw?' · '+nw+' new':'');
+    tb.innerHTML = fieldRowsHtml('tp', 'tp', w);
+  }).catch(function(e){
+    if(_curCollName != colId) return;
+    document.getElementById('fields-sub').textContent = '';
+    tb.innerHTML = '<tr><td colspan="4" class="empty" style="color:var(--warn)">Could not read the source table: '+esc(e.message||String(e))+'</td></tr>';
+  });
+}
+
+function saveCollConfig(){
+  if(!_curCollName || !_tpColl) return;
+  var d = readDest('tp'), body = {apply:true, hold_sensitive:d.hold_sensitive};
+  ['write_mode','delete_mode','new_field_policy'].forEach(function(k){ if(d[k]) body[k] = d[k]; });
+  var rules = changedRules(_tpState.tp || {cols:[], user:{}});
+  if(Object.keys(rules).length) body.field_rules = rules;
+  if(['running','snapshotting'].indexOf(_tpColl.status) >= 0 &&
+     !confirm('This table is running. Saving stops it with a savepoint and starts it again with the new settings (a few seconds to minutes). Continue?')) return;
+  var st = document.getElementById('tp-save-status'), btn = document.getElementById('tp-save-btn');
+  st.innerHTML = '<span class="sub">Saving and applying…</span>'; btn.disabled = true;
+  _pj('PATCH', '/collections/'+_curCollName+'/config', body).then(function(r){
+    var a = r.applied || {};
+    var how = a.restarted ? 'applied — the table was restarted'+(a.start && a.start.mode ? ' ('+a.start.mode+(a.start.reason?': '+a.start.reason:'')+')' : '')
+                          : (a.note || 'stored');
+    st.innerHTML = '<span style="color:var(--ok)">✓ Saved — '+esc(how)+'</span>';
+    toast('Settings saved ✓');
+    var id = _curCollName;
+    apiGet('/collections/'+id, function(c){ if(_curCollName==id){ var m = st.innerHTML; _tpApplyColl(c); st.innerHTML = m; showCollHeader(c); } });
+    loadCollColumns(id);
+  }).catch(function(e){
+    st.innerHTML = '<span style="color:var(--err)">⚠ '+esc(e.message||String(e))+'</span>';
+    btn.disabled = false;
+  });
+}
+
+function checkNewFields(){
+  if(!_curCollName){ toast('⚠ Open a collection first'); return; }
+  var id = _curCollName;
+  toast('Comparing the source columns with the stored rules…');
+  _pj('POST', '/collections/'+id+'/check-new-fields', {}).then(function(r){
+    var nf = r.new_fields || [];
+    toast(nf.length ? nf.length+' new field(s): '+nf.map(function(f){ return f.field+' → '+(RULE_LABEL[f.lands_as]||f.lands_as); }).join(', ')
+                    : 'No new fields in the source ✓');
+    loadCollColumns(id);
+  }).catch(function(e){ toast('⚠ '+(e.message||e)); });
+}
+
+function refreshTableMeta(){
+  if(!_curCollName){ toast('⚠ Open a collection first'); return; }
+  loadCollColumns(_curCollName).then(function(){ toast('Columns re-read from the source ✓'); });
+}
+
+
 
 function saveCollDorisTarget(){
   if(!_curCollName) return;
@@ -2927,21 +2872,11 @@ function saveCollDorisTarget(){
     apiPut('/collections/'+_curCollName, {
       pipeline_id:c.pipeline_id, source_database:c.source_database, collection_name:c.collection_name,
       doris_db:db, doris_table:tbl, write_mode:c.write_mode||'current_state',
-      delete_mode:c.delete_mode||'mark_deleted', history_on:c.history_on||false, history_days:c.history_days||400
+      delete_mode:c.delete_mode||'mark_deleted'
     }, function(){ toast('Doris target updated ✓'); }, function(e){ toast('⚠ '+(e.message||e)); });
   });
 }
 
-function refreshTableMeta(){
-  if(!_curCollName){ toast('⚠ Open a collection first'); return; }
-  toast('Re-sampling fields from source…');
-  apiPost('/collections/'+_curCollName+'/sample', {}, function(r){
-    toast('Sampled '+r.sampled_fields+' fields ✓');
-    apiGet('/collections/'+_curCollName+'/fields', function(fields){
-      renderFieldsFromApi(fields, _curCollName);
-    }, function(){ toast('⚠ Could not reload fields'); });
-  }, function(e){ toast('⚠ Sample failed: '+(e.message||e)); });
-}
 
 function pauseCollection(){
   if(!_curCollName){ toast('⚠ No collection open'); return; }
@@ -3450,8 +3385,8 @@ function _applyDbtypeLabels(t){
   if(h2) h2.textContent = 'Which '+(isMongo?'collections':'tables')+' and fields are replicated?';
   var sub = document.getElementById('s2-subheading');
   if(sub) sub.innerHTML = isMongo
-    ? 'Fields come from a sample of 1,000 documents. Top-level fields become columns, everything else lands in <code>_extra</code>. You can only leave a field out or mask it; values are never calculated here.'
-    : 'Select the tables to replicate, then review and adjust column mappings.';
+    ? 'Fields come from a sample of 1,000 documents. Choose how each field lands in Doris; fields that show up later follow the “New fields” choice in step 3. Values are never calculated here.'
+    : 'Tick the tables to replicate, then choose how each column lands in Doris. Columns added to the source later follow the “New fields” choice in step 3.';
   var allLbl = document.getElementById('s2-scope-all-lbl');
   if(allLbl) allLbl.textContent = isMongo ? 'All collections' : 'All tables';
   var allSub = document.getElementById('s2-scope-all-sub');
@@ -3484,6 +3419,7 @@ function onConnChange(){
   var connId = document.getElementById('s1-conn').value;
   if(!connId){ document.getElementById('s1-db-wrap').style.display='none'; _s1SelectedDbs=[]; return; }
   document.getElementById('s1-db-wrap').style.display='';
+  _wiz = {}; _wizShowing = null;   // columns and choices belong to one connection
   var dbTagsEl = document.getElementById('s1-db-tags');
   dbTagsEl.innerHTML = '<span class="sub" style="line-height:24px">Loading…</span>';
   _s1SelectedDbs = [];
@@ -3753,40 +3689,48 @@ function filterFieldRows(){
   });
 }
 
+// Columns (+ samples and fill %) of one source table, read live from the source, cached per wizard run.
+function wizCols(t){
+  var key = (t.schema||'')+'|'+t.name;
+  var w = _wiz[key] || (_wiz[key] = {cols:null, user:{}, nameRules:true});
+  if(w.cols) return Promise.resolve(w);
+  var connId = (document.getElementById('s1-conn')||{}).value;
+  var db = (_s1SelectedDbs && _s1SelectedDbs[0]) || '';
+  var url = '/connections/'+connId+'/columns?table='+encodeURIComponent(t.name)+
+            (t.schema?'&schema='+encodeURIComponent(t.schema):'')+
+            (db?'&database='+encodeURIComponent(db):'');
+  return _pj('GET', url).then(function(cols){ w.cols = cols || []; return w; });
+}
+
+var _wizShowing = null;   // table whose fields are in the right-hand panel
 function loadFieldsForTable(schema, tableName){
   var connId = (document.getElementById('s1-conn')||{}).value;
   if(!connId) return;
+  var t = {schema:schema, name:tableName};
+  _wizShowing = t;
   var label = schema ? schema+'.'+tableName : tableName;
   document.getElementById('s2-fields-title').textContent = label;
   document.getElementById('s2-fields-sub').textContent = 'Loading…';
   document.getElementById('s2-fields-tbody').innerHTML = '<tr><td colspan="4" class="empty">Loading…</td></tr>';
   var fi = document.getElementById('s2-field-search'); if(fi) fi.value='';
-  var db = (_s1SelectedDbs && _s1SelectedDbs[0]) || '';
-  var url = '/api/cdc/connections/'+connId+'/columns?table='+encodeURIComponent(tableName)+
-            (schema?'&schema='+encodeURIComponent(schema):'')+
-            (db?'&database='+encodeURIComponent(db):'');
-  fetch(url).then(function(r){return r.ok?r.json():Promise.reject('HTTP '+r.status);}).then(function(cols){
-    document.getElementById('s2-fields-sub').textContent = '· '+cols.length+' fields';
-    var landOpts = ['Column as is','JSON column (VARIANT)','Mask: hash','Mask: last 4','Exclude','Into _extra'];
-    document.getElementById('s2-fields-tbody').innerHTML = cols.map(function(c){
-      var isMeta = c.name.startsWith('_cdc');
-      var suggested = c.sensitive ? 'Mask: hash' : c.name==='_extra' ? 'Into _extra' : 'Column as is';
-      var sel = c.key
-        ? '<span class="ival">Text column (key)</span>'
-        : '<select style="border:1px solid var(--line);border-radius:7px;padding:5px 8px;font-size:12.5px">'+
-            landOpts.map(function(o){return '<option'+(suggested===o?' selected':'')+'>'+o+'</option>';}).join('')+
-          '</select>';
-      return '<tr'+(isMeta?' style="background:var(--bg)"':c.sensitive?' style="background:#fffaf0"':'')+'>'+
-        '<td style="font-family:var(--mono);font-size:12px">'+esc(c.name)+(c.sensitive?'  <span class="chip w">sensitive</span>':'')+'</td>'+
-        '<td class="sub">'+esc(c.type||'—')+' · '+(c.pct!=null?c.pct+'%':'—')+(c.key?' · key':'')+'</td>'+
-        '<td class="sub" style="font-size:12px">'+esc(c.sample||'—')+'</td>'+
-        '<td>'+sel+'</td></tr>';
-    }).join('') || '<tr><td colspan="4" class="empty">No columns returned.</td></tr>';
+  wizCols(t).then(function(w){
+    if(_wizShowing !== t) return;   // another table was picked meanwhile
+    document.getElementById('s2-fields-sub').textContent = '· '+w.cols.length+' fields';
+    _wizRenderRows();
   }).catch(function(e){
+    if(_wizShowing !== t) return;
     document.getElementById('s2-fields-sub').textContent = '';
-    document.getElementById('s2-fields-tbody').innerHTML='<tr><td colspan="4" class="empty" style="color:var(--warn)">Could not load fields: '+esc(String(e))+'</td></tr>';
+    document.getElementById('s2-fields-tbody').innerHTML='<tr><td colspan="4" class="empty" style="color:var(--warn)">Could not load fields: '+esc(e.message||String(e))+'</td></tr>';
   });
 }
+function _wizRenderRows(){
+  var t = _wizShowing; if(!t) return;
+  var key = (t.schema||'')+'|'+t.name, w = _wiz[key];
+  if(!w || !w.cols) return;
+  document.getElementById('s2-fields-tbody').innerHTML = fieldRowsHtml('wz', key, w);
+  filterFieldRows();
+}
+
 
 // ═══════════════════════════════════════════════════════════
 // SETUP — Step 3 helpers
@@ -3807,13 +3751,182 @@ function loadDorisConns(){
 function s3NamingChange(val){
   document.getElementById('s3-custom-prefix-wrap').style.display = val==='custom' ? '' : 'none';
 }
-
-// Show / hide history retention options when the toggle changes
-function s3HistoryChange(){
-  var ck  = document.getElementById('s3-history-ck');
-  var on  = ck && ck.querySelector('i').textContent === '✓';
-  document.getElementById('s3-history-opts').style.display = on ? '' : 'none';
+// ═══════════════════════════════════════════════════════════
+// SHARED — field rules and write options.
+// Used by the Setup wizard ('wz'), the Add-table dialog ('at') and the table page ('tp').
+// Nothing is decided here: the choices are sent to the API, stored in the CDC database and applied
+// by the job generator.
+// ═══════════════════════════════════════════════════════════
+var FIELD_RULE_OPTS = [
+  ['column',      'Column as is'],
+  ['json_column', 'JSON column (VARIANT)'],
+  ['mask_hash',   'Mask: hash'],
+  ['mask_last4',  'Mask: last 4'],
+  ['exclude',     'Exclude'],
+  ['extra',       'Into _extra']
+];
+var FIELD_RULE_HELP = {
+  column:      'Copied unchanged into its own Doris column.',
+  json_column: 'Stored in a Doris VARIANT column (text that is not valid JSON is kept as a JSON string).',
+  mask_hash:   'Only the SHA-256 hash (64 hex characters) is stored. The original value never reaches Doris.',
+  mask_last4:  'All but the last 4 characters are replaced by *.',
+  exclude:     'Not read and not stored. No Doris column.',
+  extra:       'Folded into the _extra JSON column (name → value). No column of its own.'
+};
+var WRITE_MODE_OPTS = [
+  ['current_state',         'Current state',           'One Doris row per source row, updated in place.'],
+  ['current_state_history', 'Current state + history', 'The same table, plus <code>&lt;table&gt;_cdc_history</code> that keeps every change. Needs one extra Flink slot per table.'],
+  ['append_every_change',   'Append every change',     'No current-state table. Every change becomes a new row (<code>_cdc_op</code> U = insert/update, D = delete).']
+];
+var DELETE_OPTS = [
+  ['mark_deleted',  'Mark deleted',   'The row stays in Doris; <code>_cdc_deleted</code> = 1 and <code>_cdc_deleted_at</code> are set.'],
+  ['ignore_deletes','Ignore deletes', 'Delete events are dropped. The row stays as it was; no flag columns.']
+];
+var NEWFIELD_OPTS = [
+  ['extra',      'Keep in _extra', 'A column that appears in the source later is stored inside <code>_extra</code>. The Doris table is not changed.'],
+  ['add_column', 'Add as column',  'A column that appears later gets its own Doris column and is replicated as it is.'],
+  ['ask',        'Ask me',         'A column that appears later is held (not replicated) and an alert asks how it should land.']
+];
+function optLabel(opts, v){
+  for(var i=0;i<opts.length;i++) if(opts[i][0]===v) return opts[i][1];
+  return v || '—';
 }
+
+// fetch → JSON; rejects with an Error carrying the API's message
+function _pj(method, path, body){
+  var o = {method:method, headers:{'Content-Type':'application/json'}};
+  if(body !== undefined) o.body = JSON.stringify(body);
+  return fetch('/api/cdc'+path, o).then(function(r){
+    if(r.ok) return r.json();
+    return r.json().catch(function(){ return {}; }).then(function(e){
+      var d = e.detail;
+      var msg = typeof d==='string' ? d : (d && d.error) ? d.error+(d.failed_checks?': '+d.failed_checks.join('; '):'') : d ? JSON.stringify(d) : 'Error '+r.status;
+      throw new Error(msg);
+    });
+  });
+}
+
+// ── per-column rules ─────────────────────────────────────────
+var _wiz = {};       // wizard:   'schema|table' → {cols, user, nameRules:true}
+var _tpState = {};   // table page: 'tp' → {cols, user}
+function _stateFor(ctx){ return ctx==='wz' ? _wiz : ctx==='at' ? _atState : _tpState; }
+
+function _nameRuleFor(n){
+  var l = String(n).toLowerCase();
+  for(var i=0;i<_rules.length;i++) if(String(_rules[i].field).toLowerCase()===l) return _rules[i].action;
+  return null;
+}
+// What a column will do right now: the user's pick > the stored rule > a name rule > sensitive-looking → hash
+function ruleOf(w, c){
+  if(c.key) return 'column';
+  if(w.user[c.name]) return w.user[c.name];
+  if(c.lands_as) return c.lands_as;
+  var nr = w.nameRules ? _nameRuleFor(c.name) : null;
+  if(nr) return nr;
+  return c.sensitive ? 'mask_hash' : 'column';
+}
+// Rules to send with a new table: every column that is not a plain column
+function collectRules(w){
+  var o = {};
+  (w.cols||[]).forEach(function(c){
+    if(c.key) return;
+    var r = ruleOf(w, c);
+    if(r !== 'column' && r !== 'pending') o[c.name] = r;
+  });
+  return o;
+}
+// Rules to send when editing an existing table: only what the user changed
+function changedRules(w){
+  var o = {};
+  (w.cols||[]).forEach(function(c){
+    var u = w.user[c.name];
+    if(u && !c.key && u !== (c.lands_as || 'column')) o[c.name] = u;
+  });
+  return o;
+}
+function ruleSelectHtml(ctx, key, col, cur){
+  return '<select class="rule-sel" data-ctx="'+ctx+'" data-k="'+esc(key)+'" data-c="'+esc(col)+'" onchange="ruleChange(this)" '+
+    'title="'+esc(FIELD_RULE_HELP[cur]||'')+'" style="border:1px solid var(--line);border-radius:7px;padding:5px 8px;font-size:12.5px">'+
+    (cur==='pending' ? '<option value="pending" selected>Held — choose (not replicated)</option>' : '')+
+    FIELD_RULE_OPTS.map(function(o){ return '<option value="'+o[0]+'"'+(cur===o[0]?' selected':'')+'>'+o[1]+'</option>'; }).join('')+
+    '</select>';
+}
+function ruleChange(sel){
+  var w = _stateFor(sel.dataset.ctx)[sel.dataset.k];
+  if(!w) return;
+  w.user[sel.dataset.c] = sel.value;
+  sel.title = FIELD_RULE_HELP[sel.value] || '';
+  if(sel.dataset.ctx === 'tp') _tpMarkDirty();
+}
+function fieldRowsHtml(ctx, key, w){
+  if(!w.cols.length) return '<tr><td colspan="4" class="empty">No columns returned.</td></tr>';
+  return w.cols.map(function(c){
+    var cur = ruleOf(w, c);
+    var sel = c.key ? '<span class="ival">Key — always kept as is</span>' : ruleSelectHtml(ctx, key, c.name, cur);
+    var bg  = c.name.indexOf('_cdc')===0 ? ' style="background:var(--bg)"' : (c.sensitive && !c.key) ? ' style="background:#fffaf0"' : '';
+    var smp = String(c.sample||'—');
+    return '<tr'+bg+'>'+
+      '<td style="font-family:var(--mono);font-size:12px">'+esc(c.name)+(c.sensitive?' <span class="chip w">sensitive</span>':'')+(c.is_new?' <span class="chip a">new</span>':'')+'</td>'+
+      '<td class="sub">'+esc(c.type||'—')+' · '+(c.pct!=null?c.pct+'%':'—')+(c.key?' · key':'')+'</td>'+
+      '<td class="sub" style="font-size:12px;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="'+esc(smp)+'">'+esc(smp.length>80?smp.substring(0,80)+'…':smp)+'</td>'+
+      '<td>'+sel+'</td></tr>';
+  }).join('');
+}
+
+// ── write mode / deletes / new fields ────────────────────────
+function optGroupHtml(id, opts, sel, change){
+  return '<div class="og" style="margin-top:8px" id="'+id+'" data-radio="1"'+(change?' data-change="'+change+'"':'')+'>'+
+    opts.map(function(o){
+      return '<div class="opt'+(o[0]===sel?' on':'')+'" data-val="'+o[0]+'" onclick="optPick(this)"><i></i><div><b>'+o[1]+'</b><span>'+o[2]+'</span></div></div>';
+    }).join('')+'</div>';
+}
+function _ckBox(on){
+  return '<i style="width:15px;height:15px;border:1.5px solid '+(on?'var(--acc)':'#9aa3b2')+';border-radius:4px;display:grid;place-items:center;font-style:normal;font-size:10px;color:#fff;background:'+(on?'var(--acc)':'')+';flex-shrink:0;margin-top:2px">'+(on?'✓':'')+'</i>';
+}
+// Three cards (write mode, deletes, new fields). `p` is the id prefix: 'wz' | 'at' | 'tp'
+function destCardsHtml(p){
+  return '<div class="card" style="padding:14px 16px"><b>Write mode</b>'+
+      optGroupHtml(p+'-write-og', WRITE_MODE_OPTS, 'current_state', 'destWriteChange')+'</div>'+
+    '<div class="card" id="'+p+'-del-card" style="padding:14px 16px"><b>Deletes</b>'+
+      '<div class="sub" id="'+p+'-del-note" style="margin-top:2px;font-size:12px"></div>'+
+      optGroupHtml(p+'-del-og', DELETE_OPTS, 'mark_deleted')+'</div>'+
+    '<div class="card" style="padding:14px 16px"><b>New fields</b>'+
+      '<div class="sub" style="margin-top:2px;font-size:12px">What happens when a column is added to the source table later.</div>'+
+      optGroupHtml(p+'-new-og', NEWFIELD_OPTS, 'extra')+
+      '<label class="ck" id="'+p+'-hold-ck" style="margin-top:10px;display:flex;align-items:flex-start;gap:7px;cursor:pointer" onclick="toggleCk(this)">'+_ckBox(true)+
+      '<span style="font-size:12.5px">Hold sensitive-looking new fields for my decision'+
+      '<br><span class="sub" style="font-size:11.5px">Names containing email, phone, ssn, password, secret, token, card, dob or birth are not replicated until you choose — whichever option is selected above.</span></span></label></div>';
+}
+function destWriteChange(og){
+  var p = og.id.replace('-write-og','');
+  var on = og.querySelector('.opt.on');
+  var app = on && on.dataset.val === 'append_every_change';
+  var card = document.getElementById(p+'-del-card'), note = document.getElementById(p+'-del-note');
+  if(card) card.style.opacity = app ? '.55' : '';
+  if(note) note.textContent = app ? 'Not used in this write mode — every delete is recorded as a row with _cdc_op = D.' : '';
+}
+// → {write_mode, delete_mode, new_field_policy, hold_sensitive}; a group with nothing selected gives null
+function readDest(p){
+  function v(id){ var o = document.querySelector('#'+p+'-'+id+' .opt.on'); return o ? o.dataset.val : null; }
+  var i = document.querySelector('#'+p+'-hold-ck i');
+  return {write_mode:v('write-og'), delete_mode:v('del-og'), new_field_policy:v('new-og'),
+          hold_sensitive: !!(i && i.textContent==='✓')};
+}
+function setDest(p, c){
+  function pick(id, val){
+    var og = document.getElementById(p+'-'+id); if(!og) return;
+    og.querySelectorAll('.opt').forEach(function(o){ o.classList.toggle('on', o.dataset.val===val); });
+  }
+  pick('write-og', c.write_mode); pick('del-og', c.delete_mode); pick('new-og', c.new_field_policy);
+  var lab = document.getElementById(p+'-hold-ck');
+  if(lab){
+    var i = lab.querySelector('i'), on = c.hold_sensitive !== false;
+    i.textContent = on ? '✓' : ''; i.style.background = on ? 'var(--acc)' : ''; i.style.borderColor = on ? 'var(--acc)' : '#9aa3b2';
+  }
+  var wog = document.getElementById(p+'-write-og'); if(wog) destWriteChange(wog);
+}
+
+
 
 // Generic inline checkbox toggle for Step 3 explicit <label> checkboxes
 // (not the global .ck handler — these have direct onclick to avoid conflicts)
@@ -3829,75 +3942,118 @@ function toggleCk(label){
 // ═══════════════════════════════════════════════════════════
 // SETUP — Step 4: summary, checks, preview, publish
 // ═══════════════════════════════════════════════════════════
-
 function buildS4Summary(){
   var connId   = (document.getElementById('s1-conn')||{}).value;
   var connName = connId ? ((_allConns.find(function(c){return c.id==connId;})||{}).name||connId) : '—';
   var dbs      = _s1SelectedDbs.join(', ') || '—';
-  var mode     = (document.querySelector('#write-mode-og .opt.on b')||{}).textContent || 'not set';
-  var del      = (document.querySelector('#delete-og .opt.on b')||{}).textContent || 'not set';
-  var newf     = (document.querySelector('#new-fields-og .opt.on b')||{}).textContent || 'not set';
-  var hist     = (document.getElementById('s3-history-ck')||{}).querySelector && document.getElementById('s3-history-ck').querySelector('i').textContent==='✓' ? 'enabled ('+((document.getElementById('s3-history-days')||{}).value||'400')+' days)' : 'off';
-
-  // Count only the tables that are CHECKED in Step 2
-  var checkedCount = _checkedRows().length || _allTables.length;
+  var dest     = readDest('wz');
+  var tables   = _wizTables();
+  var del      = dest.write_mode==='append_every_change' ? 'every delete is recorded as _cdc_op = D' : optLabel(DELETE_OPTS, dest.delete_mode);
+  var hold     = dest.hold_sensitive ? 'sensitive-looking new fields are held for a decision' : 'sensitive-looking new fields are not held';
+  var naming   = (document.getElementById('s3-naming')||{}).value;
+  var dorisDb  = naming==='same' ? 'same as the source database' : naming==='custom' ? 'prefix “'+((document.getElementById('s3-custom-prefix')||{}).value||'')+'”' : 'ods_ + source name';
 
   document.getElementById('s4-change-list').innerHTML =
     '<div class="res"><div style="flex:1"><b>Source:</b> '+esc(connName)+' · '+esc(dbs)+'</div><span class="sub" style="color:var(--acc);cursor:pointer" onclick="gotoStep(1)">Edit</span></div>'+
-    '<div class="res"><div style="flex:1"><b>Tables:</b> '+checkedCount+' selected</div><span class="sub" style="color:var(--acc);cursor:pointer" onclick="gotoStep(2)">Edit</span></div>'+
-    '<div class="res"><div style="flex:1"><b>Write mode:</b> '+esc(mode)+'</div><span class="sub" style="color:var(--acc);cursor:pointer" onclick="gotoStep(3)">Edit</span></div>'+
+    '<div class="res"><div style="flex:1"><b>Tables:</b> '+tables.length+' selected'+(tables.length?' — '+esc(tables.slice(0,6).map(function(t){return t.name;}).join(', '))+(tables.length>6?' …':''):'')+'</div><span class="sub" style="color:var(--acc);cursor:pointer" onclick="gotoStep(2)">Edit</span></div>'+
+    '<div class="res"><div style="flex:1"><b>Write mode:</b> '+esc(optLabel(WRITE_MODE_OPTS, dest.write_mode))+'</div><span class="sub" style="color:var(--acc);cursor:pointer" onclick="gotoStep(3)">Edit</span></div>'+
     '<div class="res"><div style="flex:1"><b>Deletes:</b> '+esc(del)+'</div></div>'+
-    '<div class="res"><div style="flex:1"><b>New fields:</b> '+esc(newf)+'</div></div>'+
-    '<div class="res" style="border-bottom:0"><div style="flex:1"><b>History tracking:</b> '+esc(hist)+'</div></div>';
+    '<div class="res"><div style="flex:1"><b>New fields:</b> '+esc(optLabel(NEWFIELD_OPTS, dest.new_field_policy))+' — '+esc(hold)+'</div></div>'+
+    '<div class="res" style="border-bottom:0"><div style="flex:1"><b>Doris database:</b> '+esc(dorisDb)+'</div></div>';
 
-  // Build real column preview from the first checked table
-  _buildPreview(connId, dbs);
+  _buildPreview(connId);
 }
 
-function _buildPreview(connId, db){
-  if(!connId){ _fakePreview(); return; }
-  var checked = _checkedRows();
-  var t = checked.length ? checked[0].table : (_visibleTables[0] || null);
-  if(!t){ _fakePreview(); return; }
+// One page per selected table: the Doris layout computed by the same code that generates the real jobs.
+var _s4Plan = [];
+var _s4Idx  = 0;
 
-  var label = (t.schema ? t.schema+'.'+t.name : t.name);
-  document.getElementById('s4-preview-title').textContent = 'Preview columns';
-  document.getElementById('s4-preview-sub').textContent = ' · '+label+' · as they land in Doris';
-  document.getElementById('s4-preview-body').innerHTML = '<tr><td colspan="4" class="empty">Loading…</td></tr>';
+function _wizTables(){ return _checkedRows().map(function(r){ return r.table; }); }
+function _wizDb(t){ return t.schema || (_s1SelectedDbs && _s1SelectedDbs[0]) || ''; }
 
-  var url = '/api/cdc/connections/'+connId+'/columns?table='+encodeURIComponent(t.name)+
-            (t.schema?'&schema='+encodeURIComponent(t.schema):'')+
-            (db && db!=='—'?'&database='+encodeURIComponent(db.split(',')[0].trim()):'');
-
-  fetch(url).then(function(r){ return r.ok?r.json():Promise.reject('HTTP '+r.status); })
-  .then(function(cols){
-    document.getElementById('s4-preview-sub').textContent = ' · '+label+' · '+cols.length+' columns';
-    document.getElementById('s4-preview-head').innerHTML =
-      '<tr><th>Field / column</th><th>Type</th><th>Sample value</th><th>Lands in Doris as</th></tr>';
-
-    // Determine the "lands as" from Step 2 selections for this table
-    document.getElementById('s4-preview-body').innerHTML = cols.slice(0,15).map(function(c){
-      var isSens = c.sensitive;
-      var landsAs = c.key ? 'Primary key' : isSens ? 'Mask: hash' : 'Column as is';
-      var sampleDisplay = c.sample ? esc(String(c.sample).substring(0,30)) : '<span class="sub">—</span>';
-      return '<tr'+(isSens?' style="background:#fffaf0"':'')+'>'+
-        '<td style="font-family:var(--mono);font-size:12px">'+esc(c.name)+(isSens?' <span class="chip w">PII</span>':'')+(c.key?' <span class="chip" style="background:var(--acc);color:#fff;font-size:10px">key</span>':'')+'</td>'+
-        '<td class="sub">'+esc(c.type||'—')+'</td>'+
-        '<td style="font-family:var(--mono);font-size:11px;color:var(--mute)">'+sampleDisplay+'</td>'+
-        '<td class="sub">'+landsAs+'</td>'+
-        '</tr>';
-    }).join('') +
-    (cols.length>15 ? '<tr><td colspan="4" class="sub" style="text-align:center;padding:8px">… and '+(cols.length-15)+' more columns</td></tr>' : '');
-  })
-  .catch(function(){ _fakePreview(); });
+function _wizSpec(t, w, dest){
+  var db = _wizDb(t);
+  var spec = { source_database: db, collection_name: t.name,
+               write_mode: dest.write_mode, delete_mode: dest.delete_mode,
+               field_rules: collectRules(w) };
+  var naming = (document.getElementById('s3-naming')||{}).value;
+  if(naming==='same') spec.doris_db = db.toLowerCase();
+  else if(naming==='custom') spec.doris_db = (((document.getElementById('s3-custom-prefix')||{}).value||'').trim()+db).toLowerCase();
+  if((document.getElementById('s3-tbl-names')||{}).value==='same') spec.doris_table = t.name;
+  return spec;
 }
 
-function _fakePreview(){
-  document.getElementById('s4-preview-title').textContent = 'Preview columns';
-  document.getElementById('s4-preview-sub').textContent = ' · select a table in Step 2';
-  document.getElementById('s4-preview-head').innerHTML = '';
-  document.getElementById('s4-preview-body').innerHTML = '<tr><td class="empty">No table selected.</td></tr>';
+function _buildPreview(connId){
+  var tables = _wizTables();
+  var head = document.getElementById('s4-preview-head'), body = document.getElementById('s4-preview-body');
+  head.innerHTML = '<tr><th>Column</th><th>Doris type</th><th>How it lands</th></tr>';
+  if(!connId || !tables.length){
+    _s4Plan = [];
+    document.getElementById('s4-preview-title').textContent = 'Doris layout';
+    document.getElementById('s4-preview-sub').textContent = ' · select tables in Step 2';
+    document.getElementById('s4-nav-wrap').style.display = 'none';
+    body.innerHTML = '<tr><td colspan="3" class="empty">No table selected.</td></tr>';
+    return;
+  }
+  document.getElementById('s4-preview-title').textContent = 'Doris layout';
+  document.getElementById('s4-preview-sub').textContent = ' · computing for '+tables.length+' table'+(tables.length!==1?'s':'')+'…';
+  document.getElementById('s4-nav-wrap').style.display = 'none';
+  body.innerHTML = '<tr><td colspan="3" class="empty">Loading…</td></tr>';
+  var dest = readDest('wz');
+  Promise.all(tables.map(wizCols)).then(function(ws){
+    var specs = tables.map(function(t,i){ return _wizSpec(t, ws[i], dest); });
+    return _pj('POST', '/connections/'+connId+'/plan-preview', {tables:specs});
+  }).then(function(r){
+    _s4Plan = r.tables || [];
+    _s4Idx = 0;
+    _s4RenderPage();
+  }).catch(function(e){
+    document.getElementById('s4-preview-sub').textContent = '';
+    body.innerHTML = '<tr><td colspan="3" class="empty" style="color:var(--warn)">Could not compute the layout: '+esc(e.message||String(e))+'</td></tr>';
+  });
 }
+
+function s4Nav(d){
+  var i = _s4Idx + d;
+  if(i < 0 || i >= _s4Plan.length) return;
+  _s4Idx = i;
+  _s4RenderPage();
+}
+
+var RULE_LABEL = { column:'Column as is', json_column:'JSON column (VARIANT)', mask_hash:'Mask: hash (SHA-256)',
+  mask_last4:'Mask: last 4', exclude:'Excluded — not replicated', extra:'Into _extra', pending:'Held — not replicated',
+  sys:'Added by CDC' };
+
+function _s4RenderPage(){
+  var n = _s4Plan.length, p = _s4Plan[_s4Idx];
+  var body = document.getElementById('s4-preview-body');
+  var wrap = document.getElementById('s4-nav-wrap');
+  wrap.style.display = n > 1 ? 'flex' : 'none';
+  document.getElementById('s4-nav-label').textContent = (_s4Idx+1)+' / '+n;
+  document.getElementById('s4-prev').disabled = _s4Idx <= 0;
+  document.getElementById('s4-next').disabled = _s4Idx >= n-1;
+  if(!p){ body.innerHTML = ''; return; }
+  document.getElementById('s4-preview-sub').textContent = ' · '+esc(p.source_database||'')+'.'+esc(p.collection_name||'');
+  if(!p.ok){
+    body.innerHTML = '<tr><td colspan="3" class="empty" style="color:var(--warn)">'+esc(p.collection_name)+': '+esc(p.error||'could not be planned')+'</td></tr>';
+    return;
+  }
+  var excluded = p.columns.filter(function(c){ return c.rule==='exclude'; }).length;
+  var rows = '<tr><td colspan="3" class="sub" style="background:var(--bg)">Key: <b>'+esc((p.key||[]).join(', ')||'—')+'</b> · '+
+    p.columns.length+' source columns'+(excluded?' · '+excluded+' excluded':'')+
+    ((p.skipped||[]).length?' · skipped (unsupported): '+esc(p.skipped.map(function(s){ return s.name||s; }).join(', ')):'')+'</td></tr>';
+  p.targets.forEach(function(tg){
+    var what = tg.kind==='event' ? 'change table — every change is a row' : 'current state — updated in place'+(tg.deletes==='mark'?', deletes marked':tg.deletes==='ignore'?', deletes ignored':'');
+    rows += '<tr><td colspan="3" style="background:var(--acc-bg)"><b style="font-family:var(--mono);font-size:12px">'+esc(tg.db)+'.'+esc(tg.table)+'</b> <span class="sub">· '+esc(what)+' · key '+esc((tg.key||[]).join(', '))+'</span></td></tr>';
+    rows += tg.columns.map(function(c){
+      return '<tr><td style="font-family:var(--mono);font-size:12px">'+esc(c.name)+'</td><td class="sub">'+esc(c.type||'—')+'</td><td class="sub">'+esc(RULE_LABEL[c.rule]||c.rule||'—')+'</td></tr>';
+    }).join('');
+  });
+  body.innerHTML = rows;
+}
+
+
+
 
 // (c) Fix: real endpoint is POST /check-prerequisites, returns {checks:[{ok,text}]}
 function runPublishChecks(){
@@ -3916,38 +4072,97 @@ function runPublishChecks(){
     })
     .catch(function(e){ el.innerHTML='<div class="empty" style="color:var(--warn)">Could not run checks: '+esc(String(e))+'</div>'; });
 }
-
-// (d) Wire start_mode from the "How to apply" selection, remove approval flow
+// Publish: create (or find) the source, record the release, register every CHECKED table with
+// its write mode / delete handling / new-field policy / field rules, then start each table.
+var _publishing = false;
 function publishPipeline(){
+  if(_publishing) return;
   var connId = (document.getElementById('s1-conn')||{}).value;
   if(!connId){ toast('⚠ No connection selected'); gotoStep(1); return; }
+  var tables = _wizTables();
+  if(!tables.length){ toast('⚠ Tick at least one table in step 2'); gotoStep(2); return; }
+  if(document.getElementById('s3-naming').value==='custom' && !(document.getElementById('s3-custom-prefix').value||'').trim()){
+    toast('⚠ Enter the custom database prefix in step 3'); gotoStep(3); return;
+  }
   var note     = (document.getElementById('s4-note')||{}).value||'';
   var dbtype   = (document.getElementById('s1-dbtype')||{}).value || 'oracle';
   var srcName  = (_allConns.find(function(c){return c.id==connId;})||{}).name || ('source_'+connId);
-  var applyOpt = (document.querySelector('#s4-apply-og .opt.on b')||{}).textContent||'';
-  var startMode = applyOpt.toLowerCase().indexOf('snapshot')>=0 ? 'initial' : 'from_time';
-  var fromTime  = startMode==='from_time' ? ((document.getElementById('s4-from-time')||{}).value||'') : '';
-  var statusEl  = document.getElementById('s4-publish-status');
-  statusEl.innerHTML = '<span class="sub">Publishing…</span>';
+  var dest     = readDest('wz');
+  var statusEl = document.getElementById('s4-publish-status');
+  var rows = tables.map(function(t){ return {t:t, label:(t.schema?t.schema+'.':'')+t.name, state:'waiting', msg:''}; });
+  function draw(head){
+    statusEl.innerHTML = (head?'<div style="margin-bottom:6px">'+head+'</div>':'')+
+      '<div style="border:1px solid var(--line);border-radius:7px;overflow:hidden;max-height:260px;overflow-y:auto">'+rows.map(function(r){
+        var ic = r.state==='started'?'<b style="color:var(--ok)">✓</b>':r.state==='error'?'<b style="color:var(--err)">✕</b>':r.state==='added'?'<b style="color:var(--acc)">●</b>':'<span class="sub">…</span>';
+        return '<div style="padding:5px 10px;border-bottom:1px solid var(--line2);font-size:12px;display:flex;gap:8px"><span>'+ic+'</span><span style="font-family:var(--mono)">'+esc(r.label)+'</span><span class="sub" style="flex:1;text-align:right">'+esc(r.msg)+'</span></div>';
+      }).join('')+'</div>';
+  }
+  _publishing = true;
+  draw('<span class="sub">Publishing…</span>');
 
-  function doRelease(pipelineId){
-    apiPost('/releases', {pipeline_id:pipelineId, note:note, start_mode:startMode, from_time:fromTime||undefined}, function(){
-      statusEl.innerHTML = '<span style="color:var(--ok)">✓ Pipeline published — streaming will start shortly.</span>';
-      toast('Pipeline published ✓');
-      setTimeout(function(){ showTab('sources'); }, 1500);
-    }, function(e){ statusEl.innerHTML='<span style="color:var(--warn)">⚠ '+esc(e.message||String(e))+'</span>'; });
+  function findOrCreateSource(){
+    return _pj('POST', '/sources', {name:srcName, connection_id:parseInt(connId,10), source_type:dbtype})
+      .catch(function(e){
+        return _pj('GET', '/sources').then(function(list){
+          var ex = list.find(function(s){ return s.connection_id==connId; });
+          if(!ex) throw e;
+          return ex;
+        });
+      });
   }
 
-  apiPost('/sources', {name:srcName, connection_id:parseInt(connId,10), source_type:dbtype}, function(src){
-    doRelease(src.id);
-  }, function(e){
-    apiGet('/sources', function(list){
-      var ex = list.find(function(s){ return s.connection_id==connId; });
-      if(ex){ doRelease(ex.id); }
-      else { statusEl.innerHTML='<span style="color:var(--warn)">⚠ Could not create source: '+esc(e.message||String(e))+'</span>'; }
-    }, function(){ statusEl.innerHTML='<span style="color:var(--warn)">⚠ '+esc(e.message||String(e))+'</span>'; });
+  var srcId;
+  findOrCreateSource().then(function(src){
+    srcId = src.id;
+    return _pj('POST', '/releases', {pipeline_id:srcId, note:note, start_mode:'initial'});
+  }).then(function(){
+    var chain = Promise.resolve();
+    rows.forEach(function(r){
+      chain = chain.then(function(){
+        r.msg = 'reading columns…'; draw('<span class="sub">Registering tables…</span>');
+        return wizCols(r.t).then(function(w){
+          var spec = _wizSpec(r.t, w, dest);
+          spec.new_field_policy = dest.new_field_policy;
+          spec.hold_sensitive   = dest.hold_sensitive;
+          r.msg = 'registering…'; draw('<span class="sub">Registering tables…</span>');
+          return _pj('POST', '/process/'+srcId+'/tables/add', spec);
+        }).then(function(){
+          r.state = 'added'; r.msg = 'registered with its settings';
+        }).catch(function(e){
+          r.state = 'error'; r.msg = e.message||String(e);
+        });
+      });
+    });
+    return chain;
+  }).then(function(){
+    var chain = Promise.resolve();
+    rows.forEach(function(r){
+      if(r.state !== 'added') return;
+      chain = chain.then(function(){
+        r.msg = 'starting (initial snapshot, then changes)…'; draw('<span class="sub">Starting tables…</span>');
+        return _pj('POST', '/process/'+srcId+'/tables/add', {source_database:_wizDb(r.t), collection_name:r.t.name, resume_only:true, start_mode:'initial'})
+          .then(function(res){
+            if(res.start && res.start.mode){ r.state = 'started'; r.msg = 'started — '+res.start.mode; }
+            else { r.state = 'error'; r.msg = res.note || 'registered, but the job did not start'; }
+          }).catch(function(e){ r.state = 'error'; r.msg = 'registered, but start failed: '+(e.message||e); });
+      });
+    });
+    return chain;
+  }).then(function(){
+    _publishing = false;
+    var okN = rows.filter(function(r){ return r.state==='started'; }).length;
+    var head = '<span style="color:'+(okN===rows.length?'var(--ok)':'var(--warn)')+'">'+(okN===rows.length?'✓':'⚠')+' '+okN+' of '+rows.length+' table(s) started.</span>'+
+      (okN<rows.length ? ' <span class="sub">Fix the red ones from the source page (Actions → Start).</span>' : '');
+    draw(head);
+    toast(okN+'/'+rows.length+' tables started');
+    if(okN){ _srcMetrics = {}; setTimeout(function(){ showTab('sources'); }, 4000); }
+  }).catch(function(e){
+    _publishing = false;
+    statusEl.innerHTML = '<span style="color:var(--warn)">⚠ '+esc(e.message||String(e))+'</span>';
   });
 }
+
+
 
 // ═══════════════════════════════════════════════════════════
 // SETUP — step navigation
@@ -3977,6 +4192,7 @@ function renderRulesList(){
     ? _rules.map(function(r,i){ return '<div style="display:flex;align-items:center;gap:8px;padding:5px 0;border-bottom:1px solid var(--line2)"><span style="font-family:var(--mono);flex:1">'+esc(r.field)+'</span><span class="chip">'+esc(r.action)+'</span><button class="btn sm d" onclick="removeRule('+i+')">×</button></div>'; }).join('')
     : '<div class="sub" style="padding:8px 0">No rules yet.</div>';
   renderRulesChips();
+  _wizRenderRows();   // a name rule changes the default of matching columns
 }
 function renderRulesChips(){
   document.getElementById('s2-rules-chips').innerHTML = _rules.map(function(r){
@@ -4005,14 +4221,10 @@ function optPick(el){
   var wasOn = el.classList.contains('on');
   // Always deselect all in this group first
   og.querySelectorAll('.opt').forEach(function(o){ o.classList.remove('on'); });
-  // Toggle: if it was already selected, clicking again deselects (leaves none selected)
-  if(!wasOn) el.classList.add('on');
-  // Special: "Changes only, from a time" shows a datetime picker
-  if(og.id === 's4-apply-og'){
-    var selText = (og.querySelector('.opt.on b')||{}).textContent||'';
-    var wrap = document.getElementById('s4-from-time-wrap');
-    if(wrap) wrap.style.display = selText.toLowerCase().indexOf('time')>=0 ? '' : 'none';
-  }
+  // Toggle: if it was already selected, clicking again deselects (leaves none selected).
+  // Write-mode / delete / new-field groups (data-radio) always keep one choice.
+  if(!wasOn || og.dataset.radio) el.classList.add('on');
+  if(og.dataset.change && window[og.dataset.change]) window[og.dataset.change](og);
 }
 function setCollMode(el,mode){
   _connMode=mode;
@@ -4301,7 +4513,9 @@ function openAddTableModal(){
   // Reset step 3
   document.getElementById('at-unique-col-wrap').style.display = 'none';
   var uniEl = document.getElementById('at-unique-col'); if(uniEl) uniEl.value = '';
-  document.getElementById('at-step3-summary').innerHTML = '';
+  document.getElementById('at-step5-summary').innerHTML = '';
+  _atState = {}; _atDone = {}; _atFIdx = 0;
+  document.getElementById('at-dest-cards').innerHTML = destCardsHtml('at');
   document.getElementById('at-status').innerHTML = '';
   var addBtn = document.getElementById('at-add-btn');
   if(addBtn){ addBtn.disabled=false; addBtn.textContent='Add table'; }
@@ -4319,7 +4533,7 @@ function openAddTableModal(){
 // ── Step navigation ───────────────────────────────────────────────────────────
 
 function _atShowStep(n){
-  [1,2,3].forEach(function(i){
+  [1,2,3,4,5].forEach(function(i){
     var el = document.getElementById('at-step'+i);
     if(el) el.style.display = (i===n) ? '' : 'none';
   });
@@ -4417,14 +4631,64 @@ function _atRenderChecks(checks, schema, tblName){
   _atChecksResult = checks;
 }
 
-function atGoStep3(){
-  var schema  = _atEffectiveSchema();
-  var checked = _atGetCheckedTables();
-  if(!checked.length){
-    var selVal = _atGetSelVal('at-table-sel');
-    if(selVal) checked = [selVal];
-  }
+// ── Step 3: how each column lands in Doris (one table per page) ──────────────
+var _atState = {};     // 'schema|table' → {cols, user}   (see shared field-rule helpers)
+var _atDone  = {};     // tables already added by an earlier try of this dialog
+var _atFIdx  = 0;      // table shown on the Fields page
+
+function _atWizCols(schema, tbl){
+  var key = schema+'|'+tbl;
+  var w = _atState[key] || (_atState[key] = {cols:null, user:{}, nameRules:false});
+  if(w.cols) return Promise.resolve(w);
+  var url = '/connections/'+_atConnId+'/columns?table='+encodeURIComponent(tbl)+
+            (schema?'&schema='+encodeURIComponent(schema)+'&database='+encodeURIComponent(schema):'');
+  return _pj('GET', url).then(function(cols){ w.cols = cols || []; return w; });
+}
+
+function atGoFields(){
+  _atFIdx = 0;
   _atShowStep(3);
+  _atRenderFieldsPage();
+}
+
+function atFieldNav(d){
+  var n = _atCheckedOrSingle().length;
+  var i = _atFIdx + d;
+  if(i < 0 || i >= n) return;
+  _atFIdx = i;
+  _atRenderFieldsPage();
+}
+
+function _atRenderFieldsPage(){
+  var schema = _atEffectiveSchema();
+  var list = _atCheckedOrSingle();
+  var tbl = list[_atFIdx];
+  var tb = document.getElementById('at-f-tbody');
+  document.getElementById('at-f-title').textContent = schema+'.'+tbl;
+  document.getElementById('at-f-nav-label').textContent = list.length > 1 ? (_atFIdx+1)+' / '+list.length : '';
+  document.getElementById('at-f-prev').style.display = document.getElementById('at-f-next').style.display = list.length > 1 ? '' : 'none';
+  document.getElementById('at-f-prev').disabled = _atFIdx <= 0;
+  document.getElementById('at-f-next').disabled = _atFIdx >= list.length-1;
+  document.getElementById('at-f-sub').textContent = 'Loading…';
+  tb.innerHTML = '<tr><td colspan="4" class="empty">Loading…</td></tr>';
+  _atWizCols(schema, tbl).then(function(w){
+    if(_atCheckedOrSingle()[_atFIdx] !== tbl) return;   // user moved on
+    document.getElementById('at-f-sub').textContent = '· '+w.cols.length+' columns';
+    tb.innerHTML = fieldRowsHtml('at', schema+'|'+tbl, w);
+  }).catch(function(e){
+    document.getElementById('at-f-sub').textContent = '';
+    tb.innerHTML = '<tr><td colspan="4" class="empty" style="color:var(--warn)">Could not load the columns: '+esc(e.message||String(e))+'</td></tr>';
+  });
+}
+
+// ── Step 4: write mode, deletes, new fields ──────────────────────────────────
+function atGoDest(){ _atShowStep(4); }
+
+// ── Step 5: confirm ──────────────────────────────────────────────────────────
+function atGoConfirm(){
+  var schema  = _atEffectiveSchema();
+  var checked = _atCheckedOrSingle();
+  _atShowStep(5);
 
   // Build PK banner
   var bannerEl = document.getElementById('at-pk-banner');
@@ -4460,12 +4724,23 @@ function atGoStep3(){
       '</ul>'
     : '<b style="font-family:var(--mono)">'+esc(schema)+'.'+esc(checked[0] || '—')+'</b>';
 
-  document.getElementById('at-step3-summary').innerHTML =
+  var dest = readDest('at');
+  function draw(){ document.getElementById('at-step5-summary').innerHTML =
     '<div style="display:grid;grid-template-columns:140px 1fr;gap:6px 10px;font-size:13px">'+
     '<span class="sub">Source table'+(checked.length>1?'s':'')+'</span>'+tableListHtml+
     '<span class="sub">Doris target</span><span style="font-family:var(--mono)">'+esc(dorisDb)+'.'+esc(dorisTbl)+'</span>'+
-    '<span class="sub">Initial state</span><b>Configured</b> <span class="sub">(use Data Refresh to load data)</span>'+
-    '</div>';
+    '<span class="sub">Write mode</span><b>'+esc(optLabel(WRITE_MODE_OPTS, dest.write_mode))+'</b>'+
+    '<span class="sub">Deletes</span><b>'+esc(dest.write_mode==='append_every_change' ? 'recorded as _cdc_op = D' : optLabel(DELETE_OPTS, dest.delete_mode))+'</b>'+
+    '<span class="sub">New fields</span><b>'+esc(optLabel(NEWFIELD_OPTS, dest.new_field_policy))+(dest.hold_sensitive?' · sensitive-looking ones held':'')+'</b>'+
+    '<span class="sub">Field rules</span><span>'+checked.map(function(t){
+        var w = _atState[schema+'|'+t];
+        var n = w && w.cols ? Object.keys(collectRules(w)).length : null;
+        return esc(t)+': '+(n===null ? 'reading columns…' : n+' column'+(n!==1?'s':'')+' not plain');
+      }).join('<br>')+'</span>'+
+    '<span class="sub">Initial state</span><span><b>Configured</b> <span class="sub">(use Start or Data Refresh to load data)</span></span>'+
+    '</div>'; }
+  draw();
+  Promise.all(checked.map(function(t){ return _atWizCols(schema, t); })).then(draw, function(){});
   if(addBtn){ addBtn.disabled=false; addBtn.textContent=checked.length>1?'Add '+checked.length+' tables':'Add table'; }
 }
 
@@ -4895,95 +5170,80 @@ function atLoadTMs(){ /* moved to Data Refresh */ }
 function onAtTMChange(){ /* moved to Data Refresh */ }
 function atRecomputeParallel(){ /* moved to Data Refresh */ }
 
-// ── Execute add table (Step 3 confirm) ───────────────────────────────────────
+// ── Execute add table (final confirm step) ───────────────────────────────────
+// Every selected table is registered with its write mode, delete handling,
+// new-field policy and per-column rules (all stored in the CDC database).
 
-function execAddTable(){
-  var schema   = _atEffectiveSchema();
-  var checked  = _atGetCheckedTables();
+function _atCheckedOrSingle(){
+  var checked = _atGetCheckedTables();
   if(!checked.length){
     var selVal = _atGetSelVal('at-table-sel');
     if(selVal) checked = [selVal];
   }
+  return checked;
+}
+
+function execAddTable(){
+  var schema   = _atEffectiveSchema();
+  var checked  = _atCheckedOrSingle();
   if(!checked.length){ toast('⚠ Select at least one table first'); return; }
 
   var dorisDb   = _atGetSelVal('at-doris-db-sel');
   var dorisTbl  = checked.length === 1 ? _atGetSelVal('at-doris-tbl-sel') : '';
   var uniqueCol = (document.getElementById('at-unique-col').value||'').trim();
+  var dest      = readDest('at');
 
   var statusEl = document.getElementById('at-status');
   var addBtn   = document.getElementById('at-add-btn');
 
-  // Single table path
-  if(checked.length === 1){
-    var tblName = checked[0];
-    if(!_atHasPK && !uniqueCol){
-      var uniWrap = document.getElementById('at-unique-col-wrap');
-      if(uniWrap){ uniWrap.style.outline='2px solid var(--err)'; }
-      toast('⚠ No PK on this table — enter a unique column above');
-      return;
-    }
-    statusEl.innerHTML = '<span class="sub">Adding table…</span>';
-    if(addBtn){ addBtn.disabled=true; addBtn.textContent='Adding…'; }
-    var body = { source_database: schema, collection_name: tblName };
-    if(dorisDb)   body.doris_db      = dorisDb;
-    if(dorisTbl)  body.doris_table   = dorisTbl;
-    if(uniqueCol) body.unique_column = uniqueCol;
-
-    apiPost('/process/'+_curSrcId+'/tables/add', body, function(r){
-      var status = r.status || 'configured';
-      statusEl.innerHTML =
-        '<span style="color:var(--ok)">✓ Table added — status: <b>'+esc(status)+'</b></span>'+
-        '<div style="margin-top:6px;font-size:12px;color:var(--mute)">The table is now configured. Use <b>Actions → Data Refresh</b> to start the initial load.</div>';
-      var checks = r.checks_run || [];
-      if(checks.length){
-        var passed = checks.filter(function(c){ return c.ok; }).length;
-        statusEl.innerHTML += '<div style="margin-top:4px;font-size:12px;color:var(--mute)">Checks: '+passed+'/'+checks.length+' passed</div>';
-      }
-      toast('Table added ✓');
-      setTimeout(function(){ closeModal('add-table-modal'); _loadCollectionsForSource(_curSrcId); }, 1800);
-    }, function(e){
-      var msg = e.message || String(e);
-      statusEl.innerHTML = '<span style="color:var(--err)">⚠ '+esc(msg)+'</span>';
-      if(addBtn){ addBtn.disabled=false; addBtn.textContent='Add table'; }
-    });
+  if(checked.length === 1 && !_atHasPK && !uniqueCol){
+    var uniWrap = document.getElementById('at-unique-col-wrap');
+    if(uniWrap){ uniWrap.style.outline='2px solid var(--err)'; }
+    toast('⚠ No PK on this table — enter a unique column above');
     return;
   }
-
-  // ── Multi-table path ──────────────────────────────────────────────────────
-  statusEl.innerHTML = '<span class="sub">Adding '+checked.length+' tables…</span>';
+  statusEl.innerHTML = '<span class="sub">Adding '+(checked.length>1?checked.length+' tables':'table')+'…</span>';
   if(addBtn){ addBtn.disabled=true; addBtn.textContent='Adding…'; }
 
-  var bulkBody = {
-    tables: checked.map(function(t){
-      var item = { source_database: schema, collection_name: t };
-      if(dorisDb) item.doris_db = dorisDb;
-      return item;
-    })
-  };
-
-  apiPost('/process/'+_curSrcId+'/tables/add-bulk', bulkBody, function(r){
-    var succeeded = r.succeeded || 0;
-    var failed    = r.failed    || 0;
-    var total     = r.total     || checked.length;
-    var color     = failed > 0 ? 'var(--warn)' : 'var(--ok)';
-    statusEl.innerHTML =
-      '<span style="color:'+color+'">'+(failed>0?'⚠':'✓')+' '+succeeded+'/'+total+' tables added successfully</span>';
-    if(failed > 0){
-      var failedItems = (r.results||[]).filter(function(x){ return !x.ok; });
-      statusEl.innerHTML +=
-        '<div style="margin-top:8px;border:1px solid var(--line);border-radius:7px;overflow:hidden">'+
-        failedItems.map(function(x){
-          return '<div style="padding:6px 12px;border-bottom:1px solid var(--line2);font-size:12px;color:var(--err)">✕ '+esc(x.table)+': '+esc(x.error||'')+'</div>';
-        }).join('')+'</div>';
+  var results = [];
+  var chain = Promise.resolve();
+  checked.forEach(function(tblName){
+    chain = chain.then(function(){
+      var dkey = schema+'|'+tblName;
+      if(_atDone[dkey]){ results.push({table:tblName, ok:true}); return; }   // added by an earlier try
+      return _atWizCols(schema, tblName).then(function(w){
+        var body = { source_database: schema, collection_name: tblName,
+                     write_mode: dest.write_mode, delete_mode: dest.delete_mode,
+                     new_field_policy: dest.new_field_policy, hold_sensitive: dest.hold_sensitive,
+                     field_rules: collectRules(w) };
+        if(dorisDb)   body.doris_db      = dorisDb;
+        if(dorisTbl)  body.doris_table   = dorisTbl;
+        if(uniqueCol) body.unique_column = uniqueCol;
+        return _pj('POST', '/process/'+_curSrcId+'/tables/add', body)
+          .then(function(r){ _atDone[dkey] = true; results.push({table:tblName, ok:true, r:r}); })
+          .catch(function(e){ results.push({table:tblName, ok:false, error:e.message||String(e)}); });
+      }).catch(function(e){ results.push({table:tblName, ok:false, error:'Could not read the columns: '+(e.message||e)}); });
+    });
+  });
+  chain.then(function(){
+    var okN = results.filter(function(x){ return x.ok; }).length;
+    var failed = results.filter(function(x){ return !x.ok; });
+    var color = failed.length ? 'var(--warn)' : 'var(--ok)';
+    statusEl.innerHTML = '<span style="color:'+color+'">'+(failed.length?'⚠':'✓')+' '+okN+'/'+results.length+' table'+(results.length!==1?'s':'')+' added</span>';
+    if(failed.length){
+      statusEl.innerHTML += '<div style="margin-top:8px;border:1px solid var(--line);border-radius:7px;overflow:hidden">'+
+        failed.map(function(x){ return '<div style="padding:6px 12px;border-bottom:1px solid var(--line2);font-size:12px;color:var(--err)">✕ '+esc(x.table)+': '+esc(x.error)+'</div>'; }).join('')+'</div>';
     }
-    if(succeeded > 0) statusEl.innerHTML += '<div style="margin-top:6px;font-size:12px;color:var(--mute)">Use <b>Bulk Data Refresh</b> or <b>capture/start</b> to begin replication.</div>';
-    toast(succeeded+'/'+total+' tables added ✓');
-    setTimeout(function(){ closeModal('add-table-modal'); _loadCollectionsForSource(_curSrcId); }, 2000);
-  }, function(e){
-    statusEl.innerHTML = '<span style="color:var(--err)">⚠ '+esc(e.message||String(e))+'</span>';
-    if(addBtn){ addBtn.disabled=false; addBtn.textContent='Add '+checked.length+' tables'; }
+    if(okN) statusEl.innerHTML += '<div style="margin-top:6px;font-size:12px;color:var(--mute)">The settings are stored. Use <b>Actions → Start</b> (or Data Refresh) to begin replication.</div>';
+    toast(okN+'/'+results.length+' tables added ✓');
+    if(failed.length && addBtn){ addBtn.disabled=false; addBtn.textContent='Retry'; }
+    if(okN){
+      _loadCollectionsForSource(_curSrcId);
+      if(!failed.length) setTimeout(function(){ closeModal('add-table-modal'); }, 1800);
+    }
   });
 }
+
 
 // ── Checkbox bulk actions bar ─────────────────────────────────────────────────
 
@@ -5347,49 +5607,6 @@ function execDataRefresh(){
   }, function(e){
     statusEl.innerHTML = '<span style="color:var(--err)">⚠ '+esc(e.message||String(e))+'</span>';
     if(btn){ btn.disabled=false; btn.textContent='Start bulk data refresh'; }
-  });
-}
-
-// ── Field rule modal ─────────────────────────────────────────────────────────
-
-function openFieldRuleModal(colId, fieldName, currentLandsAs){
-  document.getElementById('frm-title').textContent = 'Rule for field: '+fieldName;
-  document.getElementById('frm-field').value = fieldName;
-  document.getElementById('frm-action').value = currentLandsAs || 'column';
-  document.getElementById('frm-status').innerHTML = '';
-  onFrmActionChange();
-  // Store colId in a data attribute
-  document.getElementById('field-rule-modal').dataset.colId = colId;
-  document.getElementById('field-rule-modal').classList.add('open');
-}
-
-function onFrmActionChange(){
-  var val = document.getElementById('frm-action').value;
-  var hint = document.getElementById('frm-mask-hint');
-  if(hint) hint.style.display = val.startsWith('mask') ? '' : 'none';
-}
-
-function execFieldRule(){
-  var colId     = document.getElementById('field-rule-modal').dataset.colId;
-  var fieldName = document.getElementById('frm-field').value;
-  var action    = document.getElementById('frm-action').value;
-  var statusEl  = document.getElementById('frm-status');
-  statusEl.innerHTML = '<span class="sub">Saving…</span>';
-
-  var maskType = action.startsWith('mask') ? action : null;
-  var landsAs  = action;
-
-  apiPost('/collections/'+colId+'/field-rule', {field_name: fieldName, lands_as: landsAs, mask_type: maskType}, function(r){
-    statusEl.innerHTML = '<span style="color:var(--ok)">✓ Rule saved permanently</span>';
-    toast('Field rule saved ✓');
-    setTimeout(function(){
-      closeModal('field-rule-modal');
-      apiGet('/collections/'+colId+'/fields', function(fields){
-        renderFieldsFromApi(fields, colId);
-      });
-    }, 800);
-  }, function(e){
-    statusEl.innerHTML = '<span style="color:var(--err)">⚠ '+esc(e.message||String(e))+'</span>';
   });
 }
 
@@ -6055,6 +6272,7 @@ showSourceDetail = function(srcId){
 // ═══════════════════════════════════════════════════════════
 // INIT
 // ═══════════════════════════════════════════════════════════
+document.getElementById('wz-dest-cards').innerHTML = destCardsHtml('wz');
 loadConnections();
 loadSources();
 loadAlerts();
