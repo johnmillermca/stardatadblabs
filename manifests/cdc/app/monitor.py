@@ -122,51 +122,43 @@ def write_log_line(pipeline_id: int, phase: str, level: str, message: str) -> No
 # and log those alongside the current rate.  This tells the user exactly how
 # many rows moved in the last 30 s, not how many have moved since the job started.
 # ─────────────────────────────────────────────────────────────────────────────
-_prev_metrics: dict[int, dict] = {}   # {pipeline_id: {src_rows, sink_rows, sink_bytes, flushes, ts}}
+_prev_metrics: dict[int, dict] = {}   # {pipeline_id: {"jobs": {jid: counters}, "ts"}}
 _last_periodic: dict[tuple[int, str], str] = {}
 
 
-def _compute_delta(pipeline_id: int, src_rows: float, sink_rows: float,
-                   sink_bytes: float, sink_flushes: float) -> dict:
+def _compute_delta(pipeline_id: int, per_job: dict) -> dict:
     """
-    Return per-interval deltas vs the previous cycle snapshot.
-    Also updates _prev_metrics in place.
+    Return per-interval deltas vs the previous cycle.
+
+    per_job = {flink_job_id: {"src": .., "sink": .., "bytes": .., "flushes": ..}} holds the
+    CUMULATIVE counters of every live job.  Deltas are computed PER JOB and then summed, so a
+    job that appears (table started / refreshed) or disappears (table stopped) can never make
+    the pipeline total go backwards and hide rows.  A job seen for the first time counts in
+    full: its counters started at 0 when it was submitted.
     """
     now  = datetime.utcnow().timestamp()
     prev = _prev_metrics.get(pipeline_id)
+    _prev_metrics[pipeline_id] = {"jobs": per_job, "ts": now}
     if prev is None:
-        # First cycle — no delta to report yet, store baseline
-        _prev_metrics[pipeline_id] = {
-            "src_rows":    src_rows,
-            "sink_rows":   sink_rows,
-            "sink_bytes":  sink_bytes,
-            "sink_flushes": sink_flushes,
-            "ts":          now,
-        }
+        # First cycle after monitor start — no baseline yet
         return {"first_cycle": True,
                 "src_delta": 0, "sink_delta": 0, "bytes_delta": 0,
                 "flush_delta": 0, "interval_s": 0}
 
-    elapsed = max(now - prev["ts"], 1.0)  # seconds since last cycle (avoid /0)
-    src_delta   = max(0, int(src_rows   - prev["src_rows"]))
-    sink_delta  = max(0, int(sink_rows  - prev["sink_rows"]))
-    bytes_delta = max(0, sink_bytes - prev["sink_bytes"])
-    flush_delta = max(0, int(sink_flushes - prev["sink_flushes"]))
-
-    _prev_metrics[pipeline_id] = {
-        "src_rows":    src_rows,
-        "sink_rows":   sink_rows,
-        "sink_bytes":  sink_bytes,
-        "sink_flushes": sink_flushes,
-        "ts":          now,
-    }
+    out = {"src": 0, "sink": 0, "bytes": 0.0, "flushes": 0, "dropped": 0}
+    for jid, cur in per_job.items():
+        old = prev["jobs"].get(jid, {})
+        for k in out:
+            d = cur[k] - old.get(k, 0)
+            out[k] += d if d > 0 else (cur[k] if jid not in prev["jobs"] else 0)
     return {
         "first_cycle":  False,
-        "src_delta":    src_delta,
-        "sink_delta":   sink_delta,
-        "bytes_delta":  bytes_delta,
-        "flush_delta":  flush_delta,
-        "interval_s":   round(elapsed, 1),
+        "src_delta":    int(out["src"]),
+        "sink_delta":   int(out["sink"]),
+        "bytes_delta":  out["bytes"],
+        "flush_delta":  int(out["flushes"]),
+        "dropped_delta": int(out["dropped"]),
+        "interval_s":   round(max(now - prev["ts"], 1.0), 1),
     }
 
 
@@ -441,8 +433,41 @@ async def collect_metrics() -> None:
                 continue
 
             try:
+                # Each table runs as its own Flink job named cdc-capture-<type>-<pid>[-<table>].
+                # Aggregate over ALL live jobs of this pipeline, not only the tracked one.
+                prefix = f"cdc-capture-{p.source_type.lower()}-{p.id}"
+                try:
+                    sibling_ids = [
+                        j["jid"] for j in (await _flink_get("/jobs/overview")).get("jobs", [])
+                        if j.get("state") == "RUNNING"
+                        and (j.get("name") == prefix or j.get("name", "").startswith(prefix + "-"))
+                    ]
+                except Exception:
+                    sibling_ids = []
                 overview = await _flink_get(f"/jobs/{monitor_job_id}")
+                if overview.get("state") != "RUNNING" and sibling_ids:
+                    # tracked job was stopped (e.g. one table stopped) but others still run
+                    monitor_job_id = sibling_ids[0]
+                    overview = await _flink_get(f"/jobs/{monitor_job_id}")
                 state = overview.get("state", "UNKNOWN")
+                if monitor_job_id not in sibling_ids and state == "RUNNING":
+                    sibling_ids.append(monitor_job_id)
+                if not sibling_ids:
+                    sibling_ids = [monitor_job_id]
+                vertex_iter: list = []
+                job_restored: dict = {}
+                job_streaming: dict = {}
+                for _sj in sibling_ids:
+                    _ov = overview if _sj == monitor_job_id else await _flink_get(f"/jobs/{_sj}")
+                    vertex_iter += [(_sj, _v) for _v in _ov.get("vertices", [])]
+                    job_streaming[_sj] = False
+                    try:
+                        # Flink reports a restore from checkpoint/savepoint (our table
+                        # Start, or a failover) — that is never an initial snapshot.
+                        _ck = await _flink_get(f"/jobs/{_sj}/checkpoints")
+                        job_restored[_sj] = bool(_ck.get("latest", {}).get("restored"))
+                    except Exception:
+                        job_restored[_sj] = False
 
                 status_map = {
                     "RUNNING":    "running",
@@ -498,10 +523,11 @@ async def collect_metrics() -> None:
                 sink_rows_doris_total= 0.0
                 sink_flushes_ok      = 0.0
                 sink_load_bytes      = 0.0
+                per_job: dict        = {}
                 source_idle_ms       = 0.0
 
                 try:
-                    for v in overview.get("vertices", []):
+                    for _jid, v in vertex_iter:
                         vid = v["id"]
 
                         def _agg(raw: list, suffix: str) -> float:
@@ -529,7 +555,7 @@ async def collect_metrics() -> None:
 
                         try:
                             meta = await _flink_get(
-                                f"/jobs/{monitor_job_id}/vertices/{vid}/metrics"
+                                f"/jobs/{_jid}/vertices/{vid}/metrics"
                             )
                             all_ids = [m["id"] for m in (meta if isinstance(meta, list) else [])]
                         except Exception:
@@ -544,12 +570,16 @@ async def collect_metrics() -> None:
                         ]
                         src_wanted = [i for i in all_ids if any(
                             i.endswith(f".{s}") or i.endswith(f"_{s}") for s in src_sfxs)]
+                        # DropUpdateBefore discards the UPDATE_BEFORE image of every UPDATE
+                        # (scan.full-changelog) — its in/out difference is rows never sent to Doris.
+                        src_wanted += [i for i in all_ids if ".DropUpdateBefore[" in i
+                                       and i.endswith(".numRecordsIn") and i not in src_wanted]
                         src_raw: list = []
                         for _ci in range(0, len(src_wanted), 20):
                             _chunk = src_wanted[_ci:_ci + 20]
                             try:
                                 _r = await _flink_get(
-                                    f"/jobs/{monitor_job_id}/vertices/{vid}/metrics"
+                                    f"/jobs/{_jid}/vertices/{vid}/metrics"
                                     f"?get={','.join(_chunk)}"
                                 )
                                 if isinstance(_r, list):
@@ -557,15 +587,22 @@ async def collect_metrics() -> None:
                             except Exception:
                                 pass
 
-                        src_rows_out_total += _agg(src_raw, "numRecordsOut")
-                        src_rate = _agg(src_raw, "numRecordsOutPerSecond")
+                        # Only the CDC source operator: every chained operator (DropUpdateBefore,
+                        # ConstraintEnforcer, ...) reports its own numRecordsOut, which would
+                        # multiply the captured rows by the chain length.
+                        src_only = [m for m in src_raw if "Source__" in m.get("id", "")] or src_raw
+                        src_rows_out_total += _agg(src_only, "numRecordsOut")
+                        src_rate = _agg(src_only, "numRecordsOutPerSecond")
                         if src_rate > 0:
-                            changes_per_sec = src_rate
-                        source_idle_ms = _agg(src_raw, "sourceIdleTime")
+                            changes_per_sec = (changes_per_sec or 0.0) + src_rate
+                        _idle = _agg(src_raw, "sourceIdleTime")
+                        source_idle_ms = max(source_idle_ms, _idle)
 
                         raw_lag = _agg(src_raw, "currentEmitEventTimeLag")
                         if raw_lag > 0:
-                            lag_ms = int(raw_lag)
+                            lag_ms = max(lag_ms or 0, int(raw_lag))
+                        if raw_lag > 0 or _idle > 10_000:
+                            job_streaming[_jid] = True
 
                         if p.source_type == "oracle":
                             scn_hi = _agg(src_raw, "debezium.current_scn")
@@ -593,7 +630,7 @@ async def collect_metrics() -> None:
                             _chunk = sink_wanted[_ci:_ci + 20]
                             try:
                                 _r = await _flink_get(
-                                    f"/jobs/{monitor_job_id}/vertices/{vid}/metrics"
+                                    f"/jobs/{_jid}/vertices/{vid}/metrics"
                                     f"?get={','.join(_chunk)}"
                                 )
                                 if isinstance(_r, list):
@@ -606,26 +643,35 @@ async def collect_metrics() -> None:
                         sink_flushes_ok       += _agg(sink_raw, "totalFlushSucceededNumber")
                         sink_load_bytes       += _agg(sink_raw, "totalFlushLoadBytes")
 
+                        _pj = per_job.setdefault(_jid, {"src": 0.0, "_sent": 0.0, "_doris": 0.0,
+                                                        "bytes": 0.0, "flushes": 0.0, "dropped": 0.0})
+                        _dub = [m for m in src_raw if ".DropUpdateBefore[" in m.get("id", "")]
+                        _pj["dropped"] += max(0.0, _agg(_dub, "numRecordsIn") - _agg(_dub, "numRecordsOut"))
+                        _pj["src"]     += _agg(src_only, "numRecordsOut")
+                        _pj["_sent"]   += _agg(sink_raw, "numRecordsSend")
+                        _pj["_doris"]  += _agg(sink_raw, "totalFlushLoadedRows")
+                        _pj["bytes"]   += _agg(sink_raw, "totalFlushLoadBytes")
+                        _pj["flushes"] += _agg(sink_raw, "totalFlushSucceededNumber")
+
                     # ── Phase detection (unified for all source types) ────────
                     # lag_ms = -1 from Debezium = CDC streaming active, no pending lag.
                     # lag_ms = None = no lag info yet (snapshot / restarting).
                     # source_idle_ms > 10 s = streaming has begun (source idle waiting).
-                    is_streaming = lag_ms is not None
-                    is_idle      = source_idle_ms > 10_000
-                    load_phase   = "incremental" if (is_streaming or is_idle) else "initial_load"
+                    # A job restored from a checkpoint/savepoint is by definition not doing
+                    # an initial snapshot.  Only a freshly-started job that has not yet
+                    # reached streaming is "initial_load"; the pipeline is "initial_load"
+                    # while ANY of its jobs is.
+                    snapshotting = [j for j in sibling_ids
+                                    if not job_restored.get(j) and not job_streaming.get(j)]
+                    load_phase   = "initial_load" if snapshotting else "incremental"
 
                     # ── Compute DELTA metrics (rows in this 30-s interval) ────
                     # We store the previous cumulative snapshot and subtract it.
                     # This shows "5,432 rows captured in the last 30 s" rather than
                     # a pointless total like "1,200,321 rows since job started".
-                    sink_rows_cum = sink_rows_doris_total or sink_rows_sent_total
-                    delta = _compute_delta(
-                        p.id,
-                        src_rows      = src_rows_out_total,
-                        sink_rows     = sink_rows_cum,
-                        sink_bytes    = sink_load_bytes,
-                        sink_flushes  = sink_flushes_ok,
-                    )
+                    for _pj in per_job.values():
+                        _pj["sink"] = _pj["_doris"] or _pj["_sent"]
+                    delta = _compute_delta(p.id, per_job)
 
                     # On the very first cycle we have no previous snapshot so
                     # we skip the log line and just store the baseline.
@@ -638,7 +684,14 @@ async def collect_metrics() -> None:
                         bytes_d = delta["bytes_delta"]
                         ivl     = delta["interval_s"]
 
+                        drop_d     = min(delta["dropped_delta"], src_d)
                         src_d_fmt  = f"+{src_d:,}" if src_d > 0 else "0"
+                        if drop_d > 0:
+                            # explain the gap between source records and rows sent to Doris
+                            src_d_fmt += (f" source records ({src_d - drop_d:,} changes + {drop_d:,} "
+                                          f"update before-images dropped)")
+                        else:
+                            src_d_fmt += " rows"
                         sink_d_fmt = f"+{sink_d:,}" if sink_d > 0 else "0"
                         bytes_d_fmt = (
                             f"+{bytes_d/1024/1024:.2f} MB" if bytes_d >= 1024*1024
@@ -646,12 +699,9 @@ async def collect_metrics() -> None:
                             else f"+{int(bytes_d)} B" if bytes_d > 0
                             else "0 B"
                         )
-                        # Current live rate from Flink (rows/s at this instant)
-                        rate_fmt = (
-                            f"{changes_per_sec:.1f} rows/s"
-                            if changes_per_sec and changes_per_sec > 0.001
-                            else "0.0 rows/s"
-                        )
+                        # Rate over this same interval, so it always agrees with captured=
+                        # (Flink's numRecordsOutPerSecond is a stale sliding average).
+                        rate_fmt = f"{(src_d / ivl if ivl else 0):.1f} rows/s"
                         # Normalise lag: -1 means CDC active / no pending events
                         lag_display = lag_ms if (lag_ms is not None and lag_ms >= 0) else None
                         lag_fmt     = (f"{lag_display:,}ms" if lag_display is not None else "—")
@@ -671,7 +721,7 @@ async def collect_metrics() -> None:
                                 oracle_extra += f" | scn=[{redo_log_scn_low},{redo_log_scn_high}]"
                             write_periodic_log_line(p.id, phase_tag, "INFO",
                                 f"Oracle LogMiner [{load_phase}] "
-                                f"captured={src_d_fmt} rows | "
+                                f"captured={src_d_fmt} | "
                                 f"landed_in_doris={sink_d_fmt} rows | "
                                 f"data={bytes_d_fmt} | "
                                 f"rate={rate_fmt} | "
@@ -682,7 +732,7 @@ async def collect_metrics() -> None:
                         elif p.source_type == "postgresql":
                             write_periodic_log_line(p.id, phase_tag, "INFO",
                                 f"PostgreSQL WAL [{load_phase}] "
-                                f"captured={src_d_fmt} rows | "
+                                f"captured={src_d_fmt} | "
                                 f"landed_in_doris={sink_d_fmt} rows | "
                                 f"data={bytes_d_fmt} | "
                                 f"rate={rate_fmt} | "
@@ -692,7 +742,7 @@ async def collect_metrics() -> None:
                         elif p.source_type == "mongodb":
                             write_periodic_log_line(p.id, phase_tag, "INFO",
                                 f"MongoDB [{load_phase}] "
-                                f"captured={src_d_fmt} rows | "
+                                f"captured={src_d_fmt} | "
                                 f"landed_in_doris={sink_d_fmt} rows | "
                                 f"data={bytes_d_fmt} | "
                                 f"rate={rate_fmt} | "

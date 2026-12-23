@@ -21,6 +21,7 @@ Endpoints:
 from __future__ import annotations
 
 import os
+import re
 from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
@@ -285,7 +286,27 @@ async def live_progress(source_id: int, flink_job_id: Optional[str] = Query(None
             state   = job.get("state", "UNKNOWN")
             start_ms = job.get("start-time", 0)
             uptime_s = int((datetime.now(timezone.utc).timestamp() * 1000 - start_ms) / 1000) if start_ms else 0
-            verts = job.get("vertices", [])
+            # One Flink job per table (cdc-capture-<type>-<pid>[-<table>]): report ALL live
+            # jobs of the pipeline, not just the one whose id the caller passed.
+            _m = re.match(r"^(cdc-capture-[a-z]+-\d+)(-.+)?$", job.get("name", ""))
+            sibling_ids = [jid]
+            if _m:
+                ov = await client.get(f"{FLINK_REST}/jobs/overview")
+                if ov.status_code == 200:
+                    sibling_ids = [j["jid"] for j in ov.json().get("jobs", [])
+                                   if j.get("state") == "RUNNING"
+                                   and (j["name"] == _m.group(1) or j["name"].startswith(_m.group(1) + "-"))]
+                if jid not in sibling_ids and state == "RUNNING":
+                    sibling_ids.append(jid)
+            verts = []
+            restored_ids: set = set()
+            streaming_ids: set = set()
+            for _sj in sibling_ids:
+                _jr = job if _sj == jid else (await client.get(f"{FLINK_REST}/jobs/{_sj}")).json()
+                verts += [(_sj, _v) for _v in _jr.get("vertices", [])]
+                _cr = await client.get(f"{FLINK_REST}/jobs/{_sj}/checkpoints")
+                if _cr.status_code == 200 and _cr.json().get("latest", {}).get("restored"):
+                    restored_ids.add(_sj)
 
             # ── Vertex metrics (all fused into one vertex for CDC jobs) ─
             src_rows = sink_rows = sink_bytes = sink_flushes = sink_errors = 0.0
@@ -293,7 +314,7 @@ async def live_progress(source_id: int, flink_job_id: Optional[str] = Query(None
             rate_val = 0.0
             idle_ms = 0.0
 
-            for v in verts:
+            for vjid, v in verts:
                 vid = v["id"]
 
                 # Step 1: list all metric IDs for this vertex (no ?get=)
@@ -301,7 +322,7 @@ async def live_progress(source_id: int, flink_job_id: Optional[str] = Query(None
                 #   "0.Source__src_mongo[620].numRecordsOut"
                 # Querying with short suffix "0.numRecordsOut" returns value=0.
                 # We must use the exact full IDs.
-                meta_r = await client.get(f"{FLINK_REST}/jobs/{jid}/vertices/{vid}/metrics")
+                meta_r = await client.get(f"{FLINK_REST}/jobs/{vjid}/vertices/{vid}/metrics")
                 all_ids = [m["id"] for m in (meta_r.json() if meta_r.status_code == 200 else [])]
 
                 # Step 2: filter to the suffixes we care about
@@ -327,19 +348,22 @@ async def live_progress(source_id: int, flink_job_id: Optional[str] = Query(None
                 for chunk_start in range(0, len(wanted), chunk_size):
                     chunk = wanted[chunk_start:chunk_start + chunk_size]
                     mr = await client.get(
-                        f"{FLINK_REST}/jobs/{jid}/vertices/{vid}/metrics?get={','.join(chunk)}"
+                        f"{FLINK_REST}/jobs/{vjid}/vertices/{vid}/metrics?get={','.join(chunk)}"
                     )
                     if mr.status_code == 200:
                         raw.extend(mr.json())
 
-                src_rows      += _agg_metrics(raw, "numRecordsOut")
-                rate_v         = _agg_metrics(raw, "numRecordsOutPerSecond")
-                if rate_v > 0:
-                    rate_val = rate_v
-                idle_ms        = _agg_metrics(raw, "sourceIdleTime")
+                # Only the CDC source operator; chained operators would multiply the count.
+                src_only       = [m for m in raw if "Source__" in m.get("id", "")] or raw
+                src_rows      += _agg_metrics(src_only, "numRecordsOut")
+                rate_val      += _agg_metrics(src_only, "numRecordsOutPerSecond")
+                _idle          = _agg_metrics(raw, "sourceIdleTime")
+                idle_ms        = max(idle_ms, _idle)
                 raw_lag        = _agg_metrics(raw, "currentEmitEventTimeLag")
                 if raw_lag > 0:
-                    lag_ms_val = int(raw_lag)
+                    lag_ms_val = max(lag_ms_val or 0, int(raw_lag))
+                if raw_lag > 0 or _idle > 10_000:
+                    streaming_ids.add(vjid)
 
                 sink_rows     += _agg_metrics(raw, "totalFlushLoadedRows") or _agg_metrics(raw, "numRecordsSend")
                 sink_bytes    += _agg_metrics(raw, "totalFlushLoadBytes")  or _agg_metrics(raw, "numBytesSend")
@@ -347,9 +371,9 @@ async def live_progress(source_id: int, flink_job_id: Optional[str] = Query(None
                 sink_errors   += _agg_metrics(raw, "totalFlushFailedNumber") + _agg_metrics(raw, "numRecordsSendErrors")
 
             # ── Determine phase ─────────────────────────────────────────
-            is_streaming = lag_ms_val is not None and lag_ms_val >= 0
-            is_idle      = idle_ms > 10_000
-            phase = "incremental" if (is_streaming or is_idle) else "initial_load"
+            # A job restored from a checkpoint/savepoint never does an initial snapshot.
+            snapshotting = [j for j in sibling_ids if j not in restored_ids and j not in streaming_ids]
+            phase = "initial_load" if snapshotting else "incremental"
 
             # ── Checkpoint info ─────────────────────────────────────────
             ckpt = {}

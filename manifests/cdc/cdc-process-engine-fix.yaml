@@ -70,7 +70,7 @@ data:
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from app.models import (
-        Connection, Pipeline, PipelineSetting, PipelineTable, Setting
+        Connection, Pipeline, PipelineSetting, PipelineTable, Savepoint, Setting
     )
 
     log = logging.getLogger(__name__)
@@ -397,6 +397,176 @@ data:
             pass
 
 
+    # ─────────────────────────────────────────────────────────────────────────────
+    # Per-table job control — stop-with-savepoint / restore-from-savepoint
+    #
+    # Every table runs as its OWN Flink job (the SQL Gateway submits each INSERT as a
+    # separate job).  Stopping or starting one table therefore never has to touch the
+    # others, and a table can resume exactly where it stopped:
+    #
+    #   STOP  → Flink "stop with savepoint": the source offset (Oracle SCN / PG LSN /
+    #           Mongo resume token) and the Doris sink transactions are saved; the path is
+    #           recorded in the `savepoint` table under  <SAVEPOINT_DIR>/<pipeline>/<table>/.
+    #   START → the job is resubmitted with  SET 'execution.savepoint.path'  so the CDC
+    #           connector resumes from the saved offset: no initial snapshot, and every
+    #           INSERT / UPDATE / DELETE made while the table was stopped is replayed.
+    #           An initial snapshot only happens when there is no usable savepoint, when
+    #           the Doris table had to be (re)created, or when it is requested explicitly.
+    # ─────────────────────────────────────────────────────────────────────────────
+
+    SAVEPOINT_DIR = os.getenv("CDC_SAVEPOINT_DIR", "file:///opt/flink/savepoints")
+    _LIVE_JOB_STATES = ("RUNNING", "CREATED", "RESTARTING", "INITIALIZING", "RECONCILING")
+
+
+    def _slug(t: PipelineTable) -> str:
+        """Stable, filesystem/job-name safe table identifier."""
+        return re.sub(r"[^a-z0-9_]+", "_", t.collection_name.lower()).strip("_")
+
+
+    def _src_table_id(source_type: str, t: PipelineTable) -> str:
+        """Name of the Flink CDC source table generated for `t` (also shown in the job graph)."""
+        st = source_type.lower()
+        if st == "oracle":
+            return f"src_oracle_{t.source_database.upper()}_{t.collection_name.upper()}".lower()
+        if st == "postgresql":
+            raw = t.collection_name
+            schema, tbl = (raw.split(".", 1) if "." in raw else ("public", raw))
+            return f"src_pg_{schema}_{tbl}".lower()
+        return f"src_mongo_{t.source_database}_{t.collection_name}".lower()
+
+
+    def _job_prefix(pipeline: Pipeline) -> str:
+        return f"cdc-capture-{pipeline.source_type.lower()}-{pipeline.id}"
+
+
+    async def table_jobs(pipeline: Pipeline, tables: list[PipelineTable],
+                         states: tuple = _LIVE_JOB_STATES) -> dict[int, dict]:
+        """{table.id: {jid, state, name}} for the live Flink job of every table of this pipeline.
+
+        The table is identified from the job graph (its CDC source vertex), not from the job
+        name, so jobs submitted before per-table naming existed are mapped correctly too.
+        """
+        prefix = _job_prefix(pipeline)
+        try:
+            overview = (await _flink_get("/jobs/overview")).get("jobs", [])
+        except Exception:
+            return {}
+        out: dict[int, dict] = {}
+        for j in sorted(overview, key=lambda x: x.get("start-time", 0)):
+            nm = j.get("name", "")
+            if j.get("state") not in states or not (nm == prefix or nm.startswith(prefix + "-")):
+                continue
+            try:
+                detail = await _flink_get(f"/jobs/{j['jid']}")
+            except Exception:
+                continue
+            graph = " ".join(v.get("name", "") for v in detail.get("vertices", [])).lower()
+            for t in tables:
+                if f"source: {_src_table_id(pipeline.source_type, t)}[" in graph:
+                    out[t.id] = {"jid": j["jid"], "state": j["state"], "name": nm}
+        return out
+
+
+    async def _wait_savepoint(job_id: str, trigger_id: str, timeout_s: int = 180) -> str:
+        """Poll a savepoint trigger until it completes; returns the savepoint location."""
+        deadline = asyncio.get_event_loop().time() + timeout_s
+        while asyncio.get_event_loop().time() < deadline:
+            r = await _flink_get(f"/jobs/{job_id}/savepoints/{trigger_id}")
+            if (r.get("status") or {}).get("id") == "COMPLETED":
+                op = r.get("operation") or {}
+                if op.get("location"):
+                    return op["location"]
+                raise RuntimeError(f"savepoint failed: {op.get('failure-cause') or r}")
+            await asyncio.sleep(1)
+        raise RuntimeError("savepoint timed out")
+
+
+    async def _wait_job_end(job_id: str, timeout_s: int = 60) -> str:
+        """Wait until the job left RUNNING; returns the final state."""
+        deadline = asyncio.get_event_loop().time() + timeout_s
+        state = "RUNNING"
+        while asyncio.get_event_loop().time() < deadline:
+            try:
+                state = (await _flink_get(f"/jobs/{job_id}")).get("state", "")
+            except Exception:
+                return "GONE"
+            if state not in ("RUNNING", "CANCELLING", "RESTARTING", "FAILING"):
+                return state
+            await asyncio.sleep(1)
+        return state
+
+
+    async def _stop_job_with_savepoint(job_id: str, target_dir: str) -> tuple[Optional[str], str]:
+        """Stop one job and return (savepoint_location | None, method).
+
+        1. stop-with-savepoint  — graceful: sources stop, sink transactions are committed.
+        2. savepoint + cancel   — fallback when the sources do not support a graceful stop.
+        3. cancel               — last resort; the caller records that no savepoint exists,
+                                  so the next start is an explicit, logged initial snapshot.
+        """
+        try:
+            r = await _flink_post(f"/jobs/{job_id}/stop", {"targetDirectory": target_dir, "drain": False})
+            loc = await _wait_savepoint(job_id, r["request-id"])
+            await _wait_job_end(job_id)
+            return loc, "stop-with-savepoint"
+        except Exception as e:
+            log.warning("stop-with-savepoint failed for job %s: %s", job_id, e)
+        try:
+            r = await _flink_post(f"/jobs/{job_id}/savepoints",
+                                  {"target-directory": target_dir, "cancel-job": True})
+            loc = await _wait_savepoint(job_id, r["request-id"])
+            await _wait_job_end(job_id)
+            return loc, "savepoint+cancel"
+        except Exception as e:
+            log.warning("savepoint+cancel failed for job %s: %s", job_id, e)
+        await _cancel_flink_job(job_id)
+        await _wait_job_end(job_id)
+        return None, "cancel (no savepoint)"
+
+
+    def _sp_marker(pipeline: Pipeline, t: PipelineTable) -> str:
+        """Path recorded when a table has NO usable savepoint (same layout as a real one)."""
+        return f"none:/{pipeline.id}/{_slug(t)}/savepoint-none"
+
+
+    async def latest_table_savepoint(session: AsyncSession, pipeline: Pipeline,
+                                     t: PipelineTable) -> Optional[str]:
+        """Newest recorded savepoint for this table, or None if the newest record is a 'none' marker."""
+        slug, pid = _slug(t), str(pipeline.id)
+        rows = (await session.execute(
+            select(Savepoint).where(Savepoint.pipeline_id == pipeline.id).order_by(Savepoint.id.desc()).limit(500)
+        )).scalars().all()
+        for r in rows:
+            parts = r.path.rstrip("/").split("/")
+            if len(parts) >= 3 and parts[-2] == slug and parts[-3] == pid:
+                return None if r.path.startswith("none:") else r.path
+        return None
+
+
+    async def stop_table_jobs(session: AsyncSession, pipeline: Pipeline,
+                              tables: list[PipelineTable]) -> list[dict]:
+        """Stop ONLY the jobs of `tables`, each with a savepoint, and record the savepoint paths."""
+        jobs = await table_jobs(pipeline, tables)
+
+        async def _one(t: PipelineTable) -> dict:
+            j = jobs.get(t.id)
+            if not j:
+                return {"table": t.collection_name, "stopped": False, "reason": "no running Flink job"}
+            target = f"{SAVEPOINT_DIR}/{pipeline.id}/{_slug(t)}"
+            loc, how = await _stop_job_with_savepoint(j["jid"], target)
+            return {"table": t.collection_name, "stopped": True, "job_id": j["jid"],
+                    "savepoint": loc, "method": how, "_t": t}
+
+        results = await asyncio.gather(*[_one(t) for t in tables])
+        for r in results:
+            t = r.pop("_t", None)
+            if t is not None:
+                session.add(Savepoint(pipeline_id=pipeline.id, sp_type="stop" if r["savepoint"] else "none",
+                                      path=r["savepoint"] or _sp_marker(pipeline, t)))
+        await session.commit()
+        return list(results)
+
+
     def _doris_db(source_type: str, source_database: str) -> str:
         prefix = {"oracle": "ods_oracle", "postgresql": "ods_pg", "mongodb": "ods_mongo"}.get(
             source_type.lower(), "ods"
@@ -419,20 +589,27 @@ data:
     # cdc-flink-jm-state PVC (RocksDB).
     # ─────────────────────────────────────────────────────────────────────────────
 
-    def _job_header(pipeline: Pipeline, source_type: str, s: dict[str, str]) -> list[str]:
+    def _job_header(pipeline: Pipeline, source_type: str, s: dict[str, str],
+                    job_suffix: str = "", restore_path: Optional[str] = None) -> list[str]:
         """SET statements shared by all direct-to-Doris CDC jobs.
         All values read dynamically from pipeline settings (s).
+
+        job_suffix   → one Flink job per table is named cdc-capture-<type>-<id>-<table>
+        restore_path → Flink savepoint to resume from (source offset + sink state are restored,
+                       so the connector does NOT re-run the initial snapshot)
         """
         chk_ms      = int(float(s.get("checkpoint_interval_s", "30"))) * 1000
         chk_timeout = chk_ms * 4           # timeout = 4× interval, minimum 120 s
         par         = s.get("parallelism", "2")
         max_backoff = s.get("max_restart_backoff_s", "600")
-        return [
+        name        = f"cdc-capture-{source_type.lower()}-{pipeline.id}" + (f"-{job_suffix}" if job_suffix else "")
+        header = [
             f"-- StarData CDC: {source_type.upper()} → Doris  (direct, no staging)",
             f"-- Pipeline: {pipeline.name}  id={pipeline.id}",
             f"-- Generated: {datetime.utcnow().isoformat()}Z",
+            f"-- Start: {'RESTORE from savepoint ' + restore_path if restore_path else 'INITIAL snapshot then CDC'}",
             "",
-            f"SET 'pipeline.name' = 'cdc-capture-{source_type.lower()}-{pipeline.id}';",
+            f"SET 'pipeline.name' = '{name}';",
             f"SET 'parallelism.default' = '{par}';",
             f"SET 'execution.checkpointing.interval' = '{chk_ms}';",
             "SET 'execution.checkpointing.mode' = 'EXACTLY_ONCE';",
@@ -440,8 +617,11 @@ data:
             "SET 'restart-strategy.type' = 'exponential-delay';",
             "SET 'restart-strategy.exponential-delay.initial-backoff' = '5s';",
             f"SET 'restart-strategy.exponential-delay.max-backoff' = '{max_backoff}s';",
-            "",
         ]
+        if restore_path:
+            header += [f"SET 'execution.savepoint.path' = '{restore_path}';",
+                       "SET 'execution.savepoint.ignore-unclaimed-state' = 'false';"]
+        return header + [""]
 
 
     def _doris_sink_with(doris_db: str, doris_tbl: str, s: dict[str, str]) -> list[str]:
@@ -513,7 +693,8 @@ data:
 
     def build_oracle_capture_sql(pipeline: Pipeline, conn: Connection,
                                   tables: list[PipelineTable], s: dict[str, str],
-                                  schemas: dict) -> str:
+                                  schemas: dict, job_suffix: str = "",
+                                  restore_path: Optional[str] = None) -> str:
         """Oracle redo logs (Debezium LogMiner) → Doris StreamLoad, one job.
 
         Parameters used (all from settings dict s):
@@ -531,14 +712,14 @@ data:
         strategy    = s.get("log_mining_strategy", "online_catalog")
         buf_type    = s.get("log_mining_buffer_type", "MEMORY")
 
-        lines = _job_header(pipeline, "oracle", s)
+        lines = _job_header(pipeline, "oracle", s, job_suffix, restore_path)
 
         for t in tables:
             schema    = t.source_database.upper()
             tbl       = t.collection_name.upper()
             doris_db  = t.doris_db  or _doris_db("oracle", t.source_database)
             doris_tbl = t.doris_table or tbl.lower()
-            src_id    = f"src_oracle_{schema}_{tbl}".lower()
+            src_id    = _src_table_id("oracle", t)
             sink_id   = f"sink_doris_oracle_{schema}_{tbl}".lower()
 
             # Snapshot chunk size / chunk key: use per-table values if set; otherwise
@@ -598,7 +779,8 @@ data:
 
     def build_postgres_capture_sql(pipeline: Pipeline, conn: Connection,
                                     tables: list[PipelineTable], s: dict[str, str],
-                                    schemas: dict) -> str:
+                                    schemas: dict, job_suffix: str = "",
+                                    restore_path: Optional[str] = None) -> str:
         """PostgreSQL WAL (Debezium) → Doris StreamLoad, one job.
 
         Parameters used (all from settings dict s):
@@ -610,7 +792,7 @@ data:
         batch_size = s.get("poll_max_batch_size", "2048")
         fetch_size = s.get("snapshot_fetch_size", "1024")
 
-        lines = _job_header(pipeline, "postgresql", s)
+        lines = _job_header(pipeline, "postgresql", s, job_suffix, restore_path)
 
         for t in tables:
             raw         = t.collection_name
@@ -621,7 +803,7 @@ data:
             chunk_opts  = _chunk_opts(t, enable_incremental=True)
             doris_db    = t.doris_db  or _doris_db("postgresql", t.source_database)
             doris_tbl   = t.doris_table or tbl.lower()
-            src_id      = f"src_pg_{schema}_{tbl}".lower()
+            src_id      = _src_table_id("postgresql", t)
             sink_id     = f"sink_doris_pg_{schema}_{tbl}".lower()
 
             lines += [
@@ -666,7 +848,8 @@ data:
 
     def build_mongodb_capture_sql(pipeline: Pipeline, conn: Connection,
                                    tables: list[PipelineTable], s: dict[str, str],
-                                   schemas: dict) -> str:
+                                   schemas: dict, job_suffix: str = "",
+                                   restore_path: Optional[str] = None) -> str:
         """MongoDB oplog/change streams → Doris StreamLoad, one job.
 
         Parameters used (all from settings dict s):
@@ -685,14 +868,14 @@ data:
         chunk_mb       = s.get("snapshot_chunk_mb", "64")
         full_changelog = s.get("full_changelog", "true").lower()
 
-        lines = _job_header(pipeline, "mongodb", s)
+        lines = _job_header(pipeline, "mongodb", s, job_suffix, restore_path)
 
         for t in tables:
             db        = t.source_database
             col       = t.collection_name
             doris_db  = t.doris_db  or _doris_db("mongodb", db)
             doris_tbl = t.doris_table or col.lower()
-            src_id    = f"src_mongo_{db}_{col}".lower()
+            src_id    = _src_table_id("mongodb", t)
             sink_id   = f"sink_doris_mongo_{db}_{col}".lower()
 
             lines += [
@@ -1016,13 +1199,17 @@ data:
 
 
     async def sync_doris_tables(session: AsyncSession, pipeline: Pipeline,
-                                 tables: list[PipelineTable], schemas: dict) -> None:
+                                 tables: list[PipelineTable], schemas: dict) -> set[int]:
         """Make sure every Doris target matches the live source schema before a job starts.
 
         Missing table → create.  Column set differs (legacy layout, or the source schema
-        changed) → DROP + recreate.  Every job start re-snapshots with scan.startup.mode=initial
-        and the UNIQUE KEY makes the load idempotent, so recreating loses nothing.
+        changed) → DROP + recreate.  A job that starts WITHOUT a savepoint re-snapshots
+        (scan.startup.mode=initial) and the UNIQUE KEY makes that load idempotent.
+
+        Returns the ids of tables whose Doris target was created/recreated (i.e. is empty):
+        those MUST be started with an initial snapshot, never restored from a savepoint.
         """
+        reset: set[int] = set()
         db = _doris_connect()
         try:
             cur = db.cursor()
@@ -1046,11 +1233,13 @@ data:
                            f"(missing={sorted(want - have)}, extra={sorted(have - want)})")
                 else:
                     continue
+                reset.add(t.id)
                 await _write_log(session, pipeline.id, "apply", "INFO",
                                  f"Doris table {doris_db}.{doris_tbl} {msg}", table_name=doris_tbl)
             db.commit()
         finally:
             db.close()
+        return reset
 
 
     # ─────────────────────────────────────────────────────────────────────────────
@@ -1083,8 +1272,24 @@ data:
 
 
     async def start_capture_process(session: AsyncSession, pipeline: Pipeline,
-                                     conn: Connection, tables: list[PipelineTable]) -> str:
-        """Build and submit the CDC→Doris Flink SQL job.
+                                     conn: Connection, tables: list[PipelineTable],
+                                     start_mode: Optional[str] = None) -> str:
+        """Compat wrapper: start the jobs of `tables`, return the first Flink job id."""
+        res = await start_table_jobs(session, pipeline, conn, tables, start_mode=start_mode)
+        return res["job_id"]
+
+
+    async def start_table_jobs(session: AsyncSession, pipeline: Pipeline,
+                               conn: Connection, tables: list[PipelineTable],
+                               start_mode: Optional[str] = None) -> dict:
+        """Build and submit one CDC→Doris Flink job PER TABLE.
+
+        Tables that already have a live job are left untouched.  For every other table:
+          start_mode='initial'            → full snapshot, then CDC (explicit request)
+          start_mode='continue' / None    → resume from the table's latest savepoint (no snapshot,
+                                            all changes made while stopped are replayed); if there
+                                            is no usable savepoint, or the Doris table had to be
+                                            (re)created, an initial snapshot is run and logged as such.
 
         Logs ALL parameters used (settings, TM assignment, parallelism derivation,
         SCN/LSN position, connector-specific options) so the log file is a complete
@@ -1093,9 +1298,25 @@ data:
         Parallelism derivation:
           requested = max(sum(t.tm_replicas * t.tm_slots), pipeline 'parallelism' setting)
           effective = min(requested, free TM slots)   [clamped to available capacity]
+
+        Returns {"job_id": first job id, "tables": {name: {job_id, mode, savepoint, reason}}}.
         """
         s     = await _get_settings(session, pipeline.id)
         stype = pipeline.source_type.lower()
+
+        # Only start tables that do not already have a live job (idempotent, never duplicates).
+        all_tables = list(tables)
+        running    = await table_jobs(pipeline, all_tables)
+        report: dict[str, dict] = {
+            t.collection_name: {"job_id": running[t.id]["jid"], "mode": "already_running",
+                                "savepoint": None, "reason": "table already has a live Flink job"}
+            for t in all_tables if t.id in running
+        }
+        tables = [t for t in all_tables if t.id not in running]
+        if not tables:
+            await _write_log(session, pipeline.id, "capture", "INFO",
+                "[START] All requested tables already have a running Flink job — nothing to start.")
+            return {"job_id": next(iter(report.values()))["job_id"] if report else "", "tables": report}
 
         # ── Parallelism derivation ────────────────────────────────────────────────
         tm_par      = sum((t.tm_replicas or 1) * (t.tm_slots or 1) for t in tables)
@@ -1195,23 +1416,6 @@ data:
             f"max_rows={max_rows}, max_bytes={max_bytes}B, retries={max_retries}, "
             f"enable_delete=true, format=json")
 
-        # ── Capture current source position (SCN/LSN/oplog) before snapshot ───────
-        try:
-            from app.source_check import get_source_check
-            checker  = get_source_check(conn)
-            pos_info = await checker.get_current_position()
-            pos_type = pos_info.get("position_type", "unknown")
-            pos_val  = pos_info.get("position_value", "unknown")
-            await _write_log(session, pipeline.id, "capture", "INFO",
-                f"[JOB START] Source position before initial load: "
-                f"{pos_type}={pos_val} (captured at {pos_info.get('captured_at','')}). "
-                f"CDC incremental will resume from this position after snapshot.")
-        except Exception as pos_err:
-            await _write_log(session, pipeline.id, "capture", "WARN",
-                f"[JOB START] Could not capture source position: {pos_err}")
-
-        await session.commit()
-
         # ── Build SQL (columns are read live from the source tables) ─────────────
         schemas = await load_table_schemas(conn, stype, tables)
         for t in tables:
@@ -1220,27 +1424,70 @@ data:
                 f"[JOB START] Schema {t.source_database}.{t.collection_name}: "
                 f"{len(schemas[t.id]['columns'])} columns, key={schemas[t.id]['pk'] or 'none'}"
                 + (f", skipped unsupported: {', '.join(sk)}" if sk else ""))
-        await sync_doris_tables(session, pipeline, tables, schemas)
-        if stype == "oracle":
-            sql = build_oracle_capture_sql(pipeline, conn, tables, s, schemas)
-        elif stype == "postgresql":
-            sql = build_postgres_capture_sql(pipeline, conn, tables, s, schemas)
-        else:
-            sql = build_mongodb_capture_sql(pipeline, conn, tables, s, schemas)
+        reset_ids = await sync_doris_tables(session, pipeline, tables, schemas)
 
-        await _write_log(session, pipeline.id, "capture", "INFO",
-            f"[JOB START] Submitting to SQL Gateway: {len(sql)} chars, "
-            f"gateway={FLINK_GW}")
+        # ── Decide per table: RESTORE from savepoint, or INITIAL snapshot (and say why) ──
+        plan: dict[int, tuple[Optional[str], str]] = {}     # table.id -> (restore_path, reason)
+        for t in tables:
+            if (start_mode or "").lower() == "initial":
+                plan[t.id] = (None, "initial snapshot requested explicitly")
+                session.add(Savepoint(pipeline_id=pipeline.id, sp_type="none", path=_sp_marker(pipeline, t)))
+            elif t.id in reset_ids:
+                plan[t.id] = (None, "Doris target table was created/recreated (empty) — must be re-loaded")
+                session.add(Savepoint(pipeline_id=pipeline.id, sp_type="none", path=_sp_marker(pipeline, t)))
+            else:
+                sp = await latest_table_savepoint(session, pipeline, t)
+                plan[t.id] = (sp, "resumed from savepoint") if sp else \
+                             (None, "no savepoint recorded for this table (first start, or it was not stopped gracefully)")
         await session.commit()
 
-        # ── Submit ───────────────────────────────────────────────────────────────
-        job_id = await _submit_sql_via_gateway(sql, f"capture-{stype}-{pipeline.id}")
+        n_init = sum(1 for t in tables if not plan[t.id][0])
+        for t in tables:
+            sp, reason = plan[t.id]
+            if sp:
+                await _write_log(session, pipeline.id, "capture", "INFO",
+                    f"[JOB START] {t.source_database}.{t.collection_name}: RESUME from savepoint {sp} — "
+                    f"NO initial snapshot; changes made while stopped are replayed from the saved source position.")
+            else:
+                await _write_log(session, pipeline.id, "capture", "INFO",
+                    f"[JOB START] {t.source_database}.{t.collection_name}: INITIAL SNAPSHOT — {reason}.")
 
-        await _write_log(session, pipeline.id, "capture", "INFO",
-            f"[JOB START] Flink job submitted successfully: job_id={job_id} | "
-            f"status=RUNNING | mode=direct_CDC_to_Doris | "
-            f"source={stype}, tables={len(tables)}, parallelism={effective_par}")
-        return job_id
+        # ── Capture current source position (SCN/LSN/oplog) — only meaningful for snapshots ──
+        if n_init:
+            try:
+                from app.source_check import get_source_check
+                checker  = get_source_check(conn)
+                pos_info = await checker.get_current_position()
+                pos_type = pos_info.get("position_type", "unknown")
+                pos_val  = pos_info.get("position_value", "unknown")
+                await _write_log(session, pipeline.id, "capture", "INFO",
+                    f"[JOB START] Source position before initial load: "
+                    f"{pos_type}={pos_val} (captured at {pos_info.get('captured_at','')}). "
+                    f"CDC incremental will resume from this position after snapshot.")
+            except Exception as pos_err:
+                await _write_log(session, pipeline.id, "capture", "WARN",
+                    f"[JOB START] Could not capture source position: {pos_err}")
+
+        # ── Submit: one gateway session / one Flink job per table ───────────────
+        builder = {"oracle": build_oracle_capture_sql,
+                   "postgresql": build_postgres_capture_sql}.get(stype, build_mongodb_capture_sql)
+        first_job: Optional[str] = None
+        for t in tables:
+            sp, reason = plan[t.id]
+            sql = builder(pipeline, conn, [t], s, schemas, job_suffix=_slug(t), restore_path=sp)
+            await _write_log(session, pipeline.id, "capture", "INFO",
+                f"[JOB START] Submitting {t.collection_name} to SQL Gateway: {len(sql)} chars, "
+                f"gateway={FLINK_GW}, mode={'RESTORE' if sp else 'INITIAL'}")
+            await session.commit()
+            job_id = await _submit_sql_via_gateway(sql, f"capture-{stype}-{pipeline.id}-{_slug(t)}")
+            first_job = first_job or job_id
+            report[t.collection_name] = {"job_id": job_id, "mode": "restore" if sp else "initial",
+                                         "savepoint": sp, "reason": reason}
+            await _write_log(session, pipeline.id, "capture", "INFO",
+                f"[JOB START] Flink job submitted successfully: table={t.collection_name} job_id={job_id} | "
+                f"status=RUNNING | mode=direct_CDC_to_Doris | start={'RESTORE (no snapshot)' if sp else 'INITIAL SNAPSHOT'} | "
+                f"source={stype}, parallelism={effective_par}")
+        return {"job_id": first_job, "tables": report}
 
 
     async def start_apply_process(
@@ -1264,6 +1511,5 @@ data:
         )
 kind: ConfigMap
 metadata:
-  creationTimestamp: null
   name: cdc-process-engine-fix
   namespace: cdc
