@@ -756,7 +756,12 @@ def build_oracle_capture_sql(pipeline: Pipeline, conn: Connection,
         # omit so the connector auto-sizes based on the detected PK range.
         # CLOB/NCLOB columns are only read when LOB support is on; unchanged LOBs of an
         # UPDATE then arrive as a placeholder, which the generated SELECT turns into NULL.
-        chunk_opts = _chunk_opts(t) + (["  'debezium.lob.enabled'                  = 'true',"] if schemas[t.id].get("has_lob") else [])
+        # With LOB support on, Flink CDC 3.0.1's snapshot backfill starts LogMiner at SCN 0
+        # (ORA-01291 missing log file) — the backfill is skipped; the stream still starts
+        # from the snapshot's watermark and the Doris sink upserts by key.
+        chunk_opts = _chunk_opts(t) + (["  'debezium.lob.enabled'                  = 'true',",
+                                        "  'scan.incremental.snapshot.backfill.skip' = 'true',"]
+                                       if schemas[t.id].get("has_lob") else [])
 
         lines += [
             f"-- ── {schema}.{tbl} → {doris_db}.{doris_tbl} ──────────────────────",
@@ -1177,6 +1182,7 @@ def _out_col(c: dict, rule: str, created_at: Optional[str]) -> dict:
         if c["name"] == created_at and c["nullable"]:
             expr = f"COALESCE({q}, CAST('{_CREATED_DEF}' AS {c['flink']}))"
         o.update(expr=expr, flink=c["flink"], doris=c["doris"])
+    o["lob"] = bool(c.get("lob"))
     return o
 
 
@@ -1228,20 +1234,26 @@ def _flink_select_list(schema: dict) -> str:
     return ", ".join(o["expr"] for o in schema["out"])
 
 
-def _sink_props(schema: dict, target: dict) -> list[str]:
+def _sink_props(schema: dict, target: dict, partial: Optional[str] = None) -> list[str]:
     """Extra Doris-sink options that implement the delete handling / change-log columns.
 
     flink-doris-connector sends every row as JSON plus `__DORIS_DELETE_SIGN__` (1 for a delete)
     — but only for UNIQUE KEY tables.  These options re-map that sign inside the Doris
     stream load: `jsonpaths` names the JSON fields, `columns` turns the sign into the
-    columns the user asked for and neutralises the real delete, `where` drops rows."""
+    columns the user asked for and neutralises the real delete, `where` drops rows.
+
+    partial: None = whole-row load; "main" = partial-column load of everything but the LOB
+    columns (so a LOB value already in Doris is never touched); "lob" = partial-column load of
+    the key + one LOB column only (carries no delete handling)."""
     kind, dm = target["kind"], target.get("deletes")
     if kind == "current" and dm == "hard":
         return []
     names = [o["name"] for o in schema["out"]]
     cols = names + ["__cdc_sign"]
     where = None
-    if kind == "event":
+    if partial == "lob":
+        cols += ["__DORIS_DELETE_SIGN__=0"]
+    elif kind == "event":
         cols += ["__DORIS_DELETE_SIGN__=0", "_cdc_event_id=uuid()",
                  "_cdc_op=if(__cdc_sign='1','D','U')", "_cdc_ts=now()"]
     elif dm == "mark":
@@ -1256,6 +1268,10 @@ def _sink_props(schema: dict, target: dict) -> list[str]:
              "sink.properties.hidden_columns": "__DORIS_DELETE_SIGN__"}
     if where:
         props["sink.properties.where"] = where
+    if partial:
+        props["sink.properties.partial_columns"] = "true"
+        if not schema["created_at"]:   # the injected key part must be named in a partial load
+            props["sink.properties.columns"] += f",{_CREATED_AT}='{_CREATED_DEF}'"
     return [f"  '{k}' = '{v.replace(chr(39), chr(39) * 2)}'" for k, v in props.items()]
 
 
@@ -1264,8 +1280,31 @@ def _target_for(schema: dict, role: str) -> dict:
 
 
 def _sink_block(schema: dict, role: str, src_id: str, sink_id: str, s: dict[str, str]) -> list[str]:
-    """CREATE TABLE <doris sink> + INSERT … SELECT for one target of one source table."""
+    """CREATE TABLE <doris sink> + INSERT … SELECT for one target of one source table.
+
+    A current-state table with CLOB columns gets one sink per CLOB column plus one for the rest,
+    all in one job.  Oracle LogMiner does not log a LOB an UPDATE did not touch, so such an
+    event carries only a placeholder; a whole-row load would overwrite the stored value with
+    NULL.  Instead the main sink loads every column EXCEPT the LOBs (partial-column update)
+    and each LOB sink loads key + that LOB only, and only for events that really carry it."""
     tg = _target_for(schema, role)
+    lobs = [o for o in schema["out"] if o.get("lob")]
+    if lobs and tg["kind"] == "current" and tg.get("deletes") in ("mark", "ignore"):
+        key_names = set(schema["pk"]) | ({schema["created_at"]} if schema["created_at"] else set())
+        keys = [o for o in schema["out"] if o["name"] in key_names]
+        main = {**schema, "out": [o for o in schema["out"] if not o.get("lob")]}
+        lines: list[str] = []
+        inserts: list[str] = []
+        parts = [(sink_id, main, "main", None)] + [
+            (f"{sink_id}_lob{i}", {**schema, "out": keys + [o]}, "lob",
+             f"(`{o['name']}` IS NULL OR `{o['name']}` <> '{_LOB_PLACEHOLDER}')")
+            for i, o in enumerate(lobs)]
+        for sid, sch, kind_, flt in parts:
+            lines += [f"CREATE TABLE `{sid}` (", _flink_sink_columns(sch), f") WITH ("] + \
+                     _doris_sink_with(tg["db"], tg["tbl"], s, _sink_props(sch, tg, kind_)) + [");", ""]
+            inserts.append(f"INSERT INTO `{sid}` SELECT {_flink_select_list(sch)} FROM `{src_id}`"
+                           + (f" WHERE {flt}" if flt else "") + ";")
+        return lines + ["EXECUTE STATEMENT SET BEGIN"] + inserts + ["END;", ""]
     return [
         f"CREATE TABLE `{sink_id}` (",
         _flink_sink_columns(schema),
