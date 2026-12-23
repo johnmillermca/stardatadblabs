@@ -936,7 +936,7 @@ data:
         new-field policy (extra / add as column / ask).  Only the leader monitor does this, and
         only for tables that are running; a table whose layout changes is restarted from a
         savepoint so the new column is picked up (see process_engine.reconfigure_table)."""
-        from app.process_engine import apply_new_field_policy, reconfigure_table, table_jobs
+        from app.process_engine import apply_new_field_policy, oracle_columns_changed, reconfigure_table, table_jobs
         factory = get_session_factory()
         async with factory() as session:
             pipelines = (await session.execute(
@@ -951,7 +951,8 @@ data:
                 for t in [t for t in tables if t.id in live]:
                     try:
                         found = (await apply_new_field_policy(session, p, conn, [t])).get(t.collection_name, [])
-                        if any(f["lands_as"] != "pending" for f in found):
+                        if any(f["lands_as"] != "pending" for f in found) or \
+                                await oracle_columns_changed(conn, p.source_type.lower(), t):
                             await reconfigure_table(session, p, conn, t)
                     except Exception as e:
                         log.error("new-field check failed for %s.%s: %s", p.name, t.collection_name, e)

@@ -1247,9 +1247,9 @@ def _sink_props(schema: dict, target: dict) -> list[str]:
     elif dm == "mark":
         cols += ["__DORIS_DELETE_SIGN__=0", "_cdc_deleted=__cdc_sign",
                  "_cdc_deleted_at=if(__cdc_sign='1',now(),null)"]
-    else:   # ignore deletes
-        cols += ["__DORIS_DELETE_SIGN__=0"]
-        where = "__cdc_sign='0'"
+    else:   # ignore deletes: the filter only sees mapped table columns, so carry the sign in the hidden one
+        cols += ["__DORIS_DELETE_SIGN__=__cdc_sign"]
+        where = "__DORIS_DELETE_SIGN__=0"
     props = {"sink.properties.jsonpaths": json.dumps(["$." + n for n in names] + ["$.__DORIS_DELETE_SIGN__"],
                                                      separators=(",", ":")),
              "sink.properties.columns": ",".join(cols),
@@ -1323,7 +1323,39 @@ def target_layout(schema: dict, target: dict) -> dict:
     cols, keys = _target_columns(schema, target)
     lay = {c["name"].lower(): f"{c['type']}|{c['rule']}" for c in cols}
     lay["__kind"] = f"{target['kind']}:{','.join(k.lower() for k in keys)}"
+    # What the source had and what _extra held when this layout was applied: lets a later change
+    # tell "column the user already chose to keep or skip, now replicated / now in _extra" (old rows
+    # need a reload) from "column that just appeared or was held" (old rows legitimately have no value).
+    rl = schema.get("rules", {})
+    lay["__src"] = ",".join(sorted(c["name"].lower() for c in schema.get("all_columns", [])
+                                   if rl.get(c["name"]) != "pending"))   # held columns were never decided
+    lay["__extra"] = ",".join(sorted(x.lower() for x in schema.get("extra", [])))
+    lay["__srcall"] = ",".join(sorted([c["name"].lower() for c in schema.get("all_columns", [])]
+                                      + [x.lower() for x in schema.get("skipped", [])]))
     return lay
+
+
+async def oracle_columns_changed(conn: Connection, stype: str, t: PipelineTable) -> bool:
+    """True when an Oracle table's column list differs from the one its job was started with.
+
+    LogMiner (online catalog) keeps the table definition it saw at start-up, also inside a
+    savepoint: after ALTER TABLE ADD/DROP COLUMN it can no longer parse the table's redo and
+    the job fails.  Such a table must be re-read (initial snapshot), not restored."""
+    if stype != "oracle" or not t.applied_layout:
+        return False
+    try:
+        prev = json.loads(t.applied_layout).get("main", {})
+    except Exception:
+        return False
+    from app.source_check import get_source_check
+    live = await get_source_check(conn).describe_table(t.source_database, t.collection_name)
+    now = {c["name"].lower() for c in (live or [])}
+    if "__srcall" not in prev:      # started before this was recorded: today's columns are the baseline
+        lay = json.loads(t.applied_layout)
+        lay.setdefault("main", {})["__srcall"] = ",".join(sorted(now))
+        t.applied_layout = json.dumps(lay)
+        return False
+    return set(prev["__srcall"].split(",")) != now
 
 
 def build_doris_ddl(doris_db: str, doris_tbl: str, schema: dict, comment: str,
@@ -1533,20 +1565,38 @@ async def sync_doris_tables(session: AsyncSession, pipeline: Pipeline,
                     if prev is None:   # legacy table: only the column names are known
                         if ("_cdc_event_id" in have) != ("_cdc_event_id" in want):
                             recreate = "table kind changed (current state ↔ change log)"
+                        cur.execute("SELECT COLUMN_NAME FROM information_schema.columns WHERE TABLE_SCHEMA=%s "
+                                    "AND TABLE_NAME=%s AND COLUMN_KEY <> ''", (tg["db"], tg["tbl"]))
+                        old_keys = {r[0].lower() for r in cur.fetchall()} - set(want)
+                        if old_keys and recreate is None:   # a key column we can neither keep nor drop
+                            recreate = f"legacy table layout (key column(s) {sorted(old_keys)}) — recreated from the source schema"
                         prev = {c: want.get(c, "?") for c in have}
                         prev["__kind"] = want["__kind"]
                     if recreate is None and prev.get("__kind") != want["__kind"]:
                         recreate = "table kind / key changed"
                     if recreate is None:
                         for c, sig in want.items():
-                            if c == "__kind":
+                            if c.startswith("__"):
                                 continue
                             if c not in have:
                                 add.append(c)
                             elif c in prev and prev[c] != sig:
                                 recreate = f"column {c} changed ({prev[c]} → {sig})"
                                 break
-                        drop = [c for c in have if c not in want and c != "__kind"]
+                        drop = [c for c in have if c not in want]
+                        if recreate is None and "__src" in prev:
+                            was_src = set(prev["__src"].split(","))
+                            ex_prev = set(filter(None, prev.get("__extra", "").split(",")))
+                            ex_now = set(filter(None, want["__extra"].split(",")))
+                            back = [c for c in add if c in was_src]
+                            if back:
+                                recreate = (f"column(s) {back} existed in the source but were not replicated — "
+                                            f"reloading so old rows get their values")
+                            elif ex_prev - ex_now:
+                                recreate = f"{sorted(ex_prev - ex_now)} left _extra — reloading so old rows are rebuilt"
+                            elif (ex_now - ex_prev) & was_src:
+                                recreate = (f"{sorted((ex_now - ex_prev) & was_src)} moved into _extra — "
+                                            f"reloading so old rows get their values")
                 if recreate:
                     cur.execute(f"DROP TABLE IF EXISTS `{tg['db']}`.`{tg['tbl']}` FORCE")
                     cur.execute(ddl)
@@ -1693,7 +1743,16 @@ async def reconfigure_table(session: AsyncSession, pipeline: Pipeline, conn: Con
     if not live:
         return {"restarted": False, "note": "table is not running; the change applies on its next start"}
     stopped = await stop_table_jobs(session, pipeline, [t])
-    res = await start_table_jobs(session, pipeline, conn, [t], start_mode=start_mode)
+    try:
+        res = await start_table_jobs(session, pipeline, conn, [t], start_mode=start_mode)
+    except Exception as e:
+        await session.rollback()
+        await _write_log(session, pipeline.id, "capture", "ERROR",
+            f"[RECONFIGURE] {t.source_database}.{t.collection_name} was stopped to apply a change but "
+            f"its job could not be started again: {e}. Start it with the table's Start button "
+            f"(POST /process/{pipeline.id}/capture/start).")
+        await session.commit()
+        raise
     return {"restarted": True, "stopped": [{k: v for k, v in x.items() if k != "_t"} for x in stopped],
             "start": res["tables"].get(t.collection_name, {})}
 
@@ -1914,6 +1973,7 @@ async def start_table_jobs(session: AsyncSession, pipeline: Pipeline,
             f"[JOB START] Schema {t.source_database}.{t.collection_name}: "
             f"{len(schemas[t.id]['columns'])} columns, key={schemas[t.id]['pk'] or 'none'}"
             + (f", skipped unsupported: {', '.join(sk)}" if sk else ""))
+    cols_changed = {t.id for t in tables if await oracle_columns_changed(conn, stype, t)}
     reset_ids = await sync_doris_tables(session, pipeline, tables, schemas)
 
     # ── Decide per table: RESTORE from savepoint, or INITIAL snapshot (and say why) ──
@@ -1921,6 +1981,10 @@ async def start_table_jobs(session: AsyncSession, pipeline: Pipeline,
     for t, role in todo:
         if (start_mode or "").lower() == "initial":
             plan[t.id, role] = (None, "initial snapshot requested explicitly")
+            session.add(Savepoint(pipeline_id=pipeline.id, sp_type="none", path=_sp_marker(pipeline, t, role)))
+        elif t.id in cols_changed:
+            plan[t.id, role] = (None, "the Oracle table's columns changed — LogMiner's cached table definition "
+                                      "is stale, so the table is re-read (initial snapshot)")
             session.add(Savepoint(pipeline_id=pipeline.id, sp_type="none", path=_sp_marker(pipeline, t, role)))
         elif (t.id, role) in reset_ids:
             plan[t.id, role] = (None, "Doris target table was created/recreated (empty) — must be re-loaded")

@@ -236,9 +236,33 @@ class MongoDBSourceCheck(SourceCheck):
             # 200 docs is enough to discover all top-level field names and is
             # ~10× faster than 1,000 for large collections.
             docs = list(col.aggregate([{"$sample": {"size": 200}}]))
+            # A random sample can miss a few documents that store a field with another type
+            # (e.g. product_id is a number in 400k docs and a string in 6).  Typing the column
+            # from the sample alone would make the Flink job fail on those documents, so for
+            # every field of a single non-text type ask the server for one document that breaks it.
+            bson = {"int": ["int", "long"], "float": ["int", "long", "double", "decimal"],
+                    "bool": ["bool"], "datetime": ["date"], "ObjectId": ["objectId"],
+                    "Int64": ["int", "long"], "Decimal128": ["decimal", "int", "long", "double"]}
+            seen: dict[str, set] = {}
+            for d in docs:
+                for k, v in d.items():
+                    seen.setdefault(k, set()).add(type(v).__name__)
+            extra: dict[str, str] = {}
+            for k, ts in seen.items():
+                if not ts <= set(bson):
+                    continue
+                allowed = sorted({a for t in ts for a in bson[t]} | ({"int", "long", "double", "decimal"} if ts & {"int", "float", "Int64"} else set()))
+                try:
+                    odd = col.find_one({k: {"$exists": True, "$nin": [None], "$not": {"$type": allowed}}},
+                                       {k: 1}, max_time_ms=6000)
+                except Exception as e:     # timeout on a huge collection: keep the sampled type
+                    log.warning("type check of %s.%s.%s skipped: %s", database, collection, k, e)
+                    continue
+                if odd is not None:
+                    extra[k] = type(odd.get(k)).__name__
             client.close()
-            return docs
-        docs = await asyncio.get_event_loop().run_in_executor(None, _run)
+            return docs, extra
+        docs, extra_types = await asyncio.get_event_loop().run_in_executor(None, _run)
 
         field_data: dict[str, dict] = {}
         for doc in docs:
@@ -249,6 +273,8 @@ class MongoDBSourceCheck(SourceCheck):
                 field_data[k]["types"].add(type(v).__name__)
                 if field_data[k]["sample"] is None:
                     field_data[k]["sample"] = str(v)[:100]
+        for k, tname in extra_types.items():
+            field_data[k]["types"].add(tname)
 
         total = max(len(docs), 1)
         return [

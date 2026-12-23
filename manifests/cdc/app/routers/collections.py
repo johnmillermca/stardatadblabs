@@ -32,7 +32,7 @@ from app.database import get_session
 from app.models import Connection, FieldMap, Metric, Pipeline, PipelineTable
 from app.process_engine import (
     _write_log, LANDS_AS, apply_new_field_policy, is_sensitive_name, load_table_schemas,
-    persist_table_config, reconfigure_table, table_targets,
+    oracle_columns_changed, persist_table_config, reconfigure_table, table_targets,
 )
 
 log = logging.getLogger(__name__)
@@ -429,7 +429,8 @@ async def check_new_fields(col_id: int, apply: bool = True, session: AsyncSessio
     found = await apply_new_field_policy(session, p, conn, [tbl])
     new = found.get(tbl.collection_name, [])
     applied = None
-    if apply and any(f["lands_as"] != "pending" for f in new):
+    if apply and (any(f["lands_as"] != "pending" for f in new)
+                  or await oracle_columns_changed(conn, p.source_type.lower(), tbl)):
         applied = await reconfigure_table(session, p, conn, tbl)
     return {"ok": True, "new_fields": new, "applied": applied}
 

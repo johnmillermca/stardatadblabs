@@ -502,7 +502,7 @@ async def preview_capture_sql(source_id: int, session: AsyncSession = Depends(ge
     s = await _get_settings(session, source_id)
     stype = p.source_type.lower()
     try:
-        schemas = await load_table_schemas(conn, stype, tables)
+        schemas = await load_table_schemas(conn, stype, tables, session)
     except Exception as e:
         raise HTTPException(502, str(e))
     if stype == "oracle":
