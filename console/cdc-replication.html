@@ -3129,10 +3129,34 @@ function loadAlerts(){
   }, function(){ _alerts=[]; renderAlerts(); });
 }
 
+// Alert fields come from GET /alerts: {id, pipeline_id, kind, title, body, object_key, due_at}
+var ALERT_LABEL = { new_field:'New field', checkpoint_old:'Checkpoint' };
+function _alertLabel(a){ return ALERT_LABEL[a.kind] || String(a.kind||'').replace(/_/g,' '); }
+function _alertSrc(a){
+  var s = _sources.find(function(x){ return x.id===a.pipeline_id; });
+  return s ? s.name : (a.pipeline_id ? 'pipeline '+a.pipeline_id : '');
+}
+function _alertDue(a){ return a.due_at ? 'Due '+String(a.due_at).slice(0,10) : ''; }
+// new_field alerts carry object_key "<pipeline>:<schema>.<table>:<column>"
+function _alertField(a){
+  if(a.kind !== 'new_field') return null;
+  var p = String(a.object_key||'').split(':');
+  if(p.length < 3) return null;
+  return {table: p[1].split('.').slice(1).join('.') || p[1], field: p.slice(2).join(':')};
+}
+var ALERT_DECISIONS = [
+  ['replicate',  'Add as column',        'Its own Doris column; replicated as it is.'],
+  ['extra',      'Keep in _extra',       'Stored inside the _extra column; the Doris table is not changed.'],
+  ['json_column','JSON column (VARIANT)','Its own VARIANT column (for text that holds JSON).'],
+  ['mask_hash',  'Mask: hash (SHA-256)', 'Its own column holding only the hash.'],
+  ['mask_last4', 'Mask: last 4',         'Its own column; all but the last 4 characters hidden.'],
+  ['exclude',    'Exclude',              'Never replicated.']
+];
+
 function renderAlerts(){
   var kinds = ['All '+_alerts.length].concat(
     ['New field','Error','Source log','Setup'].map(function(k){
-      var n = _alerts.filter(function(a){ return a.kind===k; }).length;
+      var n = _alerts.filter(function(a){ return _alertLabel(a)===k; }).length;
       return n ? k+' '+n : null;
     }).filter(Boolean)
   );
@@ -3144,8 +3168,8 @@ function renderAlerts(){
   card.innerHTML = _alerts.map(function(a,i){
     return '<div class="ali'+(i===0?' on':'')+'" onclick="showAlertDetail('+i+')" id="ali-'+i+'">'+
       '<div style="display:flex;justify-content:space-between;gap:8px"><b style="font-size:13px">'+esc(a.title)+'</b>'+
-      '<span class="sub" style="white-space:nowrap;'+(a.due==='Due today'?'color:#d9480f':'')+'">'+(a.due||'')+'</span></div>'+
-      '<div class="sub">'+esc(a.kind)+' · '+esc(a.src)+'</div></div>';
+      '<span class="sub" style="white-space:nowrap">'+esc(_alertDue(a))+'</span></div>'+
+      '<div class="sub">'+esc(_alertLabel(a))+' · '+esc(_alertSrc(a))+'</div></div>';
   }).join('');
   showAlertDetail(0);
 }
@@ -3155,37 +3179,53 @@ function filterAlertPill(el){ document.querySelectorAll('#alert-pills .pill').fo
 function showAlertDetail(idx){
   document.querySelectorAll('.ali').forEach(function(el,i){ el.classList.toggle('on',i===idx); });
   var a = _alerts[idx]; if(!a) return;
-  var extra = '';
-  if(a.kind==='New field' && a.field){
-    extra = '<table class="t" style="margin:12px 0;border:1px solid var(--line2)"><thead><tr><th>Field</th><th>Type</th><th>In %</th><th>Sample</th></tr></thead><tbody><tr>'+
-      '<td style="font-family:var(--mono)">'+esc(a.table)+'.'+esc(a.field)+'</td><td>'+esc(a.field_type||'')+'</td><td>'+esc(a.pct||'')+'</td><td style="font-family:var(--mono)">'+esc(a.sample||'•••')+'</td></tr></tbody></table>'+
+  var f = _alertField(a), extra = '', main, hint = '';
+  if(f){
+    extra = '<table class="t" style="margin:12px 0;border:1px solid var(--line2)"><thead><tr><th>Table</th><th>Field</th></tr></thead><tbody><tr>'+
+      '<td style="font-family:var(--mono)">'+esc(f.table)+'</td><td style="font-family:var(--mono)">'+esc(f.field)+'</td></tr></tbody></table>'+
       '<b style="font-size:13.5px">How should it land in Doris?</b>'+
-      '<div class="og" style="margin:8px 0 14px">'+
-        '<div class="opt on" onclick="optPick(this)"><i></i><div><b>Mask: hash (SHA-256)</b><span>Suggested.</span></div></div>'+
-        '<div class="opt" onclick="optPick(this)"><i></i><div><b>Exclude</b><span>Never replicated.</span></div></div>'+
-        '<div class="opt" onclick="optPick(this)"><i></i><div><b>Replicate as is</b><span>Needs data owner approval.</span></div></div></div>'+
-      '<label class="ck" style="margin-bottom:16px"><i class="on"></i> Also fill existing documents (resync in background)</label><br>';
+      '<div class="og" id="alert-decision" data-radio="1" style="margin:8px 0 14px">'+
+        ALERT_DECISIONS.map(function(d){
+          return '<div class="opt" data-val="'+d[0]+'"><i></i><div><b>'+esc(d[1])+'</b><span>'+esc(d[2])+'</span></div></div>';
+        }).join('')+'</div>'+
+      '<label class="ck" id="alert-resync" style="margin-bottom:16px;display:flex;align-items:flex-start;gap:7px;cursor:pointer" onclick="toggleCk(this)">'+_ckBox(false)+
+        '<span style="font-size:12.5px">Also fill the existing rows (re-reads the whole table in the background)</span></label>';
+    main = '<button class="btn p" id="alert-apply-btn" onclick="resolveAlert('+idx+')">Apply</button>';
+    hint = 'Applied from a savepoint; ~30 s of extra lag.';
+  } else {
+    main = '<button class="btn p" id="alert-apply-btn" onclick="closeAlert('+idx+')">Close alert</button>';
   }
   document.getElementById('alert-detail-card').innerHTML =
-    '<div class="sub">'+esc(a.kind)+' · '+esc(a.src)+' · '+esc(a.due||'')+'</div>'+
+    '<div class="sub">'+esc(_alertLabel(a))+' · '+esc(_alertSrc(a))+' · '+esc(_alertDue(a))+'</div>'+
     '<h2 style="font-size:20px;margin:4px 0 6px">'+esc(a.title)+'</h2>'+
-    '<p class="sub" style="margin:0 0 14px;font-size:13.5px">'+esc(a.detail||'')+'</p>'+
+    '<p class="sub" style="margin:0 0 14px;font-size:13.5px">'+esc(a.body||'')+'</p>'+
     extra+
-    '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:12px">'+
-    '<button class="btn p" onclick="resolveAlert('+idx+')">Apply</button>'+
-    '<button class="btn">Snooze 1 day</button>'+
-    '<span class="sub" style="margin-left:auto">Applied from a savepoint; ~30 s of extra lag.</span></div>';
+    '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:12px">'+main+
+    '<button class="btn" onclick="snoozeAlert('+idx+')">Snooze 1 day</button>'+
+    '<span class="sub" id="alert-status" style="margin-left:auto">'+esc(hint)+'</span></div>';
+}
+
+// One call to /alerts/{id}/<action>; the list is re-read from the API afterwards and a failure is shown, never hidden.
+function _alertAct(idx, action, body, busy, done){
+  var a = _alerts[idx]; if(!a||!a.id) return;
+  var st = document.getElementById('alert-status'), btn = document.getElementById('alert-apply-btn');
+  st.innerHTML = '<span class="sub">'+esc(busy)+'</span>'; if(btn) btn.disabled = true;
+  apiPost('/alerts/'+a.id+'/'+action, body, function(r){ done(r); loadAlerts(); },
+    function(e){ st.innerHTML = '<span style="color:var(--err)">⚠ '+esc(e.message||String(e))+'</span>'; if(btn) btn.disabled = false; });
 }
 
 function resolveAlert(idx){
-  var a = _alerts[idx]; if(!a||!a.id) return;
-  apiPost('/alerts/'+a.id+'/apply', {decision:'exclude', also_resync:false}, function(){
-    _alerts.splice(idx,1);
-    renderAlerts();
-    document.getElementById('alert-badge').textContent = _alerts.length;
-    toast('Alert resolved ✓');
-  }, function(){ _alerts.splice(idx,1); renderAlerts(); toast('Alert resolved ✓'); });
+  var o = document.querySelector('#alert-decision .opt.on');
+  if(!o){ toast('⚠ Choose how the field should land in Doris first'); return; }
+  var ck = document.querySelector('#alert-resync i');
+  _alertAct(idx, 'apply', {decision:o.dataset.val, also_resync:!!(ck && ck.textContent==='✓')},
+    'Applying — the table restarts from a savepoint…', function(r){
+      var ap = r.applied || {};
+      toast('Applied: '+(RULE_LABEL[r.rule]||r.rule)+(ap.restarted ? ' — table restarted' : '')+' ✓');
+    });
 }
+function closeAlert(idx){ _alertAct(idx, 'close', {}, 'Closing…', function(){ toast('Alert closed ✓'); }); }
+function snoozeAlert(idx){ _alertAct(idx, 'snooze', {}, 'Snoozing…', function(){ toast('Snoozed for 1 day ✓'); }); }
 
 // ═══════════════════════════════════════════════════════════
 // CONNECTIONS  — dynamic, POST to /api/cdc/connections
@@ -5235,7 +5275,7 @@ function execAddTable(){
         failed.map(function(x){ return '<div style="padding:6px 12px;border-bottom:1px solid var(--line2);font-size:12px;color:var(--err)">✕ '+esc(x.table)+': '+esc(x.error)+'</div>'; }).join('')+'</div>';
     }
     if(okN) statusEl.innerHTML += '<div style="margin-top:6px;font-size:12px;color:var(--mute)">The settings are stored. Use <b>Actions → Start</b> (or Data Refresh) to begin replication.</div>';
-    toast(okN+'/'+results.length+' tables added ✓');
+    toast(failed.length ? '⚠ '+okN+'/'+results.length+' tables added — see the dialog' : okN+'/'+results.length+' tables added ✓');
     if(failed.length && addBtn){ addBtn.disabled=false; addBtn.textContent='Retry'; }
     if(okN){
       _loadCollectionsForSource(_curSrcId);
