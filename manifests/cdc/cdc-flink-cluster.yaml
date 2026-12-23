@@ -23,7 +23,7 @@ metadata:
   namespace: cdc
 spec:
   # Same custom image as the ETL cluster — all CDC connectors already in /opt/flink/lib/
-  image: 192.168.1.50:30500/apache/flink:1.20.1-java17-cdc-v20261216-035515
+  image: 192.168.1.50:30500/apache/flink:1.20.1-java17-cdc-v20261223-161542
   imagePullPolicy: IfNotPresent
 
   flinkVersion: v1_20
@@ -54,6 +54,12 @@ spec:
     state.backend.incremental: "true"
     state.checkpoints.dir: file:///opt/flink/checkpoints
     state.savepoints.dir: file:///opt/flink/savepoints
+    # Task Managers use ephemeral per-pod volumes for /opt/flink/checkpoints, so
+    # any state file written there is lost when a TM pod is replaced and the job
+    # then fails to restore (FileNotFoundException). State up to this size is
+    # inlined in the _metadata file instead, which lives on the JobManager PVC.
+    # 1mb is Flink's maximum allowed value.
+    state.storage.fs.memory-threshold: "1mb"
 
     # ── High availability ─────────────────────────────────────────────
     high-availability.type: KUBERNETES
@@ -117,7 +123,7 @@ spec:
           # so cdc-api can reach it via the cdc-flink-rest Service on port 9091.
           # Changing the command IS a pod-recreation trigger for the Operator.
           - name: flink-rest-probe
-            image: 192.168.1.50:30500/apache/flink:1.20.1-java17-cdc-v20261216-035515
+            image: 192.168.1.50:30500/apache/flink:1.20.1-java17-cdc-v20261223-161542
             imagePullPolicy: IfNotPresent
             command:
               - /bin/bash

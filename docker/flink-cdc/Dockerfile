@@ -12,6 +12,16 @@ RUN mkdir -p /tmp/classes/stardata && \
           /tmp/stardata/SchemalessHistory.java && \
     jar cf /tmp/stardata-history.jar -C /tmp/classes .
 
+# ── Patch flink-sql-connector-oracle-cdc-3.0.1 (LOB start SCN bug) ──────────
+# With debezium.lob.enabled=true the first LogMiner pass resets the start SCN to
+# the offset's commit_scn, which Flink CDC always stores as 0 -> ORA-01291.
+# The patched LogMinerOracleOffsetContextLoader raises commit_scn to the offset SCN.
+COPY jars/flink-sql-connector-oracle-cdc-3.0.1.jar /tmp/oracle-sql-cdc.jar
+COPY src/main/java/io/debezium/connector/oracle/logminer/LogMinerOracleOffsetContextLoader.java /tmp/patch/LogMinerOracleOffsetContextLoader.java
+RUN mkdir -p /tmp/patch-classes && \
+    javac -cp /tmp/oracle-sql-cdc.jar -d /tmp/patch-classes /tmp/patch/LogMinerOracleOffsetContextLoader.java && \
+    jar uf /tmp/oracle-sql-cdc.jar -C /tmp/patch-classes .
+
 # ── Download Flink SQL CDC source connectors from Maven Central ───────────────
 # These are the standard SQL-level CDC connectors (3.0.1) for use with
 # Flink SQL / Table API — separate from the pipeline-connector variants above.
@@ -71,7 +81,7 @@ COPY jars/flink-doris-connector-1.20-26.3.0.jar             /opt/flink/lib/
 COPY jars/ojdbc11.jar                                        /opt/flink/lib/
 COPY --from=builder /tmp/stardata-history.jar                /opt/flink/lib/
 COPY jars/flink-sql-connector-postgres-cdc-3.0.1.jar        /opt/flink/lib/
-COPY jars/flink-sql-connector-oracle-cdc-3.0.1.jar          /opt/flink/lib/
+COPY --from=builder /tmp/oracle-sql-cdc.jar                   /opt/flink/lib/flink-sql-connector-oracle-cdc-3.0.1.jar
 COPY jars/flink-sql-connector-mongodb-cdc-3.0.1.jar         /opt/flink/lib/
 
 # ── mask_text Python UDF archive ─────────────────────────────────────────────
