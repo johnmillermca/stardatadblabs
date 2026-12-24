@@ -783,22 +783,14 @@ data:
                     log.info("No PK on %s.%s — using user-supplied unique_column '%s'",
                              body.source_database, body.collection_name, unique_col)
 
-                # 4. Table-level supplemental logging check (Oracle only)
-                if p.source_type.lower() == "oracle":
-                    sl_result = await checker.check_table_supplemental_logging(
-                        body.source_database, body.collection_name
-                    )
-                    checks_run.append(sl_result)
-                    if not sl_result.get("ok"):
-                        fix_sql = (
-                            f"ALTER TABLE {body.source_database}.{body.collection_name} "
-                            f"ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS;"
-                        )
-                        raise HTTPException(422,
-                            f"Supplemental logging (ALL COLUMNS) is not enabled on "
-                            f"'{body.source_database}.{body.collection_name}'. "
-                            f"Fix: {fix_sql}"
-                        )
+                # 4. Table-level log detail check: Oracle supplemental logging, PostgreSQL
+                #    REPLICA IDENTITY FULL (MongoDB: not applicable → ok)
+                sl_result = await checker.check_table_supplemental_logging(
+                    body.source_database, body.collection_name
+                )
+                checks_run.append(sl_result)
+                if not sl_result.get("ok"):
+                    raise HTTPException(422, sl_result.get("text") or "Source table logging check failed")
 
             except HTTPException:
                 raise  # re-raise gate failures

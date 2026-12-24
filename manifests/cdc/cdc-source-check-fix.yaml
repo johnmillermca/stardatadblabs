@@ -396,6 +396,34 @@ data:
             except Exception as e:
                 return {"ok": False, "text": f"PK check failed: {e}", "pk_columns": []}
 
+        async def check_table_supplemental_logging(self, database: str, table: str) -> dict:
+            """PostgreSQL equivalent: the table must have REPLICA IDENTITY FULL, otherwise
+            the connector fails on the first UPDATE/DELETE (no 'before' image)."""
+            import asyncpg
+            schema, tbl = (table.split(".", 1) if "." in table else ("public", table))
+            fix = f'ALTER TABLE "{schema}"."{tbl}" REPLICA IDENTITY FULL;'
+            try:
+                conn = await asyncpg.connect(
+                    host=self.conn.host, port=self.conn.port,
+                    user=self.conn.username, password=self.conn.password,
+                    database=database, timeout=8,
+                )
+                ident = await conn.fetchval(
+                    "SELECT c.relreplident FROM pg_class c "
+                    "JOIN pg_namespace n ON n.oid = c.relnamespace "
+                    "WHERE n.nspname = $1 AND c.relname = $2", schema, tbl)
+                await conn.close()
+                if ident == "f":
+                    return {"ok": True, "text": f"REPLICA IDENTITY FULL is set on '{schema}.{tbl}'"}
+                return {
+                    "ok": False,
+                    "text": (f"REPLICA IDENTITY FULL is NOT set on '{schema}.{tbl}' — updates and "
+                             f"deletes cannot be captured. Run: {fix}"),
+                    "fix": fix,
+                }
+            except Exception as e:
+                return {"ok": False, "text": f"Replica identity check failed: {e}", "fix": fix}
+
         async def get_current_position(self) -> dict:
             """Get the current PostgreSQL WAL LSN as the current position."""
             import asyncpg
