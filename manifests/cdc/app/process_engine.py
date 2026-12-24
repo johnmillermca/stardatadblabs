@@ -855,6 +855,9 @@ def build_postgres_capture_sql(pipeline: Pipeline, conn: Connection,
             f"  'schema-name'                     = '{schema}',",
             f"  'table-name'                      = '{tbl}',",
             f"  'slot.name'                       = '{slot}',",
+            # decoderbufs (the connector default) is not installed in the source PostgreSQL;
+            # pgoutput is built in since PostgreSQL 10.
+            f"  'decoding.plugin.name'            = 'pgoutput',",
             f"  'debezium.heartbeat.interval.ms'  = '{heartbeat}',",
             f"  'debezium.max.batch.size'         = '{batch_size}',",
             f"  'scan.snapshot.fetch.size'        = '{fetch_size}',",
