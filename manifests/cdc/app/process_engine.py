@@ -774,7 +774,7 @@ def build_oracle_capture_sql(pipeline: Pipeline, conn: Connection,
             f"CREATE TABLE `{src_id}` (",
             # Real source columns (read live from ALL_TAB_COLUMNS). RowKind comes via the
             # Flink changelog stream; the sink turns it into Doris delete-sign automatically.
-            _flink_src_columns(schemas[t.id], with_pk=True),
+            _flink_src_columns(schemas[t.id], with_pk=True, op_meta=_tg["kind"] == "event"),
             f") WITH (",
             f"  'connector'                              = 'oracle-cdc',",
             f"  'hostname'                               = '{conn.host}',",
@@ -844,7 +844,7 @@ def build_postgres_capture_sql(pipeline: Pipeline, conn: Connection,
             f"-- params: heartbeat={heartbeat}ms batch={batch_size} fetch={fetch_size} slot={slot}",
             f"CREATE TABLE `{src_id}` (",
             # Real source columns (read live from information_schema). RowKind via changelog.
-            _flink_src_columns(schemas[t.id], with_pk=True),
+            _flink_src_columns(schemas[t.id], with_pk=True, op_meta=_tg["kind"] == "event"),
             f") WITH (",
             f"  'connector'                       = 'postgres-cdc',",
             f"  'hostname'                        = '{conn.host}',",
@@ -911,7 +911,7 @@ def build_mongodb_capture_sql(pipeline: Pipeline, conn: Connection,
             f"CREATE TABLE `{src_id}` (",
             # Document fields discovered by sampling. mongodb-cdc 3.0.1 requires the
             # PRIMARY KEY (_id) to be declared — _schema always puts _id first as the key.
-            _flink_src_columns(schemas[t.id], with_pk=True),
+            _flink_src_columns(schemas[t.id], with_pk=True, op_meta=_tg["kind"] == "event"),
             f") WITH (",
             f"  'connector'                               = 'mongodb-cdc',",
             f"  'hosts'                                   = '{conn.host}:{conn.port}',",
@@ -1086,11 +1086,15 @@ def build_table_schema(stype: str, raw_cols: list[dict]) -> dict:
             "has_lob": any(c["flink"] == "STRING" and c["doris"] == "STRING" for c in cols)}
 
 
-def _flink_src_columns(schema: dict, with_pk: bool = True) -> str:
+def _flink_src_columns(schema: dict, with_pk: bool = True, op_meta: bool = False) -> str:
+    """Flink source columns.  op_meta adds `_cdc_op`, the patched CDC connectors' op_type metadata
+    ('I' insert / snapshot read, 'U' update, 'D' delete) that the history write mode stores."""
     lines = []
     for c in schema["columns"]:
         nn = " NOT NULL" if c["name"] in schema["pk"] else ""
         lines.append(f"  `{c['name']}` {c['flink']}{nn}")
+    if op_meta:
+        lines.append("  `_cdc_op` STRING METADATA FROM 'op_type' VIRTUAL")
     if with_pk and schema["pk"]:
         lines.append("  PRIMARY KEY (" + ", ".join(f"`{k}`" for k in schema["pk"]) + ") NOT ENFORCED")
     return ",\n".join(lines)
@@ -1254,19 +1258,21 @@ def _sink_props(schema: dict, target: dict, partial: Optional[str] = None) -> li
     columns (so a LOB value already in Doris is never touched); "lob" = partial-column load of
     the key + one LOB column only (carries no delete handling)."""
     kind, dm = target["kind"], target.get("deletes")
-    if kind == "current" and dm == "hard":
-        return []
+    if kind == "current" and dm == "hard" and not partial:
+        return []   # standard replication: the connector's own delete sign removes the row
     names = [o["name"] for o in schema["out"]]
     cols = names + ["__cdc_sign"]
     where = None
     if partial == "lob":
         cols += ["__DORIS_DELETE_SIGN__=0"]
     elif kind == "event":
-        cols += ["__DORIS_DELETE_SIGN__=0", "_cdc_event_id=uuid()",
-                 "_cdc_op=if(__cdc_sign='1','D','U')", "_cdc_ts=now()"]
+        # `_cdc_op` (I / U / D) is a real column of the event stream — the source's op_type metadata
+        cols += ["__DORIS_DELETE_SIGN__=0", "_cdc_event_id=uuid()", "_cdc_ts=now()"]
     elif dm == "mark":
         cols += ["__DORIS_DELETE_SIGN__=0", "_cdc_deleted=__cdc_sign",
                  "_cdc_deleted_at=if(__cdc_sign='1',now(),null)"]
+    elif dm == "hard":   # standard replication of a table with LOB columns (partial-column load)
+        cols += ["__DORIS_DELETE_SIGN__=__cdc_sign"]
     else:   # ignore deletes: the filter only sees mapped table columns, so carry the sign in the hidden one
         cols += ["__DORIS_DELETE_SIGN__=__cdc_sign"]
         where = "__DORIS_DELETE_SIGN__=0"
@@ -1297,7 +1303,10 @@ def _sink_block(schema: dict, role: str, src_id: str, sink_id: str, s: dict[str,
     and each LOB sink loads key + that LOB only, and only for events that really carry it."""
     tg = _target_for(schema, role)
     lobs = [o for o in schema["out"] if o.get("lob")]
-    if lobs and tg["kind"] == "current" and tg.get("deletes") in ("mark", "ignore"):
+    if tg["kind"] == "event":   # history rows carry the operation flag read from the source
+        schema = {**schema, "out": schema["out"] + [{"name": "_cdc_op", "expr": "`_cdc_op`", "flink": "STRING",
+                                                      "key": False, "rule": "sys"}]}
+    if lobs and tg["kind"] == "current" and tg.get("deletes") in ("mark", "ignore", "hard"):
         key_names = set(schema["pk"]) | ({schema["created_at"]} if schema["created_at"] else set())
         keys = [o for o in schema["out"] if o["name"] in key_names]
         main = {**schema, "out": [o for o in schema["out"] if not o.get("lob")]}
@@ -1459,10 +1468,11 @@ async def preview_table_plan(conn: Connection, stype: str, spec: dict) -> dict:
     source_database, collection_name, doris_db?, doris_table?, write_mode?, delete_mode?,
     field_rules?."""
     from app.source_check import get_source_check
+    wm, dm = REPLICATION_MODES.get(spec.get("replication_mode") or "") or (
+        spec.get("write_mode") or "current_state", spec.get("delete_mode") or "mark_deleted")
     t = PipelineTable(source_database=spec["source_database"], collection_name=spec["collection_name"],
                       doris_db=spec.get("doris_db") or None, doris_table=spec.get("doris_table") or None,
-                      write_mode=spec.get("write_mode") or "current_state",
-                      delete_mode=spec.get("delete_mode") or "mark_deleted")
+                      write_mode=wm, delete_mode=dm)
     checker = get_source_check(conn)
     live = await checker.describe_table(t.source_database, t.collection_name)
     if not live:
@@ -1484,6 +1494,7 @@ async def preview_table_plan(conn: Connection, stype: str, spec: dict) -> dict:
                         "deletes": tg.get("deletes"), "key": keys,
                         "columns": [{"name": c["name"], "type": c["type"], "rule": c["rule"]} for c in tcols]})
     return {"source_database": t.source_database, "collection_name": t.collection_name,
+            "replication_mode": replication_mode_of(t.write_mode, t.delete_mode),
             "key": sch["pk"], "skipped": sch["skipped"], "columns": cols, "targets": targets}
 
 
@@ -1711,7 +1722,30 @@ async def start_capture_process(session: AsyncSession, pipeline: Pipeline,
 
 NEW_FIELD_POLICIES = ("extra", "add_column", "ask")
 WRITE_MODES = ("current_state", "current_state_history", "append_every_change")
-DELETE_MODES = ("mark_deleted", "ignore_deletes")
+DELETE_MODES = ("mark_deleted", "ignore_deletes", "delete_in_doris")
+
+# The three replication modes the console offers.  Each one is stored as a (write_mode, delete_mode)
+# pair so the engine and the database keep a single representation:
+#   standard     every insert / update / delete is replayed as is — a delete removes the Doris row
+#   soft_delete  inserts / updates as is; a delete keeps the row and sets _cdc_deleted = 1 + _cdc_deleted_at
+#   history      nothing is updated or removed: every insert / update / delete becomes a new Doris row
+#                with its own unique key (_cdc_event_id) and an operation flag _cdc_op = I / U / D
+REPLICATION_MODES = {
+    "standard":    ("current_state", "delete_in_doris"),
+    "soft_delete": ("current_state", "mark_deleted"),
+    "history":     ("append_every_change", "mark_deleted"),
+}
+
+
+def replication_mode_of(write_mode: Optional[str], delete_mode: Optional[str]) -> str:
+    """The replication mode a stored (write_mode, delete_mode) pair stands for; 'legacy' for the
+    older combinations that are no longer offered (ignore deletes, current state + history)."""
+    wm = (write_mode or "current_state").lower()
+    if wm == "append_every_change":
+        return "history"
+    if wm != "current_state":
+        return "legacy"
+    return {"hard": "standard", "mark": "soft_delete"}.get(norm_delete_mode(delete_mode), "legacy")
 
 
 async def persist_table_config(session: AsyncSession, pipeline: Pipeline, conn: Connection,
@@ -1719,7 +1753,8 @@ async def persist_table_config(session: AsyncSession, pipeline: Pipeline, conn: 
                                delete_mode: Optional[str] = None,
                                new_field_policy: Optional[str] = None,
                                hold_sensitive: Optional[bool] = None,
-                               field_rules: Optional[dict] = None) -> dict:
+                               field_rules: Optional[dict] = None,
+                               replication_mode: Optional[str] = None) -> dict:
     """Validate and store a table's write mode, delete handling, new-field policy and
     per-column rules (everything the wizard / table page lets the user choose).
 
@@ -1727,6 +1762,10 @@ async def persist_table_config(session: AsyncSession, pipeline: Pipeline, conn: 
     `apply_new_field_policy` later compares the source against.  Raises ValueError on a bad
     value (nothing is stored then).  Does not touch Flink or Doris.
     """
+    if replication_mode is not None:
+        if replication_mode not in REPLICATION_MODES:
+            raise ValueError(f"replication_mode must be one of {', '.join(REPLICATION_MODES)}")
+        write_mode, delete_mode = REPLICATION_MODES[replication_mode]
     if write_mode is not None and write_mode not in WRITE_MODES:
         raise ValueError(f"write_mode must be one of {', '.join(WRITE_MODES)}")
     if delete_mode is not None and delete_mode not in DELETE_MODES:
@@ -1773,7 +1812,8 @@ async def persist_table_config(session: AsyncSession, pipeline: Pipeline, conn: 
                                  collection_name=t.collection_name, field_name=c["name"],
                                  lands_as=rules.get(low, "column")))
     await session.flush()
-    return {"write_mode": t.write_mode, "delete_mode": t.delete_mode,
+    return {"replication_mode": replication_mode_of(t.write_mode, t.delete_mode),
+            "write_mode": t.write_mode, "delete_mode": t.delete_mode,
             "new_field_policy": t.new_field_policy, "hold_sensitive": t.hold_sensitive}
 
 

@@ -125,8 +125,9 @@ data:
         # Skip prerequisite checks (e.g. for testing / re-add after verified)
         skip_checks:          bool = False
         # How the table is written and which per-column rules apply (all optional; stored in the DB)
+        replication_mode: Optional[str]  = None   # standard | soft_delete | history  (sets write_mode + delete_mode)
         write_mode:       Optional[str]  = None   # current_state | current_state_history | append_every_change
-        delete_mode:      Optional[str]  = None   # mark_deleted | ignore_deletes
+        delete_mode:      Optional[str]  = None   # mark_deleted | ignore_deletes | delete_in_doris
         new_field_policy: Optional[str]  = None   # extra | add_column | ask
         hold_sensitive:   Optional[bool] = None   # hold sensitive-looking new fields for a decision
         field_rules:      Optional[dict[str, str]] = None   # {column: column|json_column|mask_hash|mask_last4|exclude|extra}
@@ -946,14 +947,14 @@ data:
     async def _persist_cfg(session: AsyncSession, p: Pipeline, conn: Connection,
                            tbl: PipelineTable, body: "AddTableIn") -> None:
         """Store the write mode / delete mode / new-field policy / field rules sent with a table."""
-        if all(v is None for v in (body.write_mode, body.delete_mode, body.new_field_policy,
-                                   body.hold_sensitive, body.field_rules)):
+        if all(v is None for v in (body.replication_mode, body.write_mode, body.delete_mode,
+                                   body.new_field_policy, body.hold_sensitive, body.field_rules)):
             return   # nothing sent: keep what is stored (a table's baseline rules are created at first start)
         try:
             await persist_table_config(
                 session, p, conn, tbl, write_mode=body.write_mode, delete_mode=body.delete_mode,
                 new_field_policy=body.new_field_policy, hold_sensitive=body.hold_sensitive,
-                field_rules=body.field_rules)
+                field_rules=body.field_rules, replication_mode=body.replication_mode)
         except ValueError as e:
             raise HTTPException(422, str(e))
 

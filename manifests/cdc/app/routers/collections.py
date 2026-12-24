@@ -32,7 +32,7 @@ from app.database import get_session
 from app.models import Connection, FieldMap, Metric, Pipeline, PipelineTable
 from app.process_engine import (
     _write_log, LANDS_AS, apply_new_field_policy, is_sensitive_name, load_table_schemas,
-    oracle_columns_changed, persist_table_config, reconfigure_table, table_targets,
+    oracle_columns_changed, persist_table_config, reconfigure_table, replication_mode_of, table_targets,
 )
 
 log = logging.getLogger(__name__)
@@ -104,6 +104,7 @@ async def list_collections(
             "collection_name":      r.collection_name,
             "doris_db":             r.doris_db,
             "doris_table":          r.doris_table,
+            "replication_mode":     replication_mode_of(r.write_mode, r.delete_mode),
             "write_mode":           r.write_mode,
             "delete_mode":          r.delete_mode,
             "history_on":           r.history_on,
@@ -152,6 +153,7 @@ async def get_collection(col_id: int, session: AsyncSession = Depends(get_sessio
         "collection_name":      tbl.collection_name,
         "doris_db":             tbl.doris_db,
         "doris_table":          tbl.doris_table,
+        "replication_mode":     replication_mode_of(tbl.write_mode, tbl.delete_mode),
         "write_mode":           tbl.write_mode,
         "delete_mode":          tbl.delete_mode,
         "history_on":           tbl.history_on,
@@ -374,8 +376,9 @@ async def collection_columns(col_id: int, session: AsyncSession = Depends(get_se
 
 
 class ConfigIn(BaseModel):
+    replication_mode: Optional[str]  = None   # standard | soft_delete | history  (sets write_mode + delete_mode)
     write_mode:       Optional[str]  = None   # current_state | current_state_history | append_every_change
-    delete_mode:      Optional[str]  = None   # mark_deleted | ignore_deletes
+    delete_mode:      Optional[str]  = None   # mark_deleted | ignore_deletes | delete_in_doris
     new_field_policy: Optional[str]  = None   # extra | add_column | ask
     hold_sensitive:   Optional[bool] = None
     field_rules:      Optional[dict[str, str]] = None
@@ -400,13 +403,14 @@ async def set_collection_config(col_id: int, body: ConfigIn, session: AsyncSessi
         saved = await persist_table_config(
             session, p, conn, tbl, write_mode=body.write_mode, delete_mode=body.delete_mode,
             new_field_policy=body.new_field_policy, hold_sensitive=body.hold_sensitive,
-            field_rules=body.field_rules)
+            field_rules=body.field_rules, replication_mode=body.replication_mode)
     except ValueError as e:
         await session.rollback()
         raise HTTPException(422, str(e))
     await session.commit()
     await _write_log(session, p.id, "capture", "INFO",
-        f"[CONFIG] {tbl.source_database}.{tbl.collection_name}: write_mode={saved['write_mode']}, "
+        f"[CONFIG] {tbl.source_database}.{tbl.collection_name}: replication_mode={saved['replication_mode']}, "
+        f"write_mode={saved['write_mode']}, "
         f"delete_mode={saved['delete_mode']}, new_field_policy={saved['new_field_policy']}, "
         f"hold_sensitive={saved['hold_sensitive']}, rules changed: {sorted((body.field_rules or {}).keys())}")
     applied = {"restarted": False, "note": "stored; applies on the table's next start"}
