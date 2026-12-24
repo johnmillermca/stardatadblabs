@@ -210,6 +210,37 @@ def _memory_to_mb(mem_str: str) -> int:
 
 # ─── Build the cluster summary dict ──────────────────────────────────────────
 
+_ACTIVE_JOB_STATES = ("RUNNING", "RESTARTING", "INITIALIZING", "CREATED", "RECONCILING")
+
+
+async def _slots_needed() -> Optional[int]:
+    """Slots the live capture jobs need: each job takes one slot per parallel subtask of its widest
+    vertex (all vertices share one slot group).  None when Flink cannot be reached."""
+    try:
+        need = 0
+        for j in (await _flink_get("/jobs/overview")).get("jobs", []):
+            if j.get("state") in _ACTIVE_JOB_STATES:
+                d = await _flink_get(f"/jobs/{j['jid']}")
+                need += max((v.get("parallelism", 1) for v in d.get("vertices", [])), default=1)
+        return need
+    except Exception:
+        return None
+
+
+async def _guard_capacity(fd: dict, replicas: int, slots: int, what: str) -> None:
+    """Refuse a change that REDUCES the slot count below what the live jobs need (they would sit in
+    RESTARTING with NoResourceAvailableException).  Changes that keep or raise capacity pass."""
+    new_cap = replicas * slots
+    if new_cap >= _fd_replicas(fd) * _fd_slots(fd):
+        return
+    need = await _slots_needed()
+    if need is not None and new_cap < need:
+        raise HTTPException(409,
+            f"{what} would leave {new_cap} slots ({replicas} Task Manager(s) x {slots}), but "
+            f"{need} slots are needed by the running capture jobs. Stop some tables first, or keep at "
+            f"least {need} slots.")
+
+
 async def _build_cluster_summary(table_assignments: Optional[list] = None) -> dict:
     """
     Merge FlinkDeployment spec + Flink REST + k8s pod list into the full TM
@@ -252,13 +283,12 @@ async def _build_cluster_summary(table_assignments: Optional[list] = None) -> di
 
     # Running jobs
     running_jobs = 0
+    active_jobs = 0
     flink_up = False
     try:
-        jobs_resp = await _flink_get("/jobs")
-        running_jobs = sum(
-            1 for j in jobs_resp.get("jobs", [])
-            if j.get("status") == "RUNNING"
-        )
+        states = [j.get("state") for j in (await _flink_get("/jobs/overview")).get("jobs", [])]
+        running_jobs = states.count("RUNNING")
+        active_jobs = sum(1 for s in states if s in _ACTIVE_JOB_STATES)
         flink_up = True
     except Exception:
         pass
@@ -352,12 +382,15 @@ async def _build_cluster_summary(table_assignments: Optional[list] = None) -> di
 
     # ── Synthetic rows when no TM pods are running (idle cluster) ────────────
     # Show one row per configured replica so the user can see/edit per-TM settings.
+    # "Idle" is only true when Flink is up and has no live job; otherwise the pods are simply not
+    # there yet (JobManager / Task Manager restarting) and the jobs resume on their own.
     if not pods:
+        idle = flink_up and active_jobs == 0
         for i in range(fd_replicas):
             pods.append({
                 "pod_name":            f"taskmanager-{i+1} (configured)",
                 "node":                "worker8.local",
-                "status":              "Idle",
+                "status":              "Idle" if idle else "Starting",
                 "free_slots":          fd_slots,
                 "total_slots":         fd_slots,
                 "cpu_millicores":      None,
@@ -365,10 +398,21 @@ async def _build_cluster_summary(table_assignments: Optional[list] = None) -> di
                 "configured_slots":    fd_slots,
                 "configured_memory_mb": fd_memory_mb,
             })
-        tm_status_note = (
-            f"No TM pods running — cluster is idle (no active jobs). "
-            f"Showing {fd_replicas} configured TM(s). TM pods launch automatically when a job is submitted."
-        )
+        if idle:
+            tm_status_note = (
+                f"No TM pods running — cluster is idle (no active jobs). "
+                f"Showing {fd_replicas} configured TM(s). TM pods launch automatically when a job is submitted."
+            )
+        elif not flink_up:
+            tm_status_note = (
+                f"The Flink JobManager is restarting — the {fd_replicas} configured Task Manager(s) are not up yet. "
+                f"Capture jobs resume from their last checkpoint when it is back."
+            )
+        else:
+            tm_status_note = (
+                f"{active_jobs} capture job(s) exist but the {fd_replicas} configured Task Manager(s) are not up yet. "
+                f"The jobs start as soon as the pods are running."
+            )
     else:
         tm_status_note = f"{len(pods)} Task Manager pod(s) running."
 
@@ -388,6 +432,7 @@ async def _build_cluster_summary(table_assignments: Optional[list] = None) -> di
         "memory":              fd_memory,
         "memory_mb":           fd_memory_mb,
         "jobs":                running_jobs,
+        "active_jobs":         active_jobs,
         "pods":                pods,
         "isolated":            False,
         "isolation_supported": False,
@@ -553,11 +598,13 @@ async def scale_taskmanagers(source_id: int, body: ScaleIn):
     """
     n = max(1, min(body.replicas, 16))
     try:
-        max_tms = _fd_max_tms(await _get_fd())
+        fd = await _get_fd()
+        max_tms = _fd_max_tms(fd)
         if max_tms and n > max_tms:
             raise HTTPException(422,
                 f"Cannot scale to {n} Task Managers: the cluster maximum is {max_tms}. "
                 f"Raise 'Max Task Managers' first.")
+        await _guard_capacity(fd, n, _fd_slots(fd), f"Scaling to {n} Task Manager(s)")
         await _patch_fd({"spec": {"taskManager": {"replicas": n}}})
         log.info("Scaled CDC Flink TMs → %d replicas (source=%d)", n, source_id)
     except HTTPException:
@@ -591,6 +638,7 @@ async def set_max_taskmanagers(source_id: int, body: MaxTMIn):
     try:
         fd = await _get_fd()
         slots = _fd_slots(fd)
+        await _guard_capacity(fd, min(n, _fd_replicas(fd)), slots, f"Setting the maximum to {n} Task Manager(s)")
         patch: dict = {"flinkConfiguration": {_CAP_KEY: str(n * slots)}}
         spec: dict = {"flinkConfiguration": patch["flinkConfiguration"]}
         if _fd_replicas(fd) > n:           # keep replicas <= max
@@ -598,6 +646,8 @@ async def set_max_taskmanagers(source_id: int, body: MaxTMIn):
         await _patch_fd({"spec": spec})
         log.info("Max CDC Flink TMs → %d (cap %d slots = %d × %d, source=%d)",
                  n, n * slots, n, slots, source_id)
+    except HTTPException:
+        raise
     except Exception as e:
         log.error("Max TM update failed: %s", e)
         raise HTTPException(500, f"Failed to set max Task Managers: {e}")
@@ -629,10 +679,13 @@ async def scale_tm_slots(source_id: int, body: SlotsIn):
         cfg_patch = {"taskmanager.numberOfTaskSlots": str(n)}
         fd = await _get_fd()
         max_tms = _fd_max_tms(fd)          # keep "max Task Managers" constant
+        await _guard_capacity(fd, _fd_replicas(fd), n, f"Setting {n} slots per Task Manager")
         if max_tms:
             cfg_patch[_CAP_KEY] = str(max_tms * n)
         await _patch_fd({"spec": {"flinkConfiguration": cfg_patch}})
         log.info("Updated CDC Flink slots/TM → %d (source=%d)", n, source_id)
+    except HTTPException:
+        raise
     except Exception as e:
         log.error("TM slots update failed: %s", e)
         raise HTTPException(500, f"Failed to update Task Manager slots: {e}")
@@ -922,6 +975,8 @@ async def set_pod_slots(source_id: int, body: PodSlotsIn):
     """
     n = max(1, min(body.slots, 16))
     try:
+        fd = await _get_fd()
+        await _guard_capacity(fd, _fd_replicas(fd), n, f"Setting {n} slots per Task Manager")
         await _patch_fd({
             "spec": {
                 "flinkConfiguration": {
@@ -933,6 +988,8 @@ async def set_pod_slots(source_id: int, body: PodSlotsIn):
             "Updated CDC Flink slots/TM → %d via pod-level request for %s (source=%d)",
             n, body.pod_name, source_id,
         )
+    except HTTPException:
+        raise
     except Exception as e:
         log.error("TM pod-slots update failed: %s", e)
         raise HTTPException(500, f"Failed to update Task Manager slots: {e}")
