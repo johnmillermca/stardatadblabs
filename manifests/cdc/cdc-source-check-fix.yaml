@@ -65,11 +65,11 @@ data:
             raise NotImplementedError
 
         async def check_table_supplemental_logging(self, database: str, table: str) -> dict:
-            """Check whether ALL COLUMNS supplemental logging is enabled on the table.
-            Oracle only — other source types return ok=True (not applicable).
-            Returns: {ok, text}
+            """Check the table-level setting that makes updates/deletes capturable:
+            Oracle supplemental logging, PostgreSQL REPLICA IDENTITY FULL, MongoDB pre/post-images.
+            Returns: {ok, text, fix}
             """
-            return {"ok": True, "text": "Supplemental logging check not applicable for this source type."}
+            return {"ok": True, "text": "No table-level logging prerequisite for this source type."}
 
         async def get_current_position(self) -> dict:
             """Capture the current log position (SCN, LSN, or timestamp) from the source.
@@ -186,6 +186,30 @@ data:
                 "text": f"MongoDB collection '{database}.{table}': _id field serves as the primary key.",
                 "pk_columns": ["_id"],
             }
+
+        async def check_table_supplemental_logging(self, database: str, table: str) -> dict:
+            """MongoDB equivalent: the collection needs changeStreamPreAndPostImages, otherwise the
+            change stream (scan.full-changelog) fails on the first update / replace / delete."""
+            import asyncio
+            fix = (f'db.getSiblingDB("{database}").runCommand({{collMod: "{table}", '
+                   f'changeStreamPreAndPostImages: {{enabled: true}}}})')
+            def _run():
+                client = self._client(8000)
+                try:
+                    infos = list(client[database].list_collections(filter={"name": table}))
+                    return bool(infos and (infos[0].get("options") or {})
+                                .get("changeStreamPreAndPostImages", {}).get("enabled"))
+                finally:
+                    client.close()
+            try:
+                enabled = await asyncio.get_event_loop().run_in_executor(None, _run)
+            except Exception as e:
+                return {"ok": False, "text": f"Pre/post-image check failed: {e}", "fix": fix}
+            if enabled:
+                return {"ok": True, "text": f"changeStreamPreAndPostImages is enabled on '{database}.{table}'"}
+            return {"ok": False, "fix": fix,
+                    "text": (f"changeStreamPreAndPostImages is NOT enabled on '{database}.{table}' — "
+                             f"updates and deletes cannot be captured. Run: {fix}")}
 
         async def get_current_position(self) -> dict:
             """Get the latest oplog timestamp as the current position."""
