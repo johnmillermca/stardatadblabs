@@ -275,7 +275,7 @@ data:
     solid var(--line2)\" id=\"coll-pills\"></div>\n    <div style=\"overflow-x:auto\"><table
     class=\"t\"><thead><tr><th style=\"width:28px\"><input type=\"checkbox\" id=\"coll-select-all\"
     onclick=\"toggleAllCollCheckboxes(this)\" title=\"Select all\" style=\"cursor:pointer\"></th><th>Collection
-    / table</th><th>Lands in Doris</th><th>State</th><th>Lag</th><th>Changes / s</th><th>Deletes</th><th>Write
+    / table</th><th>Lands in Doris</th><th>State</th><th>Lag</th><th>Changes / s</th><th>Replication
     mode</th><th style=\"min-width:160px\"></th></tr></thead><tbody id=\"coll-tbody\"></tbody></table></div>\n
     \ </div>\n  </div>\n\n  <!-- ── Live replication progress card ── -->\n  <div
     class=\"card\" id=\"prog-card\" style=\"margin-top:18px;display:none\">\n    <div
@@ -338,7 +338,7 @@ data:
     style=\"font-size:12.5px\"></span>\n      <button class=\"btn p\" id=\"tp-save-btn\"
     onclick=\"saveCollConfig()\" disabled>Save &amp; apply</button>\n    </div>\n
     \   <div id=\"tp-legacy-note\" style=\"font-size:12.5px;color:var(--warn)\"></div>\n
-    \   <div id=\"tp-dest-cards\" style=\"display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin-top:8px\"></div>\n
+    \   <div id=\"tp-dest-cards\" style=\"display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-top:8px\"></div>\n
     \   <div style=\"margin-top:12px\">\n      <span class=\"sub\" style=\"font-size:11px;display:block\">Doris
     target table</span>\n      <input class=\"inp\" id=\"coll-doris-table\" style=\"width:320px;margin-top:3px\"
     placeholder=\"e.g. ods_oracle_cache_testing.customers\" onblur=\"saveCollDorisTarget()\">\n
@@ -376,9 +376,10 @@ data:
     \   <div style=\"display:grid;gap:18px\">\n      <div class=\"card\" style=\"padding:14px
     16px\">\n        <div style=\"display:flex;justify-content:space-between\"><b>Delete
     handling</b><span class=\"chip a\" id=\"del-chip\">Mark deleted</span></div>\n
-    \       <p class=\"sub\" style=\"margin:6px 0 10px\">“Mark deleted”: deleted rows
-    stay in Doris with <code>_cdc_deleted = 1</code> and the delete time. “Ignore
-    deletes”: delete events are dropped.</p>\n        <div class=\"kpi-g\" style=\"grid-template-columns:repeat(3,1fr)\">\n
+    \       <p class=\"sub\" style=\"margin:6px 0 10px\">Standard: a source delete
+    removes the row in Doris. Soft delete: the row stays with <code>_cdc_deleted =
+    1</code> and the delete time. History tracking: the delete is added as a new row
+    with <code>_cdc_op = D</code>.</p>\n        <div class=\"kpi-g\" style=\"grid-template-columns:repeat(3,1fr)\">\n
     \         <div class=\"kc\"><small>Marked deleted</small><b style=\"font-size:20px\"
     id=\"del-count\">—</b></div>\n          <div class=\"kc\"><small>Deleted today</small><b
     style=\"font-size:20px\" id=\"del-today\">—</b></div>\n          <div class=\"kc\"><small>Last
@@ -386,9 +387,8 @@ data:
     \     </div>\n      <div class=\"card\" style=\"padding:14px 16px\">\n        <div
     style=\"display:flex;justify-content:space-between\"><b>Doris tables</b><span
     class=\"chip a\" id=\"wm-chip\">—</span></div>\n        <p class=\"sub\" style=\"margin:6px
-    0 10px\">The Doris tables this source table feeds, from its write mode. With “Current
-    state + history” the history table is written by a second Flink job.</p>\n        <div
-    id=\"tp-targets\"></div>\n      </div>\n    </div>\n  </div>\n</div>\n</div>\n\n<!--
+    0 10px\">The Doris tables this source table feeds, from its replication mode.</p>\n
+    \       <div id=\"tp-targets\"></div>\n      </div>\n    </div>\n  </div>\n</div>\n</div>\n\n<!--
     ══════════════════════════════════════════════════════════\n     PAGE: ALERTS\n══════════════════════════════════════════════════════════
     -->\n<div id=\"pg-alerts\" class=\"pg\">\n<div class=\"wrap\">\n  <div class=\"pr\"
     style=\"margin-bottom:14px\" id=\"alert-pills\"></div>\n  <div style=\"display:grid;grid-template-columns:360px
@@ -412,7 +412,7 @@ data:
     id=\"steps-row\">\n    <div class=\"step cu\" data-s=\"1\" onclick=\"gotoStep(1)\">1
     Source</div>\n    <div class=\"step\" data-s=\"2\" onclick=\"gotoStep(2)\">2 Collections
     and fields</div>\n    <div class=\"step\" data-s=\"3\" onclick=\"gotoStep(3)\">3
-    Destination and write mode</div>\n    <div class=\"step\" data-s=\"4\" onclick=\"gotoStep(4)\">4
+    Destination and replication mode</div>\n    <div class=\"step\" data-s=\"4\" onclick=\"gotoStep(4)\">4
     Review and publish</div>\n  </div>\n\n  <!-- ── Step 1: Source ── -->\n  <div
     id=\"s1\">\n    <h2 style=\"font-size:22px\">Where do the changes come from?</h2>\n
     \   <p class=\"sub\" style=\"margin:4px 0 18px\">Pick a connection. Its change-log
@@ -504,10 +504,10 @@ data:
     name rule</span>\n          <span id=\"s2-rules-chips\"></span>\n        </div>\n
     \     </div>\n    </div>\n    <div style=\"display:flex;justify-content:space-between;margin-top:18px\">\n
     \     <button class=\"btn\" onclick=\"gotoStep(1)\">← Back</button>\n      <button
-    class=\"btn p\" onclick=\"gotoStep(3)\">Next: Destination and write mode →</button>\n
-    \   </div>\n  </div>\n\n  <!-- ── Step 3: Destination & write mode ── -->\n  <div
-    id=\"s3\" style=\"display:none\">\n    <h2 style=\"font-size:22px\">Where do collections
-    land, and how are changes written?</h2>\n    <p class=\"sub\" style=\"margin:4px
+    class=\"btn p\" onclick=\"gotoStep(3)\">Next: Destination and replication mode
+    →</button>\n    </div>\n  </div>\n\n  <!-- ── Step 3: Destination & replication
+    mode ── -->\n  <div id=\"s3\" style=\"display:none\">\n    <h2 style=\"font-size:22px\">Where
+    do collections land, and how are changes written?</h2>\n    <p class=\"sub\" style=\"margin:4px
     0 18px\">Applies to every selected table. Each table can be changed later on its
     own page.</p>\n    <div style=\"display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin-bottom:16px\">\n\n
     \     <!-- ── Doris target ── -->\n      <div class=\"card\" style=\"padding:14px
@@ -527,8 +527,8 @@ data:
     onclick=\"toggleCk(this)\">\n          <i style=\"width:15px;height:15px;border:1.5px
     solid var(--acc);border-radius:4px;display:grid;place-items:center;font-style:normal;font-size:10px;color:#fff;background:var(--acc);flex-shrink:0\">✓</i>\n
     \         Create missing Doris tables automatically\n        </label>\n      </div>\n\n
-    \     <!-- ── Write mode / deletes / new fields (shared with the add-table modal
-    and the table page) ── -->\n      <div id=\"wz-dest-cards\" style=\"display:contents\"></div>\n\n
+    \     <!-- ── Replication mode / new fields (shared with the add-table modal and
+    the table page) ── -->\n      <div id=\"wz-dest-cards\" style=\"display:contents\"></div>\n\n
     \   </div>\n    <div style=\"display:flex;justify-content:space-between;margin-top:18px\">\n
     \     <button class=\"btn\" onclick=\"gotoStep(2)\">← Back</button>\n      <button
     class=\"btn p\" onclick=\"gotoStep(4)\">Next: Review and publish →</button>\n
@@ -701,13 +701,13 @@ data:
     Step indicators -->\n    <div class=\"steps\" id=\"at-steps\">\n      <div class=\"step
     cu\" data-step=\"1\">1 · Select tables</div>\n      <div class=\"step\" data-step=\"2\">2
     · Source checks</div>\n      <div class=\"step\" data-step=\"3\">3 · Fields</div>\n
-    \     <div class=\"step\" data-step=\"4\">4 · Write mode</div>\n      <div class=\"step\"
-    data-step=\"5\">5 · Confirm &amp; add</div>\n    </div>\n\n    <!-- ── STEP 1:
-    Select schema + multiple tables ── -->\n    <div id=\"at-step1\">\n      <p class=\"sub\"
-    style=\"margin-bottom:14px\" id=\"at-hint\"></p>\n\n      <!-- Schema / Database
-    -->\n      <div class=\"f\">\n        <label id=\"at-schema-label\">Schema / Database</label>\n
-    \       <div style=\"display:flex;gap:6px;align-items:center\">\n          <select
-    class=\"sel\" id=\"at-schema-sel\" style=\"flex:1\" onchange=\"onAtSchemaChange()\">\n
+    \     <div class=\"step\" data-step=\"4\">4 · Replication mode</div>\n      <div
+    class=\"step\" data-step=\"5\">5 · Confirm &amp; add</div>\n    </div>\n\n    <!--
+    ── STEP 1: Select schema + multiple tables ── -->\n    <div id=\"at-step1\">\n
+    \     <p class=\"sub\" style=\"margin-bottom:14px\" id=\"at-hint\"></p>\n\n      <!--
+    Schema / Database -->\n      <div class=\"f\">\n        <label id=\"at-schema-label\">Schema
+    / Database</label>\n        <div style=\"display:flex;gap:6px;align-items:center\">\n
+    \         <select class=\"sel\" id=\"at-schema-sel\" style=\"flex:1\" onchange=\"onAtSchemaChange()\">\n
     \           <option value=\"\">— loading… —</option>\n          </select>\n          <button
     class=\"btn sm\" onclick=\"atLoadSchemas()\" title=\"Reload from DB\">↻</button>\n
     \       </div>\n        <div id=\"at-schema-manual-wrap\" style=\"display:none;margin-top:6px\">\n
@@ -785,11 +785,10 @@ data:
     in Doris as</th></tr></thead>\n        <tbody id=\"at-f-tbody\"></tbody></table>\n
     \     </div>\n      <div class=\"modal-foot\">\n        <button class=\"btn\"
     onclick=\"atGoStep2()\">← Back</button>\n        <button class=\"btn p\" onclick=\"atGoDest()\">Next:
-    Write mode →</button>\n      </div>\n    </div>\n\n    <!-- ── STEP 4: write mode,
-    deletes, new fields ── -->\n    <div id=\"at-step4\" style=\"display:none\">\n
-    \     <p class=\"sub\" style=\"margin-bottom:10px\">Applies to every table you
-    are adding now. It can be changed per table later.</p>\n      <div id=\"at-dest-cards\"
-    style=\"display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px\"></div>\n
+    Replication mode →</button>\n      </div>\n    </div>\n\n    <!-- ── STEP 4: replication
+    mode, new fields ── -->\n    <div id=\"at-step4\" style=\"display:none\">\n      <p
+    class=\"sub\" style=\"margin-bottom:10px\">Applies to every table you are adding
+    now. It can be changed per table later.</p>\n      <div id=\"at-dest-cards\" style=\"display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px\"></div>\n
     \     <div class=\"modal-foot\">\n        <button class=\"btn\" onclick=\"atGoFields()\">←
     Back</button>\n        <button class=\"btn p\" onclick=\"atGoConfirm()\">Next:
     Confirm →</button>\n      </div>\n    </div>\n\n    <!-- ── STEP 5: PK / unique
@@ -1185,7 +1184,7 @@ data:
     \   return '<span class=\"pill'+(isActive?' on':'')+'\" data-key=\"'+pd.key+'\"
     onclick=\"filterCollPill(this)\">'+esc(pd.label)+badge+'</span>';\n  }).join('');\n
     \ var tb = document.getElementById('coll-tbody');\n  if(!rows.length){ tb.innerHTML
-    = '<tr><td colspan=\"9\" class=\"empty\">No collections/tables yet. <a href=\"#\"
+    = '<tr><td colspan=\"8\" class=\"empty\">No collections/tables yet. <a href=\"#\"
     onclick=\"openAddTableModal()\" style=\"color:var(--acc)\">Add one →</a></td></tr>';
     return; }\n  // Determine which process type is running (from live status) for
     per-table state\n  var captureUp = _procStatus.capture_running;\n  tb.innerHTML
@@ -1220,9 +1219,8 @@ data:
     \     '<td onclick=\"showCollDetail('+c.id+')\" style=\"cursor:pointer\">'+stateChip(stDisplay)+'</td>'+\n
     \     '<td onclick=\"showCollDetail('+c.id+')\" style=\"cursor:pointer\">'+esc(lagTxt)+'</td>'+\n
     \     '<td onclick=\"showCollDetail('+c.id+')\" style=\"cursor:pointer\">'+esc(cpsTxt)+'</td>'+\n
-    \     '<td onclick=\"showCollDetail('+c.id+')\" style=\"cursor:pointer\">'+esc(c.delete_mode||c.del_mode||'—')+'</td>'+\n
-    \     '<td onclick=\"showCollDetail('+c.id+')\" style=\"cursor:pointer\">'+'<span
-    class=\"sub\">'+esc(optLabel(WRITE_MODE_OPTS,c.write_mode))+'</span>'+'</td>'+\n
+    \     '<td onclick=\"showCollDetail('+c.id+')\" style=\"cursor:pointer\"><span
+    class=\"sub\">'+esc(optLabel(REPLICATION_MODE_OPTS,c.replication_mode))+'</span></td>'+\n
     \     '<td style=\"white-space:nowrap;text-align:right\">'+actMenu+'</td></tr>';\n
     \ }).join('');\n  // Update bulk-actions bar based on current checkbox state\n
     \ updateBulkActionsBar();\n}\nfunction filterCollPill(el){\n  document.querySelectorAll('#coll-pills
@@ -1654,17 +1652,17 @@ data:
     = (c.source_database||'?')+'.'+(c.collection_name||'?')+' → '+(c.doris_db||'ods_'+src.name)+'.'+(c.doris_table||c.collection_name||'?');\n
     \ document.getElementById('coll-sub').textContent = (c.status||'pending')+' ·
     paused: '+(c.paused?'yes':'no');\n  document.getElementById('del-chip').textContent
-    = c.write_mode==='append_every_change' ? 'Recorded as D' : optLabel(DELETE_OPTS,
-    c.delete_mode);\n  document.getElementById('wm-chip').textContent = optLabel(WRITE_MODE_OPTS,
-    c.write_mode);\n}\n\nfunction showCollDetail(colId){\n  _curCollName = colId;\n
-    \ apiGet('/collections/'+colId, function(c){\n    showPg('coll');\n    showCollHeader(c);\n
-    \   document.getElementById('del-count').textContent = '—';\n    document.getElementById('del-today').textContent
-    = '—';\n    document.getElementById('del-last').textContent  = '—';\n    _tpApplyColl(c);\n
-    \   var dt = document.getElementById('coll-doris-table');\n    if(dt) dt.value
-    = (c.doris_db||'')+'.'+(c.doris_table||c.collection_name||'');\n    // Populate
-    TM assignment card from API data\n    _loadTmAssignment(c);\n    // Live source
-    columns merged with the stored rule of each\n    loadCollColumns(colId);\n  },
-    function(){ toast('Could not load collection details'); });\n}\n\n// ═══════════════════════════════════════════════════════════\n\n//
+    = ({standard:'Deleted in Doris', soft_delete:'Mark deleted', history:'Recorded
+    as D'})[c.replication_mode] || 'Legacy';\n  document.getElementById('wm-chip').textContent
+    = optLabel(REPLICATION_MODE_OPTS, c.replication_mode);\n}\n\nfunction showCollDetail(colId){\n
+    \ _curCollName = colId;\n  apiGet('/collections/'+colId, function(c){\n    showPg('coll');\n
+    \   showCollHeader(c);\n    document.getElementById('del-count').textContent =
+    '—';\n    document.getElementById('del-today').textContent = '—';\n    document.getElementById('del-last').textContent
+    \ = '—';\n    _tpApplyColl(c);\n    var dt = document.getElementById('coll-doris-table');\n
+    \   if(dt) dt.value = (c.doris_db||'')+'.'+(c.doris_table||c.collection_name||'');\n
+    \   // Populate TM assignment card from API data\n    _loadTmAssignment(c);\n
+    \   // Live source columns merged with the stored rule of each\n    loadCollColumns(colId);\n
+    \ }, function(){ toast('Could not load collection details'); });\n}\n\n// ═══════════════════════════════════════════════════════════\n\n//
     ── TM assignment helpers ────────────────────────────────────────\nfunction _loadTmAssignment(c){\n
     \ var rep = c.tm_replicas || 1;\n  var slt = c.tm_slots    || 1;\n  var ri = document.getElementById('tm-replicas-inp');\n
     \ var si = document.getElementById('tm-slots-inp');\n  var pp = document.getElementById('tm-par-preview');\n
@@ -1698,14 +1696,18 @@ data:
     _tpApplyColl(c){\n  _tpColl = c;\n  var box = document.getElementById('tp-dest-cards');\n
     \ box.innerHTML = destCardsHtml('tp');\n  setDest('tp', c);\n  box.querySelectorAll('.opt,
     label.ck').forEach(function(el){\n    el.addEventListener('click', _tpMarkDirty);\n
-    \ });\n  var legacy = [];\n  if(!WRITE_MODE_OPTS.some(function(o){ return o[0]===c.write_mode;
-    })) legacy.push('write mode “'+(c.write_mode||'')+'”');\n  if(!DELETE_OPTS.some(function(o){
-    return o[0]===c.delete_mode; })) legacy.push('delete handling “'+(c.delete_mode||'')+'”');\n
-    \ document.getElementById('tp-legacy-note').innerHTML = legacy.length\n    ? '⚠
-    This table still uses an old '+legacy.join(' and ')+' that is no longer offered.
-    It keeps working as before until you pick a choice below and save.'\n    : '';\n
-    \ document.getElementById('tp-targets').innerHTML = (c.targets||[]).map(function(t){\n
-    \   return '<div class=\"res\"><div style=\"flex:1\"><b style=\"font-family:var(--mono);font-size:12px\">'+esc(t.db)+'.'+esc(t.table)+'</b>'+\n
+    \ });\n  // A table replicates in exactly one mode: once chosen it is fixed (the
+    API refuses a change).\n  var legacy = c.replication_mode === 'legacy';\n  var
+    mog = document.getElementById('tp-mode-og');\n  if(mog && !legacy){\n    mog.querySelectorAll('.opt').forEach(function(o){
+    if(!o.classList.contains('on')){ o.style.opacity = '.4'; o.style.pointerEvents
+    = 'none'; } });\n  }\n  document.getElementById('tp-legacy-note').innerHTML =
+    legacy\n    ? '⚠ This table still uses an old write / delete combination that
+    is no longer offered. It keeps working as before until you pick one of the three
+    modes below and save.'\n    : '\U0001F512 This table replicates in <b>'+esc(optLabel(REPLICATION_MODE_OPTS,
+    c.replication_mode))+'</b> mode. The mode is fixed once a table is added — to
+    use another one, remove the table and add it again.';\n  document.getElementById('tp-targets').innerHTML
+    = (c.targets||[]).map(function(t){\n    return '<div class=\"res\"><div style=\"flex:1\"><b
+    style=\"font-family:var(--mono);font-size:12px\">'+esc(t.db)+'.'+esc(t.table)+'</b>'+\n
     \     '<div class=\"sub\">'+(t.kind==='event' ? 'change table — every change is
     a row' : 'current state — updated in place')+'</div></div></div>';\n  }).join('')
     || '<div class=\"sub\">—</div>';\n  var b = document.getElementById('tp-save-btn');
@@ -1723,7 +1725,7 @@ data:
     \   tb.innerHTML = '<tr><td colspan=\"4\" class=\"empty\" style=\"color:var(--warn)\">Could
     not read the source table: '+esc(e.message||String(e))+'</td></tr>';\n  });\n}\n\nfunction
     saveCollConfig(){\n  if(!_curCollName || !_tpColl) return;\n  var d = readDest('tp'),
-    body = {apply:true, hold_sensitive:d.hold_sensitive};\n  ['write_mode','delete_mode','new_field_policy'].forEach(function(k){
+    body = {apply:true, hold_sensitive:d.hold_sensitive};\n  ['replication_mode','new_field_policy'].forEach(function(k){
     if(d[k]) body[k] = d[k]; });\n  var rules = changedRules(_tpState.tp || {cols:[],
     user:{}});\n  if(Object.keys(rules).length) body.field_rules = rules;\n  if(['running','snapshotting'].indexOf(_tpColl.status)
     >= 0 &&\n     !confirm('This table is running. Saving stops it with a savepoint
@@ -2283,31 +2285,30 @@ data:
     is stored. The original value never reaches Doris.',\n  mask_last4:  'All but
     the last 4 characters are replaced by *.',\n  exclude:     'Not read and not stored.
     No Doris column.',\n  extra:       'Folded into the _extra JSON column (name →
-    value). No column of its own.'\n};\nvar WRITE_MODE_OPTS = [\n  ['current_state',
-    \        'Current state',           'One Doris row per source row, updated in
-    place.'],\n  ['current_state_history', 'Current state + history', 'The same table,
-    plus <code>&lt;table&gt;_cdc_history</code> that keeps every change. Needs one
-    extra Flink slot per table.'],\n  ['append_every_change',   'Append every change',
-    \    'No current-state table. Every change becomes a new row (<code>_cdc_op</code>
-    U = insert/update, D = delete).']\n];\nvar DELETE_OPTS = [\n  ['mark_deleted',
-    \ 'Mark deleted',   'The row stays in Doris; <code>_cdc_deleted</code> = 1 and
-    <code>_cdc_deleted_at</code> are set.'],\n  ['ignore_deletes','Ignore deletes',
-    'Delete events are dropped. The row stays as it was; no flag columns.']\n];\nvar
-    NEWFIELD_OPTS = [\n  ['extra',      'Keep in _extra', 'A column that appears in
-    the source later is stored inside <code>_extra</code>. The Doris table is not
-    changed.'],\n  ['add_column', 'Add as column',  'A column that appears later gets
-    its own Doris column and is replicated as it is.'],\n  ['ask',        'Ask me',
-    \        'A column that appears later is held (not replicated) and an alert asks
-    how it should land.']\n];\nfunction optLabel(opts, v){\n  for(var i=0;i<opts.length;i++)
-    if(opts[i][0]===v) return opts[i][1];\n  return v || '—';\n}\n\n// fetch → JSON;
-    rejects with an Error carrying the API's message\nfunction _pj(method, path, body){\n
-    \ var o = {method:method, headers:{'Content-Type':'application/json'}};\n  if(body
-    !== undefined) o.body = JSON.stringify(body);\n  return fetch('/api/cdc'+path,
-    o).then(function(r){\n    if(r.ok) return r.json();\n    return r.json().catch(function(){
-    return {}; }).then(function(e){\n      var d = e.detail;\n      var msg = typeof
-    d==='string' ? d : (d && d.error) ? d.error+(d.failed_checks?': '+d.failed_checks.join(';
-    '):'') : d ? JSON.stringify(d) : 'Error '+r.status;\n      throw new Error(msg);\n
-    \   });\n  });\n}\n\n// ── per-column rules ─────────────────────────────────────────\nvar
+    value). No column of its own.'\n};\nvar REPLICATION_MODE_OPTS = [\n  ['standard',
+    \   'Standard replication', 'Normal replication: every insert, update and delete
+    is applied to Doris as it is. A delete removes the row in Doris.'],\n  ['soft_delete',
+    'Soft delete',          'Inserts and updates are applied as they are. A delete
+    keeps the row in Doris and flags it: <code>_cdc_deleted</code> = 1 and <code>_cdc_deleted_at</code>
+    are set.'],\n  ['history',     'History tracking',     'Nothing is updated or
+    removed. Every insert, update and delete is added as a new row with its own unique
+    key (<code>_cdc_event_id</code>) and a flag <code>_cdc_op</code> = I / U / D.
+    The same source row appears many times.']\n];\nvar NEWFIELD_OPTS = [\n  ['extra',
+    \     'Keep in _extra', 'A column that appears in the source later is stored inside
+    <code>_extra</code>. The Doris table is not changed.'],\n  ['add_column', 'Add
+    as column',  'A column that appears later gets its own Doris column and is replicated
+    as it is.'],\n  ['ask',        'Ask me',         'A column that appears later
+    is held (not replicated) and an alert asks how it should land.']\n];\nfunction
+    optLabel(opts, v){\n  for(var i=0;i<opts.length;i++) if(opts[i][0]===v) return
+    opts[i][1];\n  return v || '—';\n}\n\n// fetch → JSON; rejects with an Error carrying
+    the API's message\nfunction _pj(method, path, body){\n  var o = {method:method,
+    headers:{'Content-Type':'application/json'}};\n  if(body !== undefined) o.body
+    = JSON.stringify(body);\n  return fetch('/api/cdc'+path, o).then(function(r){\n
+    \   if(r.ok) return r.json();\n    return r.json().catch(function(){ return {};
+    }).then(function(e){\n      var d = e.detail;\n      var msg = typeof d==='string'
+    ? d : (d && d.error) ? d.error+(d.failed_checks?': '+d.failed_checks.join('; '):'')
+    : d ? JSON.stringify(d) : 'Error '+r.status;\n      throw new Error(msg);\n    });\n
+    \ });\n}\n\n// ── per-column rules ─────────────────────────────────────────\nvar
     _wiz = {};       // wizard:   'schema|table' → {cols, user, nameRules:true}\nvar
     _tpState = {};   // table page: 'tp' → {cols, user}\nfunction _stateFor(ctx){
     return ctx==='wz' ? _wiz : ctx==='at' ? _atState : _tpState; }\n\nfunction _nameRuleFor(n){\n
@@ -2352,13 +2353,11 @@ data:
     '<div class=\"opt'+(o[0]===sel?' on':'')+'\" data-val=\"'+o[0]+'\" onclick=\"optPick(this)\"><i></i><div><b>'+o[1]+'</b><span>'+o[2]+'</span></div></div>';\n
     \   }).join('')+'</div>';\n}\nfunction _ckBox(on){\n  return '<i style=\"width:15px;height:15px;border:1.5px
     solid '+(on?'var(--acc)':'#9aa3b2')+';border-radius:4px;display:grid;place-items:center;font-style:normal;font-size:10px;color:#fff;background:'+(on?'var(--acc)':'')+';flex-shrink:0;margin-top:2px\">'+(on?'✓':'')+'</i>';\n}\n//
-    Three cards (write mode, deletes, new fields). `p` is the id prefix: 'wz' | 'at'
-    | 'tp'\nfunction destCardsHtml(p){\n  return '<div class=\"card\" style=\"padding:14px
-    16px\"><b>Write mode</b>'+\n      optGroupHtml(p+'-write-og', WRITE_MODE_OPTS,
-    'current_state', 'destWriteChange')+'</div>'+\n    '<div class=\"card\" id=\"'+p+'-del-card\"
-    style=\"padding:14px 16px\"><b>Deletes</b>'+\n      '<div class=\"sub\" id=\"'+p+'-del-note\"
-    style=\"margin-top:2px;font-size:12px\"></div>'+\n      optGroupHtml(p+'-del-og',
-    DELETE_OPTS, 'mark_deleted')+'</div>'+\n    '<div class=\"card\" style=\"padding:14px
+    Two cards (replication mode, new fields). `p` is the id prefix: 'wz' | 'at' |
+    'tp'\nfunction destCardsHtml(p){\n  return '<div class=\"card\" style=\"padding:14px
+    16px\"><b>Replication mode</b>'+\n      '<div class=\"sub\" style=\"margin-top:2px;font-size:12px\">Chosen
+    once per table; a table replicates in exactly one mode.</div>'+\n      optGroupHtml(p+'-mode-og',
+    REPLICATION_MODE_OPTS, 'standard')+'</div>'+\n    '<div class=\"card\" style=\"padding:14px
     16px\"><b>New fields</b>'+\n      '<div class=\"sub\" style=\"margin-top:2px;font-size:12px\">What
     happens when a column is added to the source table later.</div>'+\n      optGroupHtml(p+'-new-og',
     NEWFIELD_OPTS, 'extra')+\n      '<label class=\"ck\" id=\"'+p+'-hold-ck\" style=\"margin-top:10px;display:flex;align-items:flex-start;gap:7px;cursor:pointer\"
@@ -2366,63 +2365,56 @@ data:
     sensitive-looking new fields for my decision'+\n      '<br><span class=\"sub\"
     style=\"font-size:11.5px\">Names containing email, phone, ssn, password, secret,
     token, card, dob or birth are not replicated until you choose — whichever option
-    is selected above.</span></span></label></div>';\n}\nfunction destWriteChange(og){\n
-    \ var p = og.id.replace('-write-og','');\n  var on = og.querySelector('.opt.on');\n
-    \ var app = on && on.dataset.val === 'append_every_change';\n  var card = document.getElementById(p+'-del-card'),
-    note = document.getElementById(p+'-del-note');\n  if(card) card.style.opacity
-    = app ? '.55' : '';\n  if(note) note.textContent = app ? 'Not used in this write
-    mode — every delete is recorded as a row with _cdc_op = D.' : '';\n}\n// → {write_mode,
-    delete_mode, new_field_policy, hold_sensitive}; a group with nothing selected
-    gives null\nfunction readDest(p){\n  function v(id){ var o = document.querySelector('#'+p+'-'+id+'
-    .opt.on'); return o ? o.dataset.val : null; }\n  var i = document.querySelector('#'+p+'-hold-ck
-    i');\n  return {write_mode:v('write-og'), delete_mode:v('del-og'), new_field_policy:v('new-og'),\n
+    is selected above.</span></span></label></div>';\n}\n// → {replication_mode, new_field_policy,
+    hold_sensitive}; a group with nothing selected gives null\nfunction readDest(p){\n
+    \ function v(id){ var o = document.querySelector('#'+p+'-'+id+' .opt.on'); return
+    o ? o.dataset.val : null; }\n  var i = document.querySelector('#'+p+'-hold-ck
+    i');\n  return {replication_mode:v('mode-og'), new_field_policy:v('new-og'),\n
     \         hold_sensitive: !!(i && i.textContent==='✓')};\n}\nfunction setDest(p,
     c){\n  function pick(id, val){\n    var og = document.getElementById(p+'-'+id);
     if(!og) return;\n    og.querySelectorAll('.opt').forEach(function(o){ o.classList.toggle('on',
-    o.dataset.val===val); });\n  }\n  pick('write-og', c.write_mode); pick('del-og',
-    c.delete_mode); pick('new-og', c.new_field_policy);\n  var lab = document.getElementById(p+'-hold-ck');\n
-    \ if(lab){\n    var i = lab.querySelector('i'), on = c.hold_sensitive !== false;\n
-    \   i.textContent = on ? '✓' : ''; i.style.background = on ? 'var(--acc)' : '';
-    i.style.borderColor = on ? 'var(--acc)' : '#9aa3b2';\n  }\n  var wog = document.getElementById(p+'-write-og');
-    if(wog) destWriteChange(wog);\n}\n\n\n\n// Generic inline checkbox toggle for
-    Step 3 explicit <label> checkboxes\n// (not the global .ck handler — these have
-    direct onclick to avoid conflicts)\nfunction toggleCk(label){\n  var i = label.querySelector('i');\n
-    \ if(!i) return;\n  var checked = i.textContent === '✓';\n  i.textContent      =
-    checked ? '' : '✓';\n  i.style.background = checked ? '' : 'var(--acc)';\n  i.style.borderColor=
-    checked ? '#9aa3b2' : 'var(--acc)';\n}\n\n// ═══════════════════════════════════════════════════════════\n//
-    SETUP — Step 4: summary, checks, preview, publish\n// ═══════════════════════════════════════════════════════════\nfunction
+    o.dataset.val===val); });\n  }\n  pick('mode-og', c.replication_mode); pick('new-og',
+    c.new_field_policy);\n  var lab = document.getElementById(p+'-hold-ck');\n  if(lab){\n
+    \   var i = lab.querySelector('i'), on = c.hold_sensitive !== false;\n    i.textContent
+    = on ? '✓' : ''; i.style.background = on ? 'var(--acc)' : ''; i.style.borderColor
+    = on ? 'var(--acc)' : '#9aa3b2';\n  }\n}\n\n\n\n// Generic inline checkbox toggle
+    for Step 3 explicit <label> checkboxes\n// (not the global .ck handler — these
+    have direct onclick to avoid conflicts)\nfunction toggleCk(label){\n  var i =
+    label.querySelector('i');\n  if(!i) return;\n  var checked = i.textContent ===
+    '✓';\n  i.textContent      = checked ? '' : '✓';\n  i.style.background = checked
+    ? '' : 'var(--acc)';\n  i.style.borderColor= checked ? '#9aa3b2' : 'var(--acc)';\n}\n\n//
+    ═══════════════════════════════════════════════════════════\n// SETUP — Step 4:
+    summary, checks, preview, publish\n// ═══════════════════════════════════════════════════════════\nfunction
     buildS4Summary(){\n  var connId   = (document.getElementById('s1-conn')||{}).value;\n
     \ var connName = connId ? ((_allConns.find(function(c){return c.id==connId;})||{}).name||connId)
     : '—';\n  var dbs      = _s1SelectedDbs.join(', ') || '—';\n  var dest     = readDest('wz');\n
-    \ var tables   = _wizTables();\n  var del      = dest.write_mode==='append_every_change'
-    ? 'every delete is recorded as _cdc_op = D' : optLabel(DELETE_OPTS, dest.delete_mode);\n
-    \ var hold     = dest.hold_sensitive ? 'sensitive-looking new fields are held
-    for a decision' : 'sensitive-looking new fields are not held';\n  var naming   =
-    (document.getElementById('s3-naming')||{}).value;\n  var dorisDb  = naming==='same'
-    ? 'same as the source database' : naming==='custom' ? 'prefix “'+((document.getElementById('s3-custom-prefix')||{}).value||'')+'”'
-    : 'ods_ + source name';\n\n  document.getElementById('s4-change-list').innerHTML
-    =\n    '<div class=\"res\"><div style=\"flex:1\"><b>Source:</b> '+esc(connName)+'
-    · '+esc(dbs)+'</div><span class=\"sub\" style=\"color:var(--acc);cursor:pointer\"
-    onclick=\"gotoStep(1)\">Edit</span></div>'+\n    '<div class=\"res\"><div style=\"flex:1\"><b>Tables:</b>
-    '+tables.length+' selected'+(tables.length?' — '+esc(tables.slice(0,6).map(function(t){return
-    t.name;}).join(', '))+(tables.length>6?' …':''):'')+'</div><span class=\"sub\"
-    style=\"color:var(--acc);cursor:pointer\" onclick=\"gotoStep(2)\">Edit</span></div>'+\n
-    \   '<div class=\"res\"><div style=\"flex:1\"><b>Write mode:</b> '+esc(optLabel(WRITE_MODE_OPTS,
-    dest.write_mode))+'</div><span class=\"sub\" style=\"color:var(--acc);cursor:pointer\"
-    onclick=\"gotoStep(3)\">Edit</span></div>'+\n    '<div class=\"res\"><div style=\"flex:1\"><b>Deletes:</b>
-    '+esc(del)+'</div></div>'+\n    '<div class=\"res\"><div style=\"flex:1\"><b>New
-    fields:</b> '+esc(optLabel(NEWFIELD_OPTS, dest.new_field_policy))+' — '+esc(hold)+'</div></div>'+\n
-    \   '<div class=\"res\" style=\"border-bottom:0\"><div style=\"flex:1\"><b>Doris
-    database:</b> '+esc(dorisDb)+'</div></div>';\n\n  _buildPreview(connId);\n}\n\n//
-    One page per selected table: the Doris layout computed by the same code that generates
-    the real jobs.\nvar _s4Plan = [];\nvar _s4Idx  = 0;\n\nfunction _wizTables(){
-    return _checkedRows().map(function(r){ return r.table; }); }\nfunction _wizDb(t){
-    return t.schema || (_s1SelectedDbs && _s1SelectedDbs[0]) || ''; }\n\nfunction
-    _wizSpec(t, w, dest){\n  var db = _wizDb(t);\n  var spec = { source_database:
-    db, collection_name: t.name,\n               write_mode: dest.write_mode, delete_mode:
-    dest.delete_mode,\n               field_rules: collectRules(w) };\n  var naming
-    = (document.getElementById('s3-naming')||{}).value;\n  if(naming==='same') spec.doris_db
-    = db.toLowerCase();\n  else if(naming==='custom') spec.doris_db = (((document.getElementById('s3-custom-prefix')||{}).value||'').trim()+db).toLowerCase();\n
+    \ var tables   = _wizTables();\n  var hold     = dest.hold_sensitive ? 'sensitive-looking
+    new fields are held for a decision' : 'sensitive-looking new fields are not held';\n
+    \ var naming   = (document.getElementById('s3-naming')||{}).value;\n  var dorisDb
+    \ = naming==='same' ? 'same as the source database' : naming==='custom' ? 'prefix
+    “'+((document.getElementById('s3-custom-prefix')||{}).value||'')+'”' : 'ods_ +
+    source name';\n\n  document.getElementById('s4-change-list').innerHTML =\n    '<div
+    class=\"res\"><div style=\"flex:1\"><b>Source:</b> '+esc(connName)+' · '+esc(dbs)+'</div><span
+    class=\"sub\" style=\"color:var(--acc);cursor:pointer\" onclick=\"gotoStep(1)\">Edit</span></div>'+\n
+    \   '<div class=\"res\"><div style=\"flex:1\"><b>Tables:</b> '+tables.length+'
+    selected'+(tables.length?' — '+esc(tables.slice(0,6).map(function(t){return t.name;}).join(',
+    '))+(tables.length>6?' …':''):'')+'</div><span class=\"sub\" style=\"color:var(--acc);cursor:pointer\"
+    onclick=\"gotoStep(2)\">Edit</span></div>'+\n    '<div class=\"res\"><div style=\"flex:1\"><b>Replication
+    mode:</b> '+esc(optLabel(REPLICATION_MODE_OPTS, dest.replication_mode))+'</div><span
+    class=\"sub\" style=\"color:var(--acc);cursor:pointer\" onclick=\"gotoStep(3)\">Edit</span></div>'+\n
+    \   '<div class=\"res\"><div style=\"flex:1\"><b>New fields:</b> '+esc(optLabel(NEWFIELD_OPTS,
+    dest.new_field_policy))+' — '+esc(hold)+'</div></div>'+\n    '<div class=\"res\"
+    style=\"border-bottom:0\"><div style=\"flex:1\"><b>Doris database:</b> '+esc(dorisDb)+'</div></div>';\n\n
+    \ _buildPreview(connId);\n}\n\n// One page per selected table: the Doris layout
+    computed by the same code that generates the real jobs.\nvar _s4Plan = [];\nvar
+    _s4Idx  = 0;\n\nfunction _wizTables(){ return _checkedRows().map(function(r){
+    return r.table; }); }\nfunction _wizDb(t){ return t.schema || (_s1SelectedDbs
+    && _s1SelectedDbs[0]) || ''; }\n\nfunction _wizSpec(t, w, dest){\n  var db = _wizDb(t);\n
+    \ var spec = { source_database: db, collection_name: t.name,\n               replication_mode:
+    dest.replication_mode,\n               field_rules: collectRules(w) };\n  var
+    naming = (document.getElementById('s3-naming')||{}).value;\n  if(naming==='same')
+    spec.doris_db = db.toLowerCase();\n  else if(naming==='custom') spec.doris_db
+    = (((document.getElementById('s3-custom-prefix')||{}).value||'').trim()+db).toLowerCase();\n
     \ if((document.getElementById('s3-tbl-names')||{}).value==='same') spec.doris_table
     = t.name;\n  return spec;\n}\n\nfunction _buildPreview(connId){\n  var tables
     = _wizTables();\n  var head = document.getElementById('s4-preview-head'), body
@@ -2825,7 +2817,7 @@ data:
     w);\n  }).catch(function(e){\n    document.getElementById('at-f-sub').textContent
     = '';\n    tb.innerHTML = '<tr><td colspan=\"4\" class=\"empty\" style=\"color:var(--warn)\">Could
     not load the columns: '+esc(e.message||String(e))+'</td></tr>';\n  });\n}\n\n//
-    ── Step 4: write mode, deletes, new fields ──────────────────────────────────\nfunction
+    ── Step 4: replication mode, new fields ──────────────────────────────────\nfunction
     atGoDest(){ _atShowStep(4); }\n\n// ── Step 5: confirm ──────────────────────────────────────────────────────────\nfunction
     atGoConfirm(){\n  var schema  = _atEffectiveSchema();\n  var checked = _atCheckedOrSingle();\n
     \ _atShowStep(5);\n\n  // Build PK banner\n  var bannerEl = document.getElementById('at-pk-banner');\n
@@ -2857,11 +2849,10 @@ data:
     =\n    '<div style=\"display:grid;grid-template-columns:140px 1fr;gap:6px 10px;font-size:13px\">'+\n
     \   '<span class=\"sub\">Source table'+(checked.length>1?'s':'')+'</span>'+tableListHtml+\n
     \   '<span class=\"sub\">Doris target</span><span style=\"font-family:var(--mono)\">'+esc(dorisDb)+'.'+esc(dorisTbl)+'</span>'+\n
-    \   '<span class=\"sub\">Write mode</span><b>'+esc(optLabel(WRITE_MODE_OPTS, dest.write_mode))+'</b>'+\n
-    \   '<span class=\"sub\">Deletes</span><b>'+esc(dest.write_mode==='append_every_change'
-    ? 'recorded as _cdc_op = D' : optLabel(DELETE_OPTS, dest.delete_mode))+'</b>'+\n
-    \   '<span class=\"sub\">New fields</span><b>'+esc(optLabel(NEWFIELD_OPTS, dest.new_field_policy))+(dest.hold_sensitive?'
-    · sensitive-looking ones held':'')+'</b>'+\n    '<span class=\"sub\">Field rules</span><span>'+checked.map(function(t){\n
+    \   '<span class=\"sub\">Replication mode</span><b>'+esc(optLabel(REPLICATION_MODE_OPTS,
+    dest.replication_mode))+'</b>'+\n    '<span class=\"sub\">New fields</span><b>'+esc(optLabel(NEWFIELD_OPTS,
+    dest.new_field_policy))+(dest.hold_sensitive?' · sensitive-looking ones held':'')+'</b>'+\n
+    \   '<span class=\"sub\">Field rules</span><span>'+checked.map(function(t){\n
     \       var w = _atState[schema+'|'+t];\n        var n = w && w.cols ? Object.keys(collectRules(w)).length
     : null;\n        return esc(t)+': '+(n===null ? 'reading columns…' : n+' column'+(n!==1?'s':'')+'
     not plain');\n      }).join('<br>')+'</span>'+\n    '<span class=\"sub\">Initial
@@ -3100,10 +3091,10 @@ data:
     \   chain = chain.then(function(){\n      var dkey = schema+'|'+tblName;\n      if(_atDone[dkey]){
     results.push({table:tblName, ok:true}); return; }   // added by an earlier try\n
     \     return _atWizCols(schema, tblName).then(function(w){\n        var body =
-    { source_database: schema, collection_name: tblName,\n                     write_mode:
-    dest.write_mode, delete_mode: dest.delete_mode,\n                     new_field_policy:
-    dest.new_field_policy, hold_sensitive: dest.hold_sensitive,\n                     field_rules:
-    collectRules(w) };\n        if(dorisDb)   body.doris_db      = dorisDb;\n        if(dorisTbl)
+    { source_database: schema, collection_name: tblName,\n                     replication_mode:
+    dest.replication_mode,\n                     new_field_policy: dest.new_field_policy,
+    hold_sensitive: dest.hold_sensitive,\n                     field_rules: collectRules(w)
+    };\n        if(dorisDb)   body.doris_db      = dorisDb;\n        if(dorisTbl)
     \ body.doris_table   = dorisTbl;\n        if(uniqueCol) body.unique_column = uniqueCol;\n
     \       return _pj('POST', '/process/'+_curSrcId+'/tables/add', body)\n          .then(function(r){
     _atDone[dkey] = true; results.push({table:tblName, ok:true, r:r}); })\n          .catch(function(e){

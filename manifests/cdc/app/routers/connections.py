@@ -283,7 +283,10 @@ async def list_columns(
 
     # For Oracle the schema is the database concept; pass it correctly.
     # sample_collection(database, collection) for all checker types.
-    collection = f"{schema}.{table}" if schema and conn.source_type.lower() == "postgresql" else table
+    # PostgreSQL: a table that is already schema-qualified ("public.orders", as listed by
+    # /tables) is used as is; `schema` is the real schema only when it differs from the database.
+    collection = (f"{schema}.{table}" if schema and schema != db and "." not in table
+                  and conn.source_type.lower() == "postgresql" else table)
 
     try:
         raw = await checker.sample_collection(db, collection)
