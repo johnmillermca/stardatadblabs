@@ -356,38 +356,31 @@ async def _submit_sql_via_gateway(sql_script: str, job_label: str) -> str:
 
     # Fallback: scan /jobs/overview for a RUNNING job started after our INSERT submission.
     # This handles streaming inserts where the SQL Gateway returns no job_id via /result/0.
+    # The job name is exactly the label with "cdc-" prefixed.  Match it EXACTLY: a substring match
+    # also hits a sibling job (cdcdev_lob vs cdcdev_lob2, cdcdev_h vs cdcdev_h__hist).  A job that
+    # restores from a savepoint spends a few seconds INITIALIZING, so poll for up to 60 s.
     if not job_id:
-        await asyncio.sleep(5)
-        try:
-            jobs = await _flink_get("/jobs/overview")
-            # Prefer jobs that did NOT exist before our INSERT (newly started jobs)
-            new_running = sorted(
-                [
-                    j for j in jobs.get("jobs", [])
-                    if j.get("state") in ("RUNNING", "CREATED")
-                    and j.get("jid") not in jobs_snapshot_before
-                    and job_label.replace("capture-", "cdc-capture-") in j.get("name", "")
-                ],
-                key=lambda x: x.get("start-time", 0), reverse=True,
-            )
-            if new_running:
-                job_id = new_running[0]["jid"]
-                log.info("Job ID from /jobs/overview (new job for label): %s", job_id)
-            else:
-                # Wider fallback: any RUNNING job matching the pipeline label
-                all_running = sorted(
-                    [
-                        j for j in jobs.get("jobs", [])
-                        if j.get("state") in ("RUNNING", "CREATED")
-                        and job_label.replace("capture-", "cdc-capture-") in j.get("name", "")
-                    ],
+        job_name = job_label.replace("capture-", "cdc-capture-", 1)
+        live_states = ("RUNNING", "CREATED", "INITIALIZING")
+        for _ in range(12):
+            await asyncio.sleep(5)
+            try:
+                jobs = await _flink_get("/jobs/overview")
+                same_name = sorted(
+                    [j for j in jobs.get("jobs", [])
+                     if j.get("state") in live_states and j.get("name") == job_name],
                     key=lambda x: x.get("start-time", 0), reverse=True,
                 )
-                if all_running:
-                    job_id = all_running[0]["jid"]
-                    log.info("Job ID from /jobs/overview (name match): %s", job_id)
-        except Exception as e:
-            log.warning("Could not poll /jobs/overview: %s", e)
+                # Prefer a job that did NOT exist before our INSERT (the one we just started)
+                fresh = [j for j in same_name if j.get("jid") not in jobs_snapshot_before]
+                pick = (fresh or same_name or [None])[0]
+                if pick:
+                    job_id = pick["jid"]
+                    log.info("Job ID from /jobs/overview (%s job %s): %s",
+                             "new" if fresh else "existing", job_name, job_id)
+                    break
+            except Exception as e:
+                log.warning("Could not poll /jobs/overview: %s", e)
 
     if not job_id:
         raise RuntimeError(
