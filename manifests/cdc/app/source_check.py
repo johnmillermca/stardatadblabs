@@ -406,7 +406,7 @@ class PostgreSQLSourceCheck(SourceCheck):
                 database=database, timeout=8,
             )
             ident = await conn.fetchval(
-                "SELECT c.relreplident FROM pg_class c "
+                "SELECT c.relreplident::text FROM pg_class c "
                 "JOIN pg_namespace n ON n.oid = c.relnamespace "
                 "WHERE n.nspname = $1 AND c.relname = $2", schema, tbl)
             await conn.close()
