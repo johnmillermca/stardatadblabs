@@ -33,6 +33,7 @@ from app.models import Connection, FieldMap, Metric, Pipeline, PipelineTable
 from app.process_engine import (
     _write_log, LANDS_AS, apply_new_field_policy, is_sensitive_name, load_table_schemas,
     oracle_columns_changed, persist_table_config, reconfigure_table, replication_mode_of, table_targets,
+    ReplicationModeLocked,
 )
 
 log = logging.getLogger(__name__)
@@ -403,7 +404,10 @@ async def set_collection_config(col_id: int, body: ConfigIn, session: AsyncSessi
         saved = await persist_table_config(
             session, p, conn, tbl, write_mode=body.write_mode, delete_mode=body.delete_mode,
             new_field_policy=body.new_field_policy, hold_sensitive=body.hold_sensitive,
-            field_rules=body.field_rules, replication_mode=body.replication_mode)
+            field_rules=body.field_rules, replication_mode=body.replication_mode, lock_mode=True)
+    except ReplicationModeLocked as e:
+        await session.rollback()
+        raise HTTPException(409, str(e))
     except ValueError as e:
         await session.rollback()
         raise HTTPException(422, str(e))

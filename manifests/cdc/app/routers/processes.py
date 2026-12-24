@@ -52,7 +52,7 @@ from app.process_engine import (
     recreate_doris_table, load_table_schemas,
     _flink_get, _flink_post, _cancel_flink_job,
     table_jobs, stop_table_jobs, start_table_jobs, _job_prefix,
-    all_table_jobs, persist_table_config,
+    all_table_jobs, persist_table_config, ReplicationModeLocked,
 )
 
 log = logging.getLogger(__name__)
@@ -819,7 +819,8 @@ async def add_table(
         if body.timestamp_column is not None: existing.timestamp_column  = resolved_ts
         if body.snapshot_parallelism: existing.snapshot_parallelism  = body.snapshot_parallelism
         tbl = existing
-        await _persist_cfg(session, p, conn, tbl, body)
+        # a table that is already active (added, not removed) keeps its replication mode
+        await _persist_cfg(session, p, conn, tbl, body, lock_mode=start_configured)
     else:
         # resume_only=True — table was deleted; refuse to recreate it
         if body.resume_only:
@@ -934,7 +935,7 @@ async def add_table(
 
 
 async def _persist_cfg(session: AsyncSession, p: Pipeline, conn: Connection,
-                       tbl: PipelineTable, body: "AddTableIn") -> None:
+                       tbl: PipelineTable, body: "AddTableIn", lock_mode: bool = False) -> None:
     """Store the write mode / delete mode / new-field policy / field rules sent with a table."""
     if all(v is None for v in (body.replication_mode, body.write_mode, body.delete_mode,
                                body.new_field_policy, body.hold_sensitive, body.field_rules)):
@@ -943,7 +944,10 @@ async def _persist_cfg(session: AsyncSession, p: Pipeline, conn: Connection,
         await persist_table_config(
             session, p, conn, tbl, write_mode=body.write_mode, delete_mode=body.delete_mode,
             new_field_policy=body.new_field_policy, hold_sensitive=body.hold_sensitive,
-            field_rules=body.field_rules, replication_mode=body.replication_mode)
+            field_rules=body.field_rules, replication_mode=body.replication_mode,
+            lock_mode=lock_mode)
+    except ReplicationModeLocked as e:
+        raise HTTPException(409, str(e))
     except ValueError as e:
         raise HTTPException(422, str(e))
 
@@ -1652,6 +1656,7 @@ async def add_tables_bulk(
                 "result": tbl_result,
             })
         except Exception as e:
+            await session.rollback()   # drop the failed table's half-applied changes
             results.append({
                 "table":  item.collection_name,
                 "ok":     False,

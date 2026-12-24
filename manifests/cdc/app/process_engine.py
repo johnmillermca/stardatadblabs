@@ -1753,13 +1753,18 @@ def replication_mode_of(write_mode: Optional[str], delete_mode: Optional[str]) -
     return {"hard": "standard", "mark": "soft_delete"}.get(norm_delete_mode(delete_mode), "legacy")
 
 
+class ReplicationModeLocked(ValueError):
+    """A table replicates in exactly one mode; asking for another one is refused."""
+
+
 async def persist_table_config(session: AsyncSession, pipeline: Pipeline, conn: Connection,
                                t: PipelineTable, *, write_mode: Optional[str] = None,
                                delete_mode: Optional[str] = None,
                                new_field_policy: Optional[str] = None,
                                hold_sensitive: Optional[bool] = None,
                                field_rules: Optional[dict] = None,
-                               replication_mode: Optional[str] = None) -> dict:
+                               replication_mode: Optional[str] = None,
+                               lock_mode: bool = False) -> dict:
     """Validate and store a table's write mode, delete handling, new-field policy and
     per-column rules (everything the wizard / table page lets the user choose).
 
@@ -1775,6 +1780,15 @@ async def persist_table_config(session: AsyncSession, pipeline: Pipeline, conn: 
         raise ValueError(f"write_mode must be one of {', '.join(WRITE_MODES)}")
     if delete_mode is not None and delete_mode not in DELETE_MODES:
         raise ValueError(f"delete_mode must be one of {', '.join(DELETE_MODES)}")
+    if lock_mode and (write_mode is not None or delete_mode is not None):
+        current = replication_mode_of(t.write_mode, t.delete_mode)
+        wanted = replication_mode_of(write_mode if write_mode is not None else t.write_mode,
+                                     delete_mode if delete_mode is not None else t.delete_mode)
+        if current != "legacy" and wanted != current:
+            raise ReplicationModeLocked(
+                f"{t.source_database}.{t.collection_name} replicates in '{current}' mode; "
+                f"it cannot be changed to '{wanted}'. Remove the table and add it again "
+                f"to use another mode.")
     if new_field_policy is not None and new_field_policy not in NEW_FIELD_POLICIES:
         raise ValueError(f"new_field_policy must be one of {', '.join(NEW_FIELD_POLICIES)}")
     rules = {str(k).lower(): v for k, v in (field_rules or {}).items()}
